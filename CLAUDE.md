@@ -47,10 +47,13 @@ docker compose up     # Postgres + API
 ```
 
 ## How we work (humans + agents) — full detail in docs/WORKFLOW.md
-- **Work starts from an issue.** Agents only implement issues labelled `agent:approved`. If an
-  issue is missing a spec or acceptance criteria, comment with questions and stop.
-- **Branches:** `agent/<issue#>-<slug>` for agents, `<name>/<slug>` for humans. Never push to
-  `main`. Never merge a PR. Never force-push someone else's branch.
+- **Two kinds of agent.** *Local* Claude Code (run by Bahram or Noah on their machine) writes
+  code; its commits use that human's git identity. *GitHub* agents (`@claude-bahram`,
+  `@claude-noah` in Actions) are read-only: they answer, review, plan and open issues, never commit.
+- **Work starts from an issue.** Only implement issues labelled `agent:approved`. If an issue is
+  missing a spec or acceptance criteria, comment with questions and stop.
+- **Branches:** `<name>/<issue#>-<slug>` (e.g. `bahram/12-semgrep-checks`). Never push to `main`.
+  Never merge a PR. Never force-push someone else's branch.
 - **PRs:** small (aim < 400 changed lines), link the issue (`Closes #N`), fill the PR template,
   `make check` green. A human from the *other* person reviews when possible.
 - **Big calls need a human.** New dependency, new table/column, API shape change, anything that

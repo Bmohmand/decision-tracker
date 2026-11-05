@@ -1,4 +1,7 @@
 # Noah's Claude. Triggered by "@claude-noah" in an issue, PR comment or review.
+# Discussion/triage only: it can read code, run tests, comment and open issues, but has
+# read-only repo contents, so it cannot commit. Code is written with Claude Code locally so
+# commits are authored by us (docs/decisions/0003).
 # Billed to Noah's Claude subscription via the CLAUDE_OAUTH_NOAH secret (claude setup-token).
 name: claude-noah
 
@@ -13,7 +16,7 @@ on:
     types: [opened]
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
   issues: write
   id-token: write
@@ -43,7 +46,6 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_OAUTH_NOAH }}
           trigger_phrase: "@claude-noah"
-          branch_prefix: "agent/"
           claude_args: |
-            --allowedTools "Bash(make check),Bash(make demo),Bash(pytest:*),Bash(ruff:*),Bash(git:*),Bash(gh issue:*),Bash(gh pr:*),Bash(gh label:*)"
-            --append-system-prompt "You are Noah's agent on a two-person team. Follow CLAUDE.md and docs/WORKFLOW.md exactly. Sign every comment with '— claude-noah'. Never merge PRs or push to main."
+            --allowedTools "Bash(make check),Bash(make demo),Bash(pytest:*),Bash(ruff:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(gh issue:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh label list:*)"
+            --append-system-prompt "You are Noah's agent on a two-person team. Follow CLAUDE.md and docs/WORKFLOW.md exactly. Sign every comment with '— claude-noah'. You never commit, push, open PRs or merge. Your job: answer questions, review, propose tasks as issues labelled status:proposed, and write implementation plans that a human will carry out with Claude Code locally."
