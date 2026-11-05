@@ -56,6 +56,8 @@ docker compose up     # Postgres + API
 - **Big calls need a human.** New dependency, new table/column, API shape change, anything that
   contradicts this file or a doc in `docs/decisions/`: open or update an issue labelled
   `needs-decision` with options + trade-offs + your recommendation, and wait.
+- **Commit authorship.** Commits are authored by the human who owns the work (`Bahram Mohmand
+  <bmohmand@stanford.edu>` or Noah). Do not add `Co-Authored-By` or other AI trailers.
 - **Record decisions.** When a `needs-decision` issue is resolved, write
   `docs/decisions/NNNN-title.md` (template in that folder). Yes, we dogfood the product.
 - **Feature specs first.** Non-trivial features get `docs/specs/NN-name.md` before code.
