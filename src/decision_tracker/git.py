@@ -1,0 +1,78 @@
+"""Thin git wrapper over the CLI. Swap for GitPython later if we need more than this."""
+
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class GitError(RuntimeError):
+    pass
+
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+    )
+    if proc.returncode != 0:
+        raise GitError(proc.stderr.strip() or f"git {' '.join(args)} failed")
+    return proc.stdout
+
+
+@dataclass
+class BlameInfo:
+    commit: str
+    author: str
+    author_email: str
+    summary: str
+    body: str
+
+
+def blame_line(repo: Path, path: str, line: int, rev: str = "HEAD") -> BlameInfo | None:
+    try:
+        out = _git(repo, "blame", "--porcelain", "-L", f"{line},{line}", rev, "--", path)
+    except GitError:
+        return None
+    lines = out.splitlines()
+    if not lines:
+        return None
+    commit = lines[0].split()[0]
+    fields: dict[str, str] = {}
+    for ln in lines[1:]:
+        if ln.startswith("\t"):
+            break
+        key, _, val = ln.partition(" ")
+        fields[key] = val
+    body = ""
+    try:
+        body = _git(repo, "show", "-s", "--format=%b", commit).strip()
+    except GitError:
+        pass
+    return BlameInfo(
+        commit=commit,
+        author=fields.get("author", ""),
+        author_email=fields.get("author-mail", "").strip("<>"),
+        summary=fields.get("summary", ""),
+        body=body,
+    )
+
+
+def show_file(repo: Path, rev: str, path: str) -> str | None:
+    try:
+        return _git(repo, "show", f"{rev}:{path}")
+    except GitError:
+        return None
+
+
+def changed_files(repo: Path, base: str, head: str) -> list[str]:
+    out = _git(repo, "diff", "--name-only", f"{base}...{head}")
+    return [ln for ln in out.splitlines() if ln]
+
+
+def resolve(repo: Path, rev: str) -> str:
+    return _git(repo, "rev-parse", rev).strip()
+
+
+def ls_files(repo: Path, rev: str) -> list[str]:
+    return [ln for ln in _git(repo, "ls-tree", "-r", "--name-only", rev).splitlines() if ln]

@@ -1,0 +1,51 @@
+import hashlib
+import hmac
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from decision_tracker import api
+from decision_tracker.store import Store
+
+
+def client(tmp_path: Path) -> TestClient:
+    api.set_store(Store(f"sqlite:///{tmp_path / 'api.db'}"))
+    return TestClient(api.app)
+
+
+def test_scan_list_approve_tree(demo_repo: Path, tmp_path: Path):
+    c = client(tmp_path)
+    r = c.post("/repos/acme/demo/scan", json={"path": str(demo_repo)})
+    assert r.status_code == 200 and r.json()["found"] >= 5
+
+    ds = c.get("/decisions", params={"path": "payments/client.py"}).json()
+    assert any(d["kind"] == "tuning_constant" for d in ds)
+    assert any(d["level"] == "repo" for d in ds)  # repo-level pins come along
+
+    did = ds[0]["id"]
+    r = c.post(f"/decisions/{did}/approve", json={"login": "NoahSabb"})
+    assert r.json()["approval"] == "approved"
+
+    tree = c.get("/repos/acme/demo/tree").json()
+    assert tree["children"]["payments"]["count"] >= 2
+    assert "decision-tracker" in c.get("/").text
+
+
+def test_webhook_signature(tmp_path: Path, monkeypatch):
+    c = client(tmp_path)
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "s3cret")
+    body = json.dumps({"repository": {"full_name": "acme/demo"}}).encode()
+    bad = c.post("/webhooks/github", content=body, headers={"X-Hub-Signature-256": "sha256=no"})
+    assert bad.status_code == 401
+    sig = "sha256=" + hmac.new(b"s3cret", body, hashlib.sha256).hexdigest()
+    ok = c.post(
+        "/webhooks/github",
+        content=body,
+        headers={
+            "X-Hub-Signature-256": sig,
+            "X-GitHub-Event": "pull_request",
+            "Content-Type": "application/json",
+        },
+    )
+    assert ok.status_code == 202 and ok.json()["event_id"] >= 1

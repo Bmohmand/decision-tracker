@@ -1,0 +1,32 @@
+name: Decision needed
+description: A structural / architectural call that needs a human
+labels: ["needs-decision", "type:decision"]
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What forced this choice? Link the issue/PR.
+    validations: {required: true}
+  - type: textarea
+    id: options
+    attributes:
+      label: Options and trade-offs
+      value: |
+        **A.**
+        - pros:
+        - cons:
+
+        **B.**
+        - pros:
+        - cons:
+    validations: {required: true}
+  - type: textarea
+    id: rec
+    attributes:
+      label: Recommendation (and what would change our mind)
+  - type: textarea
+    id: assumptions
+    attributes:
+      label: Assumptions this depends on
+      description: If one of these stops being true, the decision should be revisited.

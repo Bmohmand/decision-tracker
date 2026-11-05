@@ -1,0 +1,88 @@
+"""Core data shapes. Plain Pydantic so detectors, checks and the API share one schema."""
+
+from __future__ import annotations
+
+import hashlib
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+
+class DecisionKind(StrEnum):
+    VERSION_PIN = "version_pin"
+    LINT_SUPPRESSION = "lint_suppression"
+    SKIPPED_TEST = "skipped_test"
+    TUNING_CONSTANT = "tuning_constant"
+    MARKER_COMMENT = "marker_comment"
+
+
+class Level(StrEnum):
+    REPO = "repo"
+    MODULE = "module"
+    FILE = "file"
+    FUNCTION = "function"
+
+
+class CheckType(StrEnum):
+    VERSION_CONSTRAINT = "version_constraint"  # package spec must still match
+    CONFIG_VALUE = "config_value"  # NAME = value must still hold
+    PATTERN_PRESENT = "pattern_present"  # a line pattern must still exist in the file
+
+
+class Check(BaseModel):
+    type: CheckType
+    path: str
+    params: dict[str, str] = Field(default_factory=dict)
+    description: str
+
+
+class CheckResult(BaseModel):
+    passed: bool
+    detail: str
+
+
+class Approval(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
+class Decision(BaseModel):
+    """A deliberate choice found in code, with the why and a check if we could build one."""
+
+    id: str
+    kind: DecisionKind
+    path: str
+    line: int
+    snippet: str
+    symbol: str | None = None  # enclosing function, if any
+    level: Level = Level.FILE
+    # filled by the reason finder
+    reason: str | None = None
+    reason_source: str | None = None  # e.g. "commit abc123", "inline comment", "llm"
+    commit: str | None = None
+    # origin comes from git (commit author), never from what an agent claims
+    origin: str | None = None
+    check: Check | None = None
+    approval: Approval = Approval.PENDING
+    approved_by: str | None = None
+
+    @staticmethod
+    def make_id(kind: DecisionKind, path: str, snippet: str) -> str:
+        """Stable id: same decision text in the same file keeps its id across line moves."""
+        raw = f"{kind}:{path}:{snippet.strip()}".encode()
+        return hashlib.sha1(raw).hexdigest()[:12]
+
+
+class Flag(BaseModel):
+    decision: Decision
+    result: CheckResult
+
+
+class PRReport(BaseModel):
+    base: str
+    head: str
+    changed_files: list[str]
+    in_scope: list[Decision]
+    broken: list[Flag]
+    new_decisions: list[Decision]

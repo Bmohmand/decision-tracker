@@ -1,0 +1,49 @@
+# Noah's Claude. Triggered by "@claude-noah" in an issue, PR comment or review.
+# Billed to Noah's Claude subscription via the CLAUDE_OAUTH_NOAH secret (claude setup-token).
+name: claude-noah
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: read
+
+jobs:
+  claude:
+    # only the two of us can summon an agent
+    if: |
+      contains(fromJSON('["Bmohmand","NoahSabb"]'), github.actor) && (
+        (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude-noah')) ||
+        (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude-noah')) ||
+        (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude-noah')) ||
+        (github.event_name == 'issues' && contains(github.event.issue.body, '@claude-noah'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev,mcp,llm]"
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_OAUTH_NOAH }}
+          trigger_phrase: "@claude-noah"
+          branch_prefix: "agent/"
+          claude_args: |
+            --allowedTools "Bash(make check),Bash(make demo),Bash(pytest:*),Bash(ruff:*),Bash(git:*),Bash(gh issue:*),Bash(gh pr:*),Bash(gh label:*)"
+            --append-system-prompt "You are Noah's agent on a two-person team. Follow CLAUDE.md and docs/WORKFLOW.md exactly. Sign every comment with '— claude-noah'. Never merge PRs or push to main."

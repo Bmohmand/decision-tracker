@@ -1,0 +1,221 @@
+"""Deterministic detectors. No LLM calls here, so a scan is repeatable.
+
+Each detector takes (path, text) and yields Decisions with kind, line and snippet set.
+Reasons and checks are filled in later by the reason finder and check builder.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path
+
+from decision_tracker.models import Decision, DecisionKind, Level
+
+Detector = Callable[[str, str], Iterator[Decision]]
+
+SKIP_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".mypy_cache",
+    "dist",
+    "build",
+}
+TEXT_SUFFIXES = {
+    ".py",
+    ".txt",
+    ".toml",
+    ".cfg",
+    ".ini",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".yml",
+    ".yaml",
+}
+
+# --- version pins -----------------------------------------------------------
+
+# requirements.txt style: name==1.2, name<2, name~=1.4, name>=1,<2
+_REQ_LINE = re.compile(r"^\s*([A-Za-z0-9_.\-\[\]]+)\s*((?:==|<=|<|~=|!=)[^#;]+?)\s*(?:#.*)?$")
+# pyproject / setup.cfg style: "name<2", "name==1.2"
+_QUOTED_REQ = re.compile(r"""["']([A-Za-z0-9_.\-\[\]]+)\s*((?:==|<=|<|~=)[^"';]+)["']""")
+
+
+def _mk(kind: DecisionKind, path: str, lineno: int, line: str) -> Decision:
+    snippet = line.strip()
+    return Decision(
+        id=Decision.make_id(kind, path, snippet),
+        kind=kind,
+        path=path,
+        line=lineno,
+        snippet=snippet,
+    )
+
+
+def detect_version_pins(path: str, text: str) -> Iterator[Decision]:
+    name = Path(path).name
+    if name.startswith("requirements") and name.endswith(".txt"):
+        for i, line in enumerate(text.splitlines(), 1):
+            if line.strip().startswith(("#", "-")):
+                continue
+            if _REQ_LINE.match(line):
+                yield _mk(DecisionKind.VERSION_PIN, path, i, line)
+    elif name in {"pyproject.toml", "setup.cfg"}:
+        for i, line in enumerate(text.splitlines(), 1):
+            if _QUOTED_REQ.search(line):
+                yield _mk(DecisionKind.VERSION_PIN, path, i, line)
+
+
+# --- lint / type suppressions ----------------------------------------------
+
+_SUPPRESS = re.compile(
+    r"#\s*noqa\b|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pylint:\s*disable"
+    r"|eslint-disable|@ts-ignore|@ts-expect-error|#\s*nosec\b|#\s*nosemgrep"
+)
+
+
+def detect_suppressions(path: str, text: str) -> Iterator[Decision]:
+    for i, line in enumerate(text.splitlines(), 1):
+        if _SUPPRESS.search(line):
+            yield _mk(DecisionKind.LINT_SUPPRESSION, path, i, line)
+
+
+# --- skipped tests ----------------------------------------------------------
+
+_SKIP = re.compile(
+    r"@pytest\.mark\.(skip|xfail|skipif)\b|@unittest\.skip|pytest\.skip\(|\b(it|test|describe)\.skip\("
+)
+
+
+def detect_skipped_tests(path: str, text: str) -> Iterator[Decision]:
+    for i, line in enumerate(text.splitlines(), 1):
+        if _SKIP.search(line):
+            yield _mk(DecisionKind.SKIPPED_TEST, path, i, line)
+
+
+# --- marker comments --------------------------------------------------------
+
+_MARKER = re.compile(r"(#|//|/\*)\s*(HACK|NOTE|WORKAROUND|XXX|FIXME)\b[:\s]")
+
+
+def detect_markers(path: str, text: str) -> Iterator[Decision]:
+    for i, line in enumerate(text.splitlines(), 1):
+        if _MARKER.search(line):
+            yield _mk(DecisionKind.MARKER_COMMENT, path, i, line)
+
+
+# --- tuning constants -------------------------------------------------------
+
+# Module-level UPPER_CASE numeric constants whose name suggests a knob.
+_CONST = re.compile(r"^([A-Z][A-Z0-9_]*)\s*(?::\s*\w+\s*)?=\s*(-?\d[\d_]*(?:\.\d+)?)\b")
+_KNOB = re.compile(r"TIMEOUT|RETR|LIMIT|SIZE|MAX|MIN|BATCH|THRESHOLD|INTERVAL|TTL|DELAY|WORKERS")
+
+
+def detect_tuning_constants(path: str, text: str) -> Iterator[Decision]:
+    if not path.endswith(".py"):
+        return
+    for i, line in enumerate(text.splitlines(), 1):
+        m = _CONST.match(line)
+        if m and _KNOB.search(m.group(1)):
+            yield _mk(DecisionKind.TUNING_CONSTANT, path, i, line)
+
+
+ALL_DETECTORS: list[Detector] = [
+    detect_version_pins,
+    detect_suppressions,
+    detect_skipped_tests,
+    detect_markers,
+    detect_tuning_constants,
+]
+
+
+# --- placement in the decision tree ----------------------------------------
+
+
+def _function_spans(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, qualified name) for every Python function. Stand-in for tree-sitter."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    spans: list[tuple[int, int, str]] = []
+
+    def walk(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                qual = f"{prefix}{child.name}"
+                if not isinstance(child, ast.ClassDef):
+                    # include decorators, so a @pytest.mark.skip belongs to its test
+                    start = min([child.lineno] + [d.lineno for d in child.decorator_list])
+                    spans.append((start, child.end_lineno or child.lineno, qual))
+                walk(child, qual + ".")
+
+    walk(tree, "")
+    return spans
+
+
+def place(decision: Decision, text: str) -> Decision:
+    """Set symbol + level. Dependency manifests are repo-level; code inside a function is
+    function-level; everything else is file-level."""
+    name = Path(decision.path).name
+    if decision.kind is DecisionKind.VERSION_PIN or name in {"pyproject.toml", "setup.cfg"}:
+        decision.level = Level.REPO
+        return decision
+    if decision.path.endswith(".py"):
+        innermost: tuple[int, int, str] | None = None
+        for start, end, qual in _function_spans(text):
+            if start <= decision.line <= end and (
+                innermost is None or end - start < innermost[1] - innermost[0]
+            ):
+                innermost = (start, end, qual)
+        if innermost:
+            decision.symbol = innermost[2]
+            decision.level = Level.FUNCTION
+            return decision
+    decision.level = Level.FILE
+    return decision
+
+
+def iter_files(root: Path) -> Iterable[Path]:
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and not (set(p.relative_to(root).parts) & SKIP_DIRS):
+            if p.suffix in TEXT_SUFFIXES or p.name.startswith("requirements"):
+                yield p
+
+
+# When one line matches several detectors, keep only the most specific kind, so a PR
+# comment never flags the same line twice. Earlier in the list wins.
+_PRIORITY = [
+    DecisionKind.VERSION_PIN,
+    DecisionKind.TUNING_CONSTANT,
+    DecisionKind.SKIPPED_TEST,
+    DecisionKind.LINT_SUPPRESSION,
+    DecisionKind.MARKER_COMMENT,
+]
+
+
+def detect_text(path: str, text: str) -> list[Decision]:
+    by_line: dict[int, Decision] = {}
+    for det in ALL_DETECTORS:
+        for d in det(path, text):
+            cur = by_line.get(d.line)
+            if cur is None or _PRIORITY.index(d.kind) < _PRIORITY.index(cur.kind):
+                by_line[d.line] = place(d, text)
+    return sorted(by_line.values(), key=lambda d: d.line)
+
+
+def detect_repo(root: Path) -> list[Decision]:
+    out: list[Decision] = []
+    for p in iter_files(root):
+        try:
+            text = p.read_text()
+        except (UnicodeDecodeError, OSError):
+            continue
+        out.extend(detect_text(p.relative_to(root).as_posix(), text))
+    return out
