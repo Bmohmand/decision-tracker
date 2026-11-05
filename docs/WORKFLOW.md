@@ -5,7 +5,6 @@
          │ approve tasks, decide big calls, review PRs, merge   │
          │                                                      │
   Claude Code (local, Max)                          Claude Code (local, Max)
-  writes code → commits as Bahram                   writes code → commits as Noah
          │                                                      │
          ▼                                                      ▼
    ┌──────────────────── GitHub (single source of truth) ────────────────────┐
@@ -13,13 +12,12 @@
    │  PRs = all code     docs/decisions = what we agreed                     │
    └─────────────────────────────────────────────────────────────────────────┘
          ▲                                                      ▲
-  @claude-bahram (Actions, read-only)              @claude-noah (Actions, read-only)
-  answers, reviews, plans, opens issues            answers, reviews, plans, opens issues
+  @claude-bahram (Actions, Bahram's Max)           @claude-noah (Actions, Noah's Max)
+  answers, plans, builds approved issues → PRs     answers, plans, builds approved issues → PRs
 ```
 
-**Why two kinds:** we want every commit authored by one of us (decision 0003), but we still want
-to ping each other's Claude from GitHub. So the GitHub agents talk and plan; code comes from Claude
-Code running on our own machines.
+**Attribution (decision 0004):** agent-written commits show the Claude bot; hand-written ones show
+us. Humans gate the work: approve issues, make big calls, review, merge.
 
 ## The loop
 1. **Propose.** Anyone (human or Claude) opens an issue with the *Task* template. Agent-proposed
@@ -27,9 +25,9 @@ Code running on our own machines.
 2. **Approve.** One of us adds `agent:approved` + `status:todo`, sets `priority:*` and assignee.
 3. **Plan (optional).** Comment `@claude-noah how would you build this?` to get a plan from the
    other person's agent before starting.
-4. **Build.** The assignee runs Claude Code locally:
-   `claude "Implement issue #12 following CLAUDE.md"`. Branch `<name>/<issue#>-slug`, `make check`,
-   open a PR with `Closes #12`. Move the issue to `status:in-review`.
+4. **Build.** Comment `@claude-bahram implement this` (or `@claude-noah`) on the issue. The agent
+   branches `agent/<issue#>-slug`, runs `make check`, opens a PR with `Closes #N`. Or do it
+   yourself with local Claude Code. Move the issue to `status:in-review`.
 5. **Review.** CI must be green. The other person reviews; they can also comment
    `@claude-noah review this PR` for an AI first pass.
 6. **Merge.** Humans only. Issue auto-closes; set `status:done`.
@@ -53,7 +51,7 @@ Use it like a group chat:
 | Gates | `agent:approved` `needs-decision` |
 
 ## One-time setup (each of us)
-1. `git config user.name` / `user.email` set to you in your clone (that's what makes commits yours).
+1. `git config user.name` / `user.email` set to you in your clone.
 2. Install the Claude GitHub App on the repo (`/install-github-app` in Claude Code, or
    github.com/apps/claude).
 3. `claude setup-token` → copy token → repo Settings → Secrets and variables → Actions:

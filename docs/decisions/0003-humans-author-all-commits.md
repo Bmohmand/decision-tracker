@@ -1,6 +1,6 @@
 # 0003: Humans author every commit; GitHub agents are read-only
 
-- Status: accepted
+- Status: superseded by 0004 (same day)
 - Decided by: Bmohmand
 - Date: 2026-11-05
 

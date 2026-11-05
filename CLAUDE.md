@@ -47,20 +47,21 @@ docker compose up     # Postgres + API
 ```
 
 ## How we work (humans + agents) — full detail in docs/WORKFLOW.md
-- **Two kinds of agent.** *Local* Claude Code (run by Bahram or Noah on their machine) writes
-  code; its commits use that human's git identity. *GitHub* agents (`@claude-bahram`,
-  `@claude-noah` in Actions) are read-only: they answer, review, plan and open issues, never commit.
+- **Two kinds of agent.** *GitHub* agents (`@claude-bahram`, `@claude-noah` in Actions) can
+  implement `agent:approved` issues on their own and open PRs; their commits come from the Claude
+  bot. *Local* Claude Code sessions work the same way from our machines.
 - **Work starts from an issue.** Only implement issues labelled `agent:approved`. If an issue is
   missing a spec or acceptance criteria, comment with questions and stop.
-- **Branches:** `<name>/<issue#>-<slug>` (e.g. `bahram/12-semgrep-checks`). Never push to `main`.
-  Never merge a PR. Never force-push someone else's branch.
+- **Branches:** `agent/<issue#>-<slug>` for agents, `<name>/<slug>` for humans. Never push to
+  `main`. Never merge or approve a PR. Never force-push someone else's branch.
 - **PRs:** small (aim < 400 changed lines), link the issue (`Closes #N`), fill the PR template,
   `make check` green. A human from the *other* person reviews when possible.
 - **Big calls need a human.** New dependency, new table/column, API shape change, anything that
   contradicts this file or a doc in `docs/decisions/`: open or update an issue labelled
   `needs-decision` with options + trade-offs + your recommendation, and wait.
-- **Commit authorship.** Commits are authored by the human who owns the work (`Bahram Mohmand
-  <bmohmand@stanford.edu>` or Noah). Do not add `Co-Authored-By` or other AI trailers.
+- **Commit authorship is honest.** Code an agent wrote carries Claude attribution (bot author in
+  Actions, `Co-Authored-By: Claude` trailer locally). Code a human wrote by hand has none. Never
+  make AI-written commits look human-only, or the reverse. (decision 0004)
 - **Record decisions.** When a `needs-decision` issue is resolved, write
   `docs/decisions/NNNN-title.md` (template in that folder). Yes, we dogfood the product.
 - **Feature specs first.** Non-trivial features get `docs/specs/NN-name.md` before code.
