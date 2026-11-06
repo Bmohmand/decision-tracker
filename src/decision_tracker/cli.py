@@ -6,8 +6,12 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
-from decision_tracker import pipeline
+from packaging.requirements import InvalidRequirement, Requirement
+
+from decision_tracker import assumption_checks as ac
+from decision_tracker import git, pipeline
 from decision_tracker.store import Store
 
 
@@ -53,6 +57,116 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 1 if report.broken and args.fail_on_break else 0
 
 
+def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
+    """`dependency:botocore<1.31` or `<type>:{json params}`, e.g.
+    `symbol:{"file": "payments/client.py", "qualname": "refund"}`."""
+    kind_s, sep, rest = spec.partition(":")
+    try:
+        kind = ac.CheckKind(kind_s.strip())
+    except ValueError:
+        names = ", ".join(k.value for k in ac.CheckKind)
+        raise ValueError(f"unknown check type {kind_s!r}; use one of {names}") from None
+    rest = rest.strip()
+    if not sep or not rest:
+        raise ValueError("--check needs <type>:<params>")
+    if rest.startswith("{"):
+        params = json.loads(rest)
+        if not isinstance(params, dict):
+            raise ValueError("check params must be a JSON object")
+    elif kind is ac.CheckKind.DEPENDENCY:
+        try:
+            req = Requirement(rest)
+        except InvalidRequirement as e:
+            raise ValueError(f"bad requirement {rest!r}: {e}") from e
+        if not str(req.specifier):
+            raise ValueError(f"{rest!r} has no version specifier")
+        params = {"package": req.name, "specifier": str(req.specifier)}
+    else:
+        raise ValueError(f"{kind} checks take JSON params: {kind}:{{...}}")
+    ac.validate(kind, params)
+    return kind, params
+
+
+def cmd_assume(args: argparse.Namespace) -> int:
+    """Human path (spec 01): saved as approved, must be true at the commit it's pinned at."""
+    root = Path(args.repo)
+    store = Store(args.db)
+    if args.decision not in {d.id for d in store.list_decisions(_repo_name(root))}:
+        print(f"No decision {args.decision} stored for {root}. Run `dt scan`.", file=sys.stderr)
+        return 2
+    # approval comes from the person running this (their git identity), not from typed text
+    login = git.config_value(root, "user.name")
+    if not login:
+        print("Set `git config user.name` so the approval has an author.", file=sys.stderr)
+        return 2
+    commit = git.resolve(root, "HEAD")
+    kind = params = result = None
+    if args.check:
+        try:
+            kind, params = parse_check(args.check)
+        except ValueError as e:
+            print(f"Bad --check: {e}", file=sys.stderr)
+            return 2
+        result = ac.evaluate(kind, params, git.GitTree(root, commit))
+        if result.warning:
+            print(f"warning: {result.warning}", file=sys.stderr)
+        if result.value is not ac.Truth.TRUE:
+            msg = f"Check is {result.value.value} at {commit[:7]}: {result.detail}"
+            if not args.force:
+                print(f"{msg}", file=sys.stderr)
+                print(
+                    "Not pinned: an assumption must be true where it's pinned "
+                    "(use --force to override).",
+                    file=sys.stderr,
+                )
+                return 1
+            print(f"warning: {msg}. Pinned anyway (--force).", file=sys.stderr)
+    a = store.add_assumption(
+        args.decision,
+        args.statement,
+        check_type=kind.value if kind else None,
+        check_params=params,
+        reads=ac.reads(kind, params) if kind and params is not None else None,
+        provenance="human",
+        status="approved",
+        actor_login=login,
+        commit=commit if result else None,
+        value=result.value.value if result else None,
+        detail=result.detail if result else None,
+        forced=bool(args.force and result and result.value is not ac.Truth.TRUE),
+    )
+    assert a is not None  # the decision exists, checked above
+    print(f"Pinned assumption #{a.id} on {args.decision}: {a.statement}")
+    if result:
+        print(f"    {kind}: {result.value.value} at {commit[:7]} ({result.detail})")
+    return 0
+
+
+def cmd_assumptions(args: argparse.Namespace) -> int:
+    root = Path(args.repo)
+    store = Store(args.db)
+    decisions = {d.id: d for d in store.list_decisions(_repo_name(root))}
+    ids = [args.decision] if args.decision else list(decisions)
+    shown = [a for i in ids for a in store.list_assumptions(i)]
+    if args.json:
+        print(json.dumps([a.model_dump(mode="json") for a in shown], indent=2))
+        return 0
+    if not shown:
+        print("No assumptions pinned yet.")
+    for a in shown:
+        d = decisions.get(a.decision_id)
+        where = f"{d.path}:{d.line} `{d.snippet}`" if d else a.decision_id
+        print(f"  #{a.id} [{a.status}, {a.provenance}] {a.statement}")
+        print(f"      decision: {a.decision_id} {where}")
+        if a.check_type:
+            print(f"      check: {a.check_type} {json.dumps(a.check_params)}")
+            commit = (a.commit or "")[:7]
+            print(f"      at {commit}: {a.value} ({a.detail})")
+        else:
+            print("      check: none (prose only)")
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -79,6 +193,20 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--head", default="HEAD")
     c.add_argument("--fail-on-break", action="store_true")
     c.set_defaults(func=cmd_check)
+
+    a = sub.add_parser("assume", help="pin an assumption on a decision (human path, approved)")
+    a.add_argument("decision", help="decision id")
+    a.add_argument("statement", help='e.g. "botocore is below 1.31"')
+    a.add_argument("--check", help="e.g. dependency:botocore<1.31, or <type>:{json params}")
+    a.add_argument("--repo", default=".", help="checkout to evaluate at HEAD (default: .)")
+    a.add_argument("--force", action="store_true", help="pin even if the check isn't true")
+    a.set_defaults(func=cmd_assume)
+
+    ls = sub.add_parser("assumptions", help="list pinned assumptions")
+    ls.add_argument("--repo", default=".")
+    ls.add_argument("--decision", default=None)
+    ls.add_argument("--json", action="store_true")
+    ls.set_defaults(func=cmd_assumptions)
 
     v = sub.add_parser("serve", help="run the API + alpha web view")
     v.add_argument("--host", default="127.0.0.1")
