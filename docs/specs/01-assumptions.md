@@ -1,6 +1,6 @@
 # Spec 01: Assumptions and staleness
 
-- Status: **draft, needs review from Bahram + Noah**
+- Status: **reviewed by Bahram (open questions answered 2026-11-05); Noah to review**
 - Replaces: the alpha's "line is still there" model as the main signal
 - Related: decision 0005 (Supabase as source of truth)
 
@@ -33,8 +33,14 @@ only. Prose-only assumptions are stored and shown, but never flagged in the alph
 | `config_value` | `file`, `name`, `value` | `NAME = value` in `file` | `file` |
 | `symbol` | `file`, `qualname` | that function/class exists (Python `ast`) | `file` |
 
-**Declared version rule:** `==X` → X. A range → its lower bound (`>=1.29,<2` → 1.29). No
-constraint, or not found → **unknown**. Unknown never flags. Lockfiles come later.
+**Declared version rule (both bounds):** read the declared range `[lo, hi]` (`==X` → `[X, X]`;
+`~=1.4` → `[1.4, 2)`; `>=1.29,<1.31` → `[1.29, 1.31)`). The assumption is **true** only if both
+ends satisfy it. For an open upper end, the version just below `hi` is the end that's checked.
+- No upper bound declared while the assumption has one (`>=1.29` vs `<1.31`) → **unknown +
+  warning** ("could install a newer version"), not false.
+- Not declared at all → **unknown**. Unknown never flags.
+- Limits: ranges are treated as one interval (`!=` holes are ignored). Lockfiles, which give the
+  exact installed version, come later.
 
 **Reads** is derived from the type and params, never typed in by hand. It drives the staleness
 funnel below.
@@ -61,10 +67,20 @@ PR diff (changed paths)
                                    false at base              → already stale, don't re-flag
                                    unknown on either side     → nothing
 ```
-- Only assumptions that are approved, or pending ones from *this* branch, are evaluated.
+- **Evaluate at the PR's merge commit** (`refs/pull/N/merge`), not the branch head, so the result
+  includes everything already on main. Re-run when the PR or main changes.
+- Evaluated: approved assumptions + pending ones from *this* branch.
+  - approved: true at base, false at merge commit → **STALE**
+  - pending (this branch): false at merge commit → shown as **invalid: conflicts with current
+    code**. Pending never produces a stale flag.
+- Conflicts between assumptions come out of this for free: two assumptions conflict only if they
+  can't both be true at the same commit, and everything is evaluated at the same commit.
 - One comment per PR. Undo flags first, then stale flags, then new decisions and assumptions to
   approve.
-- On a **push to main**: run the same funnel against the previous main commit. A STALE result
+- On a **push to main**: re-evaluate everything at the new main commit. A pending assumption from
+  the merged branch becomes **approved** only if a human approved it *and* it is true at this
+  commit. Otherwise it stays pending (never flags). Then run the funnel against the previous main
+  commit. A STALE result
   marks the decision `stale` and opens one GitHub issue per stale decision (labels
   `decision:stale`).
 - Resolving a stale decision (human only): **still valid** (update the assumption), **supersede**
@@ -86,6 +102,8 @@ flags        (id, repo_id, pr_number, kind[undo|stale], decision_id, assumption_
 events       (id, repo_id, type, payload jsonb, actor_login, received_at)
 ```
 - Alembic migrations (new dependency: needs approval, see decision 0005).
+- **One database, two schemas:** `dt` (demo + dogfooding, the Action's default) and `dt_dev`
+  (local dev). Picked with `DT_SCHEMA`. Same `DATABASE_URL` everywhere.
 - Tests run on SQLite. Same SQLAlchemy models, no Postgres-only features in the alpha path.
 - The `dt` schema is not exposed by Supabase's REST API.
 
@@ -108,8 +126,13 @@ original reason and the assumption that broke.
 External or time-based checks, an LLM judge for prose assumptions, cascading invalidation
 (`depends_on`), the web approve UI (CLI approve only), the GitHub App, and Semgrep.
 
-## Open questions
-1. Should *pending* assumptions from other branches ever flag? (Proposed: no.)
-2. Dependency rule for ranges: lower bound vs. "every allowed version". (Proposed: lower bound.)
-3. Stale on main: open an issue, or only show it in the web view? (Proposed: issue, since it's visible and closable.)
-4. One Supabase project for dev and demo, or separate schemas (`dt`, `dt_dev`)? (Proposed: separate schemas.)
+## Resolved questions (Bahram, 2026-11-05)
+1. Pending assumptions never flag. They are evaluated at the merge commit and shown as invalid if
+   false, and they're promoted on merge only if approved and true (see funnel).
+2. Dependency checks use both bounds. An open upper bound means unknown + warning.
+3. Stale on main opens a GitHub issue.
+4. One Supabase project with two schemas (`dt`, `dt_dev`), selected by `DT_SCHEMA`.
+
+## Still open
+- Approve Alembic as a new dependency (decision 0005).
+- Noah's review.
