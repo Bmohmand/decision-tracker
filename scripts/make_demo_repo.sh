@@ -3,6 +3,7 @@
 # plus a branch that quietly undoes one. Used by the demo and the tests.
 #   scripts/make_demo_repo.sh /tmp/demo-repo
 set -euo pipefail
+# edits use perl -pi, not sed -i: GNU sed and BSD sed (macOS) disagree on -i, perl is on all three
 DEST="${1:-/tmp/dt-demo-repo}"
 rm -rf "$DEST" && mkdir -p "$DEST" && cd "$DEST"
 git init -q -b main
@@ -37,7 +38,7 @@ git add -A && git commit -q -m "Pin urllib3<2: botocore 1.29 breaks on urllib3 2
 
 # Decision 2: tuning constant (reason inline)
 git config user.name "Bob Okafor"; git config user.email "bob@example.com"
-sed -i 's/^RETRY_TIMEOUT_S = 10$/RETRY_TIMEOUT_S = 37  # NOTE: example-pay p99 latency is 30s during settlement windows/' payments/client.py
+perl -pi -e 's/^RETRY_TIMEOUT_S = 10$/RETRY_TIMEOUT_S = 37  # NOTE: example-pay p99 latency is 30s during settlement windows/' payments/client.py
 git add -A && git commit -q -m "Raise payment timeout"
 
 # Decision 3: skipped test + suppression (reason in commit message)
@@ -70,8 +71,8 @@ git add -A && git commit -q -m "Add refund"
 # A PR branch that "cleans up" deps and the timeout without knowing why they exist
 git config user.name "coding-agent"; git config user.email "agent@example.com"
 git checkout -q -b agent/dependency-cleanup
-sed -i 's/^urllib3<2$/urllib3==2.2.3/' requirements.txt
-sed -i 's/^RETRY_TIMEOUT_S = 37 .*/RETRY_TIMEOUT_S = 5  # fail fast/' payments/client.py
+perl -pi -e 's/^urllib3<2$/urllib3==2.2.3/' requirements.txt
+perl -pi -e 's/^RETRY_TIMEOUT_S = 37 .*/RETRY_TIMEOUT_S = 5  # fail fast/' payments/client.py
 cat >> payments/client.py <<'EOF'
 
 MAX_BATCH_SIZE = 500  # type: ignore[assignment]
