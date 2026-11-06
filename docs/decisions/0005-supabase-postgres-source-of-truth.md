@@ -11,7 +11,8 @@ database. The alpha used SQLite by default (decision 0001).
 ## Decision
 - One hosted Postgres (Supabase free tier, session pooler) holds everything, in schema `dt`.
 - SQLite remains only for tests and offline `dt` runs.
-- Alembic manages migrations.
+- Alembic (the standard SQLAlchemy migration tool) manages migrations. Approved by Bmohmand.
+- One Supabase project, two schemas: `dt` (demo/dogfooding) and `dt_dev` (local), chosen by `DT_SCHEMA`.
 - Agent proposals are saved as *pending* rows tied to their branch. Human review happens in the
   PR comment instead of a file diff.
 

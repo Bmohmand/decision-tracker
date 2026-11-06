@@ -1,6 +1,6 @@
 # Spec 01: Assumptions and staleness
 
-- Status: **reviewed by Bahram (open questions answered 2026-11-05); Noah to review**
+- Status: **accepted by Bahram 2026-11-05; Noah to review (changes go in a follow-up PR)**
 - Replaces: the alpha's "line is still there" model as the main signal
 - Related: decision 0005 (Supabase as source of truth)
 
@@ -101,7 +101,7 @@ flags        (id, repo_id, pr_number, kind[undo|stale], decision_id, assumption_
               state[open|dismissed|resolved], resolved_by, created_at)
 events       (id, repo_id, type, payload jsonb, actor_login, received_at)
 ```
-- Alembic migrations (new dependency: needs approval, see decision 0005).
+- Alembic migrations (approved by Bahram, decision 0005).
 - **One database, two schemas:** `dt` (demo + dogfooding, the Action's default) and `dt_dev`
   (local dev). Picked with `DT_SCHEMA`. Same `DATABASE_URL` everywhere.
 - Tests run on SQLite. Same SQLAlchemy models, no Postgres-only features in the alpha path.
@@ -134,5 +134,4 @@ External or time-based checks, an LLM judge for prose assumptions, cascading inv
 4. One Supabase project with two schemas (`dt`, `dt_dev`), selected by `DT_SCHEMA`.
 
 ## Still open
-- Approve Alembic as a new dependency (decision 0005).
 - Noah's review.
