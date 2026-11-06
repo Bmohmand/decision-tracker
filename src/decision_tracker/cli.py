@@ -52,9 +52,10 @@ def cmd_check(args: argparse.Namespace) -> int:
     if not known:
         print("No decisions stored for this repo yet. Run `dt scan` first.", file=sys.stderr)
         return 2
-    report = pipeline.check_pr(root, known, args.base, args.head)
+    assumptions = [a for d in known for a in store.list_assumptions(d.id)]
+    report = pipeline.check_pr(root, known, args.base, args.head, assumptions)
     print(pipeline.render_comment(report))
-    return 1 if report.broken and args.fail_on_break else 0
+    return 1 if (report.broken or report.stale) and args.fail_on_break else 0
 
 
 def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
