@@ -136,8 +136,10 @@ def test_botocore_bump_makes_the_urllib3_pin_stale(demo_repo: Path, tmp_path: Pa
     [flag] = report.stale
     assert flag.decision.id == pin.id
     assert "==1.29.0" in flag.before and "==1.31.0" in flag.after
-    # the pin itself is untouched, so it is not undone
-    assert pin.id not in {f.decision.id for f in report.broken}
+    # decision (c): the bump really changes the botocore==1.29.0 pin, so that one is
+    # UNDO; the urllib3 pin itself is untouched, so it is only STALE
+    [undo] = report.broken
+    assert undo.decision.snippet.startswith("botocore") and undo.decision.id != pin.id
 
     comment = pipeline.render_comment(report)
     assert "STALE" in comment and "botocore is below 1.31" in comment
