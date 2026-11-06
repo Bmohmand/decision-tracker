@@ -85,3 +85,10 @@ def test_strings_still_matched_outside_python():
 
 def test_untokenizable_python_falls_back_to_raw_text():
     assert kinds("a.py", 'x = "unterminated\n# HACK: still seen\n') == [DecisionKind.MARKER_COMMENT]
+
+
+def test_tuning_constant_inside_docstring_is_ignored():
+    text = '"""\nMAX_RETRIES = 5\n"""\nMAX_RETRIES = 3\n'
+    assert [(d.kind, d.line) for d in detect_text("a.py", text)] == [
+        (DecisionKind.TUNING_CONSTANT, 4)
+    ]

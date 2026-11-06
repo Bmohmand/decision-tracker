@@ -250,7 +250,9 @@ def detect_text(path: str, text: str) -> list[Decision]:
     by_line: dict[int, Decision] = {}
     for det in ALL_DETECTORS:
         view = text
-        if views is not None and det is not detect_tuning_constants:
+        if views is not None:
+            # comment detectors see only comments; the rest see code with strings blanked,
+            # so `TIMEOUT = 5` inside a docstring is not a tuning constant either
             view = views[0] if det in _COMMENT_DETECTORS else views[1]
         for d in det(path, view):
             if view is not text:  # report the real line, and id it by the real line
