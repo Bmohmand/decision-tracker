@@ -1,6 +1,6 @@
 """SQLAlchemy models for the spec 01 tables (docs/specs/01-assumptions.md, "Storage").
 
-Not wired into anything yet: the alpha's `store.py` keeps its own tables. Alembic manages these
+`store.py` reads and writes these (decision 0006). Alembic manages them
 (`alembic upgrade head`). The models carry no schema; the Postgres schema is picked at runtime by
 `DT_SCHEMA` (`dt` or `dt_dev`, decision 0005) through `schema_translate_map`. SQLite (tests) has
 no schemas, so the tables live in the default one there.
