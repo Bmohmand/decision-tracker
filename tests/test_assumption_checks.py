@@ -179,3 +179,11 @@ def test_touches() -> None:
 def test_validate_rejects_bad_params(kind: CheckKind, params: dict[str, str]) -> None:
     with pytest.raises(ValueError):
         validate(kind, params)
+
+
+def test_falsy_config_values_are_valid_and_compare() -> None:
+    tree = MemoryTree({"s.py": "DEBUG = False\nRETRIES = 0\n"})
+    for name, value in (("DEBUG", False), ("RETRIES", 0)):
+        params = {"file": "s.py", "name": name, "value": value}
+        validate(CheckKind.CONFIG_VALUE, params)
+        assert evaluate(CheckKind.CONFIG_VALUE, params, tree).value is Truth.TRUE
