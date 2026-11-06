@@ -1,5 +1,5 @@
 from decision_tracker.detectors import detect_text
-from decision_tracker.models import DecisionKind, Level
+from decision_tracker.models import Decision, DecisionKind, Level
 
 
 def kinds(path: str, text: str) -> list[DecisionKind]:
@@ -49,3 +49,39 @@ def test_ids_stable_across_line_moves():
     a = detect_text("a.py", "# HACK: x y z\n")[0]
     b = detect_text("a.py", "\n\n# HACK: x y z\n")[0]
     assert a.id == b.id and a.line != b.line
+
+
+def test_markers_and_suppressions_inside_strings_are_ignored():
+    text = (
+        'a = "# HACK: not a comment"\n'
+        "b = re.compile(r'#\\s*noqa\\b')\n"
+        'c = """\n# NOTE inside a docstring\n"""\n'
+        'd = f"# FIXME {a} # type: ignore"\n'
+    )
+    assert kinds("a.py", text) == []
+
+
+def test_skip_inside_string_or_comment_is_ignored():
+    text = (
+        "s = \"@pytest.mark.skip(reason='x')\"\n"
+        'f = f"@pytest.mark.skip {s}"\n'
+        "# a @pytest.mark.skip belongs to its test\n"
+    )
+    assert kinds("a.py", text) == []
+
+
+def test_real_comment_after_string_still_counts_and_keeps_full_snippet():
+    text = 'x = "# HACK"  # noqa: E501\n'
+    plain = detect_text("a.py", "x = 1  # noqa: E501\n")
+    (d,) = detect_text("a.py", text)
+    assert d.kind is DecisionKind.LINT_SUPPRESSION
+    assert d.snippet == 'x = "# HACK"  # noqa: E501'
+    assert d.id == Decision.make_id(d.kind, "a.py", d.snippet) and d.id != plain[0].id
+
+
+def test_strings_still_matched_outside_python():
+    assert kinds("a.js", 'const s = "x"; // HACK: vendor bug\n') == [DecisionKind.MARKER_COMMENT]
+
+
+def test_untokenizable_python_falls_back_to_raw_text():
+    assert kinds("a.py", 'x = "unterminated\n# HACK: still seen\n') == [DecisionKind.MARKER_COMMENT]
