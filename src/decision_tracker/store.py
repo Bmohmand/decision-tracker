@@ -120,10 +120,13 @@ class Store:
             for d in decisions:
                 existing = s.get(db.Decision, d.id)
                 if existing:
-                    # keep human approval across rescans
-                    old = _from_row(existing)
-                    d.approval, d.approved_by = old.approval, old.approved_by
+                    # keep what humans decided across rescans. Carry the stored status, not
+                    # the alpha Approval, so a stale/superseded row isn't reset to pending.
+                    status, approved_by = existing.status, existing.approved_by
                     _fill(existing, d)
+                    existing.status, existing.approved_by = status, approved_by
+                    d.approval = _APPROVAL.get(status, Approval.PENDING)
+                    d.approved_by = approved_by
                 else:
                     s.add(_to_row(d, repo_id))
 
