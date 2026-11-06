@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -86,3 +87,21 @@ class PRReport(BaseModel):
     in_scope: list[Decision]
     broken: list[Flag]
     new_decisions: list[Decision]
+
+
+class Assumption(BaseModel):
+    """Something that must stay true for a decision to be right (spec 01)."""
+
+    id: int
+    decision_id: str
+    statement: str
+    check_type: str | None = None  # none = prose only
+    check_params: dict[str, Any] | None = None
+    reads: list[str] | None = None
+    provenance: str
+    status: str
+    approved_by: str | None = None
+    # latest evaluation we recorded
+    commit: str | None = None
+    value: str | None = None
+    detail: str | None = None

@@ -19,7 +19,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from decision_tracker import db
-from decision_tracker.models import Approval, Check, Decision, DecisionKind, Level
+from decision_tracker.models import Approval, Assumption, Check, Decision, DecisionKind, Level
 
 # alpha approval <-> spec 01 decision status. A rejected decision is one a human removed
 # ("retire" in spec 01); stale/superseded don't exist yet in the alpha flow.
@@ -157,3 +157,96 @@ class Store:
             d.approval, d.approved_by = approval, login
             _fill(row, d)
             return d
+
+    # --- assumptions ---
+    def add_assumption(
+        self,
+        decision_id: str,
+        statement: str,
+        *,
+        check_type: str | None,
+        check_params: dict[str, Any] | None,
+        reads: list[str] | None,
+        provenance: str,
+        status: str,
+        actor_login: str | None,
+        commit: str | None,
+        value: str | None,
+        detail: str | None,
+        forced: bool = False,
+    ) -> Assumption | None:
+        """Pin an assumption (and its evaluation at `commit`). Event first, then projections."""
+        with self.session() as s, s.begin():
+            decision = s.get(db.Decision, decision_id)
+            if not decision:
+                return None
+            payload: dict[str, Any] = {
+                "decision_id": decision_id,
+                "statement": statement,
+                "check_type": check_type,
+                "check_params": check_params,
+                "reads": reads,
+                "provenance": provenance,
+                "status": status,
+                "commit": commit,
+                "value": value,
+                "detail": detail,
+                "forced": forced,
+            }
+            s.add(
+                db.Event(
+                    repo_id=decision.repo_id,
+                    type="assumption.pinned",
+                    payload=payload,
+                    actor_login=actor_login,
+                )
+            )
+            row = db.Assumption(
+                decision_id=decision_id,
+                statement=statement,
+                check_type=check_type,
+                check_params=check_params,
+                reads=reads,
+                provenance=provenance,
+                status=status,
+                approved_by=actor_login if status == "approved" else None,
+            )
+            s.add(row)
+            s.flush()
+            ev = None
+            if commit and value:
+                ev = db.Evaluation(assumption_id=row.id, commit=commit, value=value, detail=detail)
+                s.add(ev)
+            return _assumption(row, ev)
+
+    def list_assumptions(self, decision_id: str | None = None) -> list[Assumption]:
+        with self.session() as s:
+            q = select(db.Assumption).order_by(db.Assumption.id)
+            if decision_id:
+                q = q.where(db.Assumption.decision_id == decision_id)
+            out = []
+            for row in s.scalars(q):
+                ev = s.scalars(
+                    select(db.Evaluation)
+                    .where(db.Evaluation.assumption_id == row.id)
+                    .order_by(db.Evaluation.evaluated_at.desc())
+                ).first()
+                out.append(_assumption(row, ev))
+            return out
+
+
+def _assumption(row: db.Assumption, ev: db.Evaluation | None) -> Assumption:
+    return Assumption(
+        id=row.id,
+        decision_id=row.decision_id,
+        statement=row.statement,
+        check_type=row.check_type,
+        check_params=row.check_params,
+        reads=row.reads,
+        provenance=row.provenance,
+        status=row.status,
+        approved_by=row.approved_by,
+        commit=ev.commit if ev else None,
+        value=ev.value if ev else None,
+        detail=ev.detail if ev else None,
+    )
