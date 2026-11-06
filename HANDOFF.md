@@ -135,7 +135,7 @@ alpha doc draft (on claude.ai) with 3 screenshots (`docs/alpha/*.png`).
 `python3.12 -m venv .venv && source .venv/bin/activate && pip install -e ".[dev,mcp,llm,postgres]"`.
 Activate the venv first, because `make check` points pyright at the active interpreter.
 
-**Demo cut = PRs 1–6.** That gives the STALE flag for tonight. PRs 7–11 can land after the
+**Demo cut = PRs 1–6 (5 split into 5a + 5b).** That gives the STALE flag for tonight. PRs 7–11 can land after the
 deadline.
 
 | # | PR | Scope | Test before merge |
@@ -144,13 +144,16 @@ deadline.
 | 2 | `docs/claude-md-v2` | CLAUDE.md v2: architecture section from spec 01 (link `docs/specs/00-architecture.md` as the historical baseline) | Docs only; every path it mentions exists |
 | 3 | `db/models-alembic` | SQLAlchemy models for the spec's tables (no behaviour change), Alembic init, a first migration that creates schemas `dt` + `dt_dev`, schema picked by `DT_SCHEMA`; existing `store.py` keeps working | `alembic upgrade head` on SQLite in tests; then on Supabase with `DT_SCHEMA=dt_dev`, and confirm via `SELECT table_name FROM information_schema.tables WHERE table_schema='dt_dev'` that every spec table exists. Never touch schema `dt`. |
 | 4 | `checks/assumption-types` | The 4 check types (`dependency` with both bounds + open-upper unknown, `pattern`, `config_value`, `symbol`) and derived `reads`, as **pure functions**, not wired into anything | Unit tests per type, including `>=1.29` vs `<1.31` → unknown + warning |
-| 5 | `cli/dt-assume` | Assumptions saved through the event log; `dt assume <decision> "<statement>" --check …` (human path, approved) with the must-be-true-at-pin-commit rule and `--force` | Pin `botocore<1.31` on the demo `urllib3<2` decision and see it with `dt` / the API |
-| 6 | `pipeline/staleness-funnel` | `check_pr` evaluates affected assumptions at base vs. the merge commit; UNDO vs. STALE flags in the one comment; demo: `botocore==1.29.0` on main, branch `deps/bump-botocore` → `1.31.0` | `make demo` on the botocore branch prints **exactly one STALE** flag (urllib3 pin) and no UNDO; the old cleanup branch still gives its UNDO flags. **Take the screenshot here.** |
+| 5a | `db/store-on-spec-tables` | **Decided 2026-11-05 (option b of the PR 5 blocker):** move `store.py` onto the spec 01 tables in `db.py` (`repos`, `decisions`, `events`), keep `Store`'s public methods, drop the alpha tables, write decision 0006. No behaviour change. May go over 300 lines (say why in the PR body). | `make check` green with existing tests unchanged (apart from imports), and `make demo` output **identical** to the base branch's |
+| 5b | `cli/dt-assume` | Assumptions through the event log; `dt assume <decision> "<statement>" --check …` (human path, approved) with the must-be-true-at-pin-commit rule and `--force`; **also add `botocore==1.29.0` to the demo repo's main** (its own commit after the urllib3 pin) | Pin `botocore<1.31` on the demo `urllib3<2` decision **without** `--force`; it evaluates true and shows up in `dt` / the API |
+| 6 | `pipeline/staleness-funnel` | `check_pr` evaluates affected assumptions at base vs. the merge commit; UNDO vs. STALE flags in the one comment; demo branch `deps/bump-botocore` → `botocore==1.31.0` (botocore is already on main after 5b) | `make demo` on the botocore branch prints **exactly one STALE** flag (urllib3 pin) and no UNDO; the old cleanup branch still gives its UNDO flags. **Take the screenshot here.** |
 | 7 | `mcp/propose` | MCP `propose_decision` / `propose_assumption`: pending rows tied to the branch; pending never flags; shown as "invalid" if false at the merge commit | Call the tool from Claude Code locally, then run `dt check` on that branch |
 | 8 | `reasons/llm-to-check` | LLM turns the recorded reason into a check (Pydantic-validated JSON), kept only if true at the origin commit, otherwise prose-only | With `ANTHROPIC_API_KEY` set: the demo pin gets a `botocore<1.31`-style check; with no key, nothing changes |
 | 9 | `ci/decision-tracker-pr` | `.github/workflows/decision-tracker.yml`, PR part only: check out `refs/pull/N/merge`, run against Supabase `dt`, post or update one comment found by the `<!-- decision-tracker -->` marker; perms `pull-requests: write`, `contents: read` | The PR runs on itself; push a second commit and check the **same** comment updates |
 | 10 | `ci/decision-tracker-main` | `push` to main: promote approved + true pending assumptions, open a `decision:stale` issue per stale decision; create that label; perm `issues: write` | Merge a test PR that bumps a dependency and see one issue opened |
 | 11 | `chore/tag-alpha` | Tag `v0.1.0a1` on the final alpha commit (optional) | n/a |
+
+**Run log 2026-11-05:** PRs 1–4 → #22–#25 (stacked, CI green). PR 5 blocked: (1) alpha `store.py` and spec 01 `db.py` both define `events`/`decisions` → split into 5a/5b above; (2) the demo repo never declared botocore → moved into 5b.
 
 **After PR 6 (tonight):** update the alpha doc: the "What works" table, the STALE screenshot,
 Noah's reflection, a real backlog screenshot. Export it and submit.
