@@ -2,7 +2,8 @@
 
 Written 2026-11-05 ~18:15 PT, when work moved from a claude.ai cloud session to Claude Code on
 another account. It only covers things you can't get from reading the code. Read `CLAUDE.md`,
-`docs/WORKFLOW.md` and `docs/specs/01-assumptions.md` next.
+`docs/WORKFLOW.md`, `docs/specs/00-architecture.md` (original proposal + tech spec; historical,
+later docs override it) and `docs/specs/01-assumptions.md` next.
 
 ## Goal of the alpha release
 CS146S Aut26 milestone **"Alpha Release & Task Backlog", due Thu 2026-11-05 11:59pm PT**. Deliverable
@@ -105,7 +106,7 @@ Also decided, but not yet in a record: **GitHub Action for the demo, GitHub App 
 **Code-only assumptions** for the class; external and time-based checks come later.
 
 ## Done vs. pending
-**Done:** the alpha CLI/API pipeline with 15 tests, CI, the two-agent workflow files, labels,
+**Done:** `HANDOFF.md`, `docs/specs/00-architecture.md`, `.claude/settings.json` (deny rules: no force-push, no push to main, no `gh pr merge`, no reading `.env`) and the `.gitignore` entries for `run-prs.sh` / `.dt-run/` are committed on main. Also the alpha CLI/API pipeline with 15 tests, CI, the two-agent workflow files, labels,
 templates, the backlog (#1–20), spec 01, the Supabase project + `DATABASE_URL` secret, and the
 alpha doc draft (on claude.ai) with 3 screenshots (`docs/alpha/*.png`).
 
@@ -119,7 +120,10 @@ alpha doc draft (on claude.ai) with 3 screenshots (`docs/alpha/*.png`).
 
 ## Next steps: small stacked PRs
 **Rules for every PR:**
-- Branch it from an up-to-date `main`.
+- Branch it from an up-to-date `main`. **Exception: unattended runs (`run-prs.sh`) stack PRs.**
+  Each one branches off the previous PR's branch and targets it as base, because nobody is there
+  to merge. When stacking, the run prompt's base branch overrides this rule and "merge before the
+  next".
 - Keep it to about 300 changed lines or fewer, with one concern per PR.
 - Before merging, `make check` must be green **plus** the PR-specific check listed below.
 - Merge it before starting the next one. If a PR runs into trouble, earlier merged PRs stay
@@ -127,7 +131,7 @@ alpha doc draft (on claude.ai) with 3 screenshots (`docs/alpha/*.png`).
 - Don't change code from an earlier PR inside a later one. If something needs fixing, it gets its
   own fix PR.
 
-**Setup (once):** `git pull`, add `DT_SCHEMA=dt_dev` to `.env`, then
+**Setup (once):** `git pull`, put `run-prs.sh` in the repo root (it's gitignored), add `DT_SCHEMA=dt_dev` to `.env`, then
 `python3.12 -m venv .venv && source .venv/bin/activate && pip install -e ".[dev,mcp,llm,postgres]"`.
 Activate the venv first, because `make check` points pyright at the active interpreter.
 
@@ -136,9 +140,9 @@ deadline.
 
 | # | PR | Scope | Test before merge |
 |---|---|---|---|
-| 1 | `fix/ignore-strings-in-detectors` | Port only `_py_views` from `agent/14-propose-decision-dogfood` (drop `DECLARED` and the `.decisions` detector), add tests, then delete the WIP branch | `dt scan .` on our repo reports **0** decisions (it was 7 false positives) |
-| 2 | `docs/claude-md-v2` | CLAUDE.md v2: architecture section from spec 01; remove the dead `docs/specs/00-architecture.md` link or write that file | Read it through; docs only |
-| 3 | `db/models-alembic` | SQLAlchemy models for the spec's tables (no behaviour change), Alembic init, a first migration that creates schemas `dt` + `dt_dev`, schema picked by `DT_SCHEMA`; existing `store.py` keeps working | `alembic upgrade head` on SQLite in tests; then by hand on Supabase with `DT_SCHEMA=dt_dev` and check the tables in the Supabase table editor |
+| 1 | `fix/ignore-strings-in-detectors` | Port only `_py_views` from `agent/14-propose-decision-dogfood` (drop `DECLARED` and the `.decisions` detector), add tests, then delete the WIP branch | `dt scan .` on our repo: the 7 known false positives (matches inside strings/regexes in `tests/` and `detectors/`) are gone; any remaining hit must be a real comment/decorator, listed in the PR body |
+| 2 | `docs/claude-md-v2` | CLAUDE.md v2: architecture section from spec 01 (link `docs/specs/00-architecture.md` as the historical baseline) | Docs only; every path it mentions exists |
+| 3 | `db/models-alembic` | SQLAlchemy models for the spec's tables (no behaviour change), Alembic init, a first migration that creates schemas `dt` + `dt_dev`, schema picked by `DT_SCHEMA`; existing `store.py` keeps working | `alembic upgrade head` on SQLite in tests; then on Supabase with `DT_SCHEMA=dt_dev`, and confirm via `SELECT table_name FROM information_schema.tables WHERE table_schema='dt_dev'` that every spec table exists. Never touch schema `dt`. |
 | 4 | `checks/assumption-types` | The 4 check types (`dependency` with both bounds + open-upper unknown, `pattern`, `config_value`, `symbol`) and derived `reads`, as **pure functions**, not wired into anything | Unit tests per type, including `>=1.29` vs `<1.31` → unknown + warning |
 | 5 | `cli/dt-assume` | Assumptions saved through the event log; `dt assume <decision> "<statement>" --check …` (human path, approved) with the must-be-true-at-pin-commit rule and `--force` | Pin `botocore<1.31` on the demo `urllib3<2` decision and see it with `dt` / the API |
 | 6 | `pipeline/staleness-funnel` | `check_pr` evaluates affected assumptions at base vs. the merge commit; UNDO vs. STALE flags in the one comment; demo: `botocore==1.29.0` on main, branch `deps/bump-botocore` → `1.31.0` | `make demo` on the botocore branch prints **exactly one STALE** flag (urllib3 pin) and no UNDO; the old cleanup branch still gives its UNDO flags. **Take the screenshot here.** |
@@ -179,8 +183,8 @@ Noah's reflection, a real backlog screenshot. Export it and submit.
   pin), which is what led to decision 0002. Don't loosen `_mentions_snippet` to raise coverage.
 - **The demo numbers are self-graded,** since we wrote both the demo repo and the detectors. Say
   so in the write-up. The real measure is the replay benchmark (#12).
-- **`CLAUDE.md` links `docs/specs/00-architecture.md`, which doesn't exist.** Write it or drop
-  the link in the v2 update.
+- **`docs/specs/00-architecture.md` is the original proposal + tech spec, converted from PDF.**
+  Several parts are overridden (storage, proposals-as-files); its header lists which.
 - **`Dockerfile` / `docker-compose.yml` have never been built,** since there was no Docker in the
   session.
 - **Authorship history:** the first commit on `main` was amended and force-pushed once, early on,
