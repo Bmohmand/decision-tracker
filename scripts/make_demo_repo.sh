@@ -35,6 +35,10 @@ echo "urllib3<2" >> requirements.txt
 git add -A && git commit -q -m "Pin urllib3<2: botocore 1.29 breaks on urllib3 2.0" \
   -m "botocore vendors an old urllib3 API (DEFAULT_CIPHERS) that 2.0 removed. Unpin once we are on botocore >= 1.31. See incident #41."
 
+# botocore itself, declared so an assumption about its version can be checked (spec 01)
+echo "botocore==1.29.0" >> requirements.txt
+git add -A && git commit -q -m "Add botocore==1.29.0 for receipt uploads to S3"
+
 # Decision 2: tuning constant (reason inline)
 git config user.name "Bob Okafor"; git config user.email "bob@example.com"
 sed -i 's/^RETRY_TIMEOUT_S = 10$/RETRY_TIMEOUT_S = 37  # NOTE: example-pay p99 latency is 30s during settlement windows/' payments/client.py
