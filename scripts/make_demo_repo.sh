@@ -82,4 +82,10 @@ MAX_BATCH_SIZE = 500  # type: ignore[assignment]
 EOF
 git add -A && git commit -q -m "Bump urllib3 to latest and tighten timeouts"
 git checkout -q main
+
+# A PR branch that bumps botocore and never touches the urllib3 pin: the pin goes stale (spec 01)
+git checkout -q -b deps/bump-botocore
+sed -i 's/^botocore==1.29.0$/botocore==1.31.0/' requirements.txt
+git add -A && git commit -q -m "Bump botocore to 1.31.0"
+git checkout -q main
 echo "$DEST"

@@ -74,6 +74,18 @@ def resolve(repo: Path, rev: str) -> str:
     return _git(repo, "rev-parse", rev).strip()
 
 
+def merge_tree(repo: Path, base: str, head: str) -> tuple[str, bool]:
+    """The tree `head` would have once merged into `base`, like GitHub's `refs/pull/N/merge`.
+
+    Built with `git merge-tree --write-tree` (git >= 2.38), so the working tree and refs are
+    untouched. Returns (tree-ish, merged); on a conflict it falls back to `head` itself.
+    """
+    try:
+        return _git(repo, "merge-tree", "--write-tree", base, head).split()[0], True
+    except GitError:
+        return resolve(repo, head), False
+
+
 def ls_files(repo: Path, rev: str) -> list[str]:
     return [ln for ln in _git(repo, "ls-tree", "-r", "--name-only", rev).splitlines() if ln]
 
