@@ -7,7 +7,9 @@ Reasons and checks are filled in later by the reason finder and check builder.
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
@@ -189,6 +191,45 @@ def iter_files(root: Path) -> Iterable[Path]:
                 yield p
 
 
+# --- python: only look at real comments / real code, not string contents ----
+
+# f-string pieces are separate tokens on 3.12+; blank all of them, not just the opening quote.
+_STRING_TOKENS = {
+    tokenize.STRING,
+    tokenize.FSTRING_START,
+    tokenize.FSTRING_MIDDLE,
+    tokenize.FSTRING_END,
+}
+
+
+def _py_views(text: str) -> tuple[str, str] | None:
+    """(comments-only text, code-without-strings text), line-aligned with the original.
+    Stops `"# HACK"` inside a string or regex from counting as a decision. None if the
+    file doesn't tokenize, in which case callers fall back to the raw text."""
+    lines = text.splitlines()
+    comments = [""] * len(lines)
+    code = list(lines)
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            (sr, sc), (er, ec) = tok.start, tok.end
+            if tok.type == tokenize.COMMENT and 0 < sr <= len(lines):
+                comments[sr - 1] = tok.string
+                code[sr - 1] = code[sr - 1][:sc]
+            elif tok.type in _STRING_TOKENS:
+                for r in range(sr, er + 1):
+                    if 0 < r <= len(lines):
+                        a = sc if r == sr else 0
+                        b = ec if r == er else len(code[r - 1])
+                        code[r - 1] = code[r - 1][:a] + " " * (b - a) + code[r - 1][b:]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
+    views = "\n".join(comments), "\n".join(code)
+    # splitlines() also splits on \f, \x1c etc.; if that breaks alignment, don't guess
+    if any(len(v.splitlines()) > len(lines) for v in views):
+        return None
+    return views
+
+
 # When one line matches several detectors, keep only the most specific kind, so a PR
 # comment never flags the same line twice. Earlier in the list wins.
 _PRIORITY = [
@@ -200,10 +241,23 @@ _PRIORITY = [
 ]
 
 
+_COMMENT_DETECTORS: set[Detector] = {detect_suppressions, detect_markers}
+
+
 def detect_text(path: str, text: str) -> list[Decision]:
+    views = _py_views(text) if path.endswith(".py") else None
+    original = text.splitlines()
     by_line: dict[int, Decision] = {}
     for det in ALL_DETECTORS:
-        for d in det(path, text):
+        view = text
+        if views is not None:
+            # comment detectors see only comments; the rest see code with strings blanked,
+            # so `TIMEOUT = 5` inside a docstring is not a tuning constant either
+            view = views[0] if det in _COMMENT_DETECTORS else views[1]
+        for d in det(path, view):
+            if view is not text:  # report the real line, and id it by the real line
+                d.snippet = original[d.line - 1].strip()
+                d.id = Decision.make_id(d.kind, path, d.snippet)
             cur = by_line.get(d.line)
             if cur is None or _PRIORITY.index(d.kind) < _PRIORITY.index(cur.kind):
                 by_line[d.line] = place(d, text)
