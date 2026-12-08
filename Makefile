@@ -14,8 +14,9 @@ lint:
 type:
 	pyright --pythonpath "$$(python -c 'import sys; print(sys.executable)')"
 
+# fails under the coverage floor in pyproject.toml ([tool.coverage.report] fail_under)
 test:
-	pytest -q
+	pytest -q --cov
 
 demo:
 	@mkdir -p .dt-run
