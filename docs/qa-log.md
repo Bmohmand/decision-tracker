@@ -24,6 +24,7 @@ real repo).
 | 12 | 2026-11-08 | merge order | #23 to #28 were merged into their parent branches after #22 had merged, so `main` never got them. Six green PRs, nothing landed. | Claude review, checking `main` after the merges | Both humans, GitHub's green "merged" badge, CI | real | #48 lands the stack. New rule: one PR per task, no stacking |
 | 13 | 2026-12-08 | #48 | The landing PR merged the top branch of the stack. The fixes from rows 6 and 7 had been pushed to lower branches, so #48 silently dropped both. CI was green with 74 tests; the two missing tests could not fail. | Claude review, diffing #48 against a merge of every stack branch | The agent that wrote #48, CI | real | Follow-up branch `noah/restore-review-fixes` restores both commits |
 | 14 | 2026-12-08 | `tests/` | Wrote 31 tests to fill the coverage gaps (CLI output, API errors, the alpha checks, `!=` and `~=` bounds, the event log, git failure paths). All 31 passed on the first run. | test | n/a | no bug found | Coverage went from 87% to 94%. See the note below |
+| 15 | 2026-12-08 | `git.py`, pre-commit check (#41) | The staged check copied the git index to a scratch file. The copy got a fresh mtime, which defeats git's check for a same-size edit made in the same second, so the botocore bump (`1.29.0` to `1.31.0`, same length) was reported as "nothing changed". | test: the hook test failed while running the hook by hand passed | Claude, which wrote the code and tested it by hand first | real | Fixed before the PR: the copy keeps the mtime |
 
 ## What the log says so far
 
@@ -36,5 +37,8 @@ real repo).
 - **Running the code on a second machine was worth more than reading it.** Rows 3, 4 and 11 are
   portability bugs that no amount of reading on Linux would have shown.
 - **Green CI is not the same as "it landed".** Rows 12 and 13 were both fully green.
+- **Tests did catch what a hand check hid.** Row 15 passed when run by hand, slowly, and
+  failed in the test, which edits and checks within the same second. Timing bugs are where an
+  automated test beat both the author and a manual run.
 - **Coverage is a floor, not a finding.** Row 14 added 31 tests and found nothing new. High
   coverage tells us the lines ran. It did not tell us about any of rows 1 to 13.
