@@ -13,6 +13,32 @@ def test_requirements_pins():
     assert all(d.level is Level.REPO for d in ds)
 
 
+def test_a_cap_after_a_floor_is_a_pin():
+    # found by the replay benchmark (#42): fastapi's `starlette>=0.40.0,<0.47.0` was invisible
+    reqs = "starlette>=0.40.0,<0.47.0\nrequests>=2.31\nhttpx >=0.23.0, <0.29.0  # cap\nx>=1,>0.5\n"
+    ds = detect_text("requirements.txt", reqs)
+    assert [d.snippet for d in ds] == [
+        "starlette>=0.40.0,<0.47.0",
+        "httpx >=0.23.0, <0.29.0  # cap",
+    ]
+    toml = (
+        'dependencies = [\n  "starlette>=0.40.0,<0.47.0",\n  "pydantic>=1.7.4,!=1.8,<3.0.0",\n'
+        '  "typing-extensions>=4.8.0",\n  "anyio >=3.6.2",\n]\nrequires-python = ">=3.8"\n'
+    )
+    assert [d.line for d in detect_text("pyproject.toml", toml)] == [2, 3]
+
+
+def test_range_pins_get_an_undo_check():
+    from decision_tracker.checks import build_check, evaluate
+
+    [d] = detect_text("pyproject.toml", '  "starlette>=0.40.0,<0.47.0",\n')
+    check = build_check(d)
+    assert check is not None and check.params["package"] == "starlette"
+    assert evaluate(check, '  "starlette>=0.40.0,<0.47.0",\n').passed
+    raised = evaluate(check, '  "starlette>=0.40.0,<0.48.0",\n')
+    assert not raised.passed and "<0.48.0" in raised.detail
+
+
 def test_pyproject_pins():
     text = 'dependencies = [\n  "pydantic<3",\n  "httpx>=0.27",\n]\n'
     assert kinds("pyproject.toml", text) == [DecisionKind.VERSION_PIN]
