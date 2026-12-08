@@ -60,7 +60,7 @@ Resolving a stale decision is human-only: still valid / supersede / retire, each
 | `pipeline.py` | scan, decision tree, PR check, comment writer | never (LLM wording is backlog) |
 | `store.py` | SQLAlchemy event log + projections | never |
 | `api.py` / `view.py` | REST endpoints + placeholder HTML view | never |
-| `mcp_server.py` | FastMCP tools for coding agents (lookup works; `check_change` / `propose_decision` are stubs; proposals per spec 01 come later) | never |
+| `mcp_server.py` | FastMCP tools for coding agents: lookup, `check_change` (diff on a scratch index → UNDO/STALE flags), `propose_assumption` (pending, on the branch). `propose_decision` is a stub | never |
 | `cli.py` | the `dt` command | never |
 
 ### Storage (decision 0005)
