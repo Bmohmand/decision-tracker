@@ -91,6 +91,7 @@ class Assumption(BaseModel):
     reads: list[str] | None = None
     provenance: str
     status: str
+    branch: str | None = None  # set for an agent's pending proposal
     approved_by: str | None = None
     # latest evaluation we recorded
     commit: str | None = None
