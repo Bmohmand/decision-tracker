@@ -1,4 +1,4 @@
-# CLAUDE.md (v1, 2026-11-05)
+# CLAUDE.md (v2, 2026-11-05)
 
 Read this fully before doing anything in this repo. Changelog at the bottom.
 
@@ -8,23 +8,73 @@ suppressions, skipped tests, tuning constants, HACK/NOTE comments), turns each i
 posts one PR comment when a change breaks one. Owners: Bahram Mohmand (`Bmohmand`) and Noah
 Sabbavarapu (`NoahSabb`). Course: CS146S Aut26.
 
-## Architecture (see docs/specs/00-architecture.md for the long version)
+## Architecture
+Sources, in order of precedence: `docs/specs/01-assumptions.md` (the current design) →
+`docs/decisions/` → `docs/specs/00-architecture.md` (the original proposal + tech spec; a
+**historical baseline**, partly overridden, see its header).
+
+### Model (spec 01)
+| Term | Meaning | Example |
+|---|---|---|
+| **Decision** | What we chose and where it lives in the code tree | pin `urllib3<2` (repo level) |
+| **Anchor** | The code that *is* the decision; changing it = undoing it | `requirements.txt: urllib3<2` |
+| **Assumption** | A statement that must stay true for the decision to be right (0..n per decision) | "botocore is below 1.31" |
+| **Check** | Plain code that evaluates an assumption at a commit → true / false / unknown (0..1 per assumption; none = prose only, never flagged) | `dependency` `botocore <1.31` |
+| **Flag** | What a PR is told: **UNDO** (anchor changed) or **STALE** (assumption went false) | |
+
+- **Check types (code-only):** `dependency` (both bounds of the declared range; open upper bound
+  → unknown + warning; undeclared → unknown), `pattern`, `config_value`, `symbol`. Each check's
+  `reads` (files it looks at) is derived from its type + params, never typed by hand.
+- **Three ways to pin an assumption**, each with its own validity rule: human `dt assume` →
+  approved, must be true at the pin commit (`--force` overrides with a warning); agent via MCP
+  `propose_assumption` → pending, must be true at the branch head; LLM from the recorded reason →
+  pending, must be true at the origin commit or it is kept as prose only.
+- **Unknown never flags. Pending never flags.** Pending assumptions are shown for approval (or
+  as *invalid* if false at the merge commit) and promoted on merge to main only if a human
+  approved them **and** they are true there.
+
+### Flow
 ```
-GitHub webhooks ─▶ api.py (FastAPI) ─▶ store.py  events (append-only) ─▶ decisions (projection)
-                                         ▲
-dt scan / POST /scan ─▶ pipeline.scan:   detectors ─▶ reasons ─▶ checks (validated at origin commit)
-dt check / PR event ─▶ pipeline.check_pr: in_scope(tree) ─▶ checks.evaluate ─▶ render_comment
-coding agents ─▶ mcp_server.py (FastMCP) ─▶ store
+GitHub ─▶ Action (PR + push to main) ─┐
+coding agents ─▶ mcp_server.py ───────┼─▶ store.py: events (append-only) ─▶ projections
+dt CLI / api.py ──────────────────────┘     repos, decisions, assumptions, evaluations, flags
+
+dt scan:   detectors ─▶ reasons ─▶ decision + anchor (+ check, validated at origin commit)
+PR check:  diff ─┬─▶ anchors on changed paths ─▶ changed?                         → UNDO
+                 └─▶ assumptions whose reads ∩ diff ≠ ∅ ─▶ evaluate at base vs. the
+                     PR merge commit: true → false                                → STALE
+                     (false at base = already stale, unknown either side = nothing)
+           ─▶ one comment per PR: UNDO flags, then STALE flags, then items to approve
+push main: re-evaluate at the new commit; promote approved+true pending; STALE marks the
+           decision `stale` and opens one GitHub issue (label `decision:stale`)
 ```
+Resolving a stale decision is human-only: still valid / supersede / retire, each an event.
+
+### Modules (`src/decision_tracker/`)
 | Module | Role | Calls LLM? |
 |---|---|---|
 | `detectors/` | regex + `ast` detectors; `place()` sets level/symbol | never |
 | `git.py` | blame / show / diff via git CLI | never |
 | `reasons.py` | inline comment → commit msg (must mention the line) → optional LLM | only if `ANTHROPIC_API_KEY` |
-| `checks.py` | build + evaluate checks; reject a check that fails at the origin commit | never |
+| `checks.py` | build + evaluate checks; reject a check that fails at the decision's origin commit | never |
 | `pipeline.py` | scan, decision tree, PR check, comment writer | never (LLM wording is backlog) |
-| `store.py` | SQLAlchemy; SQLite default, Postgres via `DATABASE_URL` | never |
-| `api.py` / `view.py` | REST endpoints from the tech spec + placeholder HTML view | never |
+| `store.py` | SQLAlchemy event log + projections | never |
+| `api.py` / `view.py` | REST endpoints + placeholder HTML view | never |
+| `mcp_server.py` | FastMCP tools for coding agents (lookup works; `check_change` / `propose_decision` are stubs; proposals per spec 01 come later) | never |
+| `cli.py` | the `dt` command | never |
+
+### Storage (decision 0005)
+Supabase Postgres is the source of truth: one `DATABASE_URL`, two schemas picked by
+`DT_SCHEMA`: `dt` (demo + dogfooding, the Action's default) and `dt_dev` (local dev). Local work
+uses `dt_dev` only; never run migrations against `dt`. Never put tables in `public` (Supabase
+exposes it over REST). Migrations via Alembic. Tests run on SQLite with the same models, so no
+Postgres-only features in the alpha path.
+
+### Built vs. planned
+The alpha (v0.1.0a1) has scan, UNDO flags, the API/view and MCP lookup, with SQLite by default.
+Assumptions, the four check types, `dt assume`, STALE flags, Alembic, MCP proposals and the
+GitHub Action are being built as the stacked PRs listed in `HANDOFF.md` ("Next steps"). Don't
+assume a piece exists until the code does.
 
 ## Hard rules
 1. **LLM boundary.** Only `reasons.py` (and later the check builder for prose assumptions and the
@@ -74,3 +124,6 @@ use the scripted repo from `scripts/make_demo_repo.sh`; add a case there rather 
 
 ## Changelog
 - v1 (2026-11-05): initial version with alpha architecture, rules, two-agent workflow.
+- v2 (2026-11-05): architecture section rewritten from spec 01 (decisions, anchors,
+  assumptions, checks, UNDO/STALE flags, storage per decision 0005); `docs/specs/00-architecture.md`
+  linked as the historical baseline.

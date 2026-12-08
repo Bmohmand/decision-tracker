@@ -92,3 +92,106 @@ def test_approval_survives_rescan(demo_repo: Path, tmp_path: Path):
     got = store.get(ds[0].id)
     assert got and got.approval is Approval.APPROVED and got.approved_by == "bmohmand"
     assert any(e.type == "decision.approval" for e in store.events("demo"))
+
+
+def _pin_assumption(store, repo: Path, statement: str, check: str, status: str = "approved"):
+    from decision_tracker import cli
+
+    [pin] = [d for d in store.list_decisions() if d.snippet == "urllib3<2"]
+    kind, params = cli.parse_check(check)
+    from decision_tracker import assumption_checks as ac
+
+    store.add_assumption(
+        pin.id,
+        statement,
+        check_type=kind.value,
+        check_params=params,
+        reads=ac.reads(kind, params),
+        provenance="human",
+        status=status,
+        actor_login="bmohmand",
+        commit=None,
+        value=None,
+        detail=None,
+    )
+    return pin
+
+
+def _store(demo_repo: Path, tmp_path: Path):
+    from decision_tracker.store import Store
+
+    store = Store(f"sqlite:///{(tmp_path / 'd.db').as_posix()}")
+    store.upsert_decisions("demo", pipeline.scan(demo_repo))
+    return store
+
+
+def test_botocore_bump_makes_the_urllib3_pin_stale(demo_repo: Path, tmp_path: Path):
+    store = _store(demo_repo, tmp_path)
+    pin = _pin_assumption(store, demo_repo, "botocore is below 1.31", "dependency:botocore<1.31")
+    known = store.list_decisions("demo")
+
+    report = pipeline.check_pr(
+        demo_repo, known, "main", "deps/bump-botocore", store.list_assumptions()
+    )
+    [flag] = report.stale
+    assert flag.decision.id == pin.id
+    assert "==1.29.0" in flag.before and "==1.31.0" in flag.after
+    # decision (c): the bump really changes the botocore==1.29.0 pin, so that one is
+    # UNDO; the urllib3 pin itself is untouched, so it is only STALE
+    [undo] = report.broken
+    assert undo.decision.snippet.startswith("botocore") and undo.decision.id != pin.id
+
+    comment = pipeline.render_comment(report)
+    assert "STALE" in comment and "botocore is below 1.31" in comment
+    assert comment.index("may undo") < comment.index("makes stale")
+
+
+def test_cleanup_branch_undoes_but_nothing_goes_stale(demo_repo: Path, tmp_path: Path):
+    store = _store(demo_repo, tmp_path)
+    _pin_assumption(store, demo_repo, "botocore is below 1.31", "dependency:botocore<1.31")
+    report = pipeline.check_pr(
+        demo_repo,
+        store.list_decisions("demo"),
+        "main",
+        "agent/dependency-cleanup",
+        store.list_assumptions(),
+    )
+    assert any(f.decision.snippet == "urllib3<2" for f in report.broken)
+    assert report.stale == []
+
+
+def test_pending_unknown_and_already_false_never_flag(demo_repo: Path, tmp_path: Path):
+    store = _store(demo_repo, tmp_path)
+    # pending: would go false, but pending never flags
+    _pin_assumption(store, demo_repo, "pending", "dependency:botocore<1.31", status="pending")
+    # unknown on both sides: boto3 isn't declared
+    _pin_assumption(store, demo_repo, "unknown", "dependency:boto3<2")
+    # already false at base: not re-flagged
+    _pin_assumption(store, demo_repo, "already stale", "dependency:botocore>=1.31")
+    report = pipeline.check_pr(
+        demo_repo,
+        store.list_decisions("demo"),
+        "main",
+        "deps/bump-botocore",
+        store.list_assumptions(),
+    )
+    assert report.stale == []
+
+
+def test_assumption_outside_the_diff_is_not_evaluated(demo_repo: Path, tmp_path: Path):
+    store = _store(demo_repo, tmp_path)
+    # reads payments/client.py only; the botocore PR changes requirements.txt
+    _pin_assumption(
+        store,
+        demo_repo,
+        "refund exists",
+        'symbol:{"file": "payments/client.py", "qualname": "nope"}',
+    )
+    report = pipeline.check_pr(
+        demo_repo,
+        store.list_decisions("demo"),
+        "main",
+        "deps/bump-botocore",
+        store.list_assumptions(),
+    )
+    assert report.stale == []
