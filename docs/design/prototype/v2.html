@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>decision-tracker prototype v2</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2330; --muted:#667085; --line:#e3e6ec;
+          --ok:#1f7a4d; --okbg:#e6f4ec; --stale:#b42318; --stalebg:#fdecea; --staleline:#f3b8b2;
+          --undo:#b54708; --undobg:#fdf0e1; --unk:#475467; --unkbg:#eef0f3; --accent:#2f5bd8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+         background:var(--bg); color:var(--ink); }
+  a { color:var(--accent); text-decoration:none; }
+  header { background:var(--card); border-bottom:1px solid var(--line); padding:12px 24px;
+           display:flex; gap:24px; align-items:center; }
+  header b { font-size:16px; }
+  nav a { color:var(--muted); margin-right:18px; padding-bottom:13px; }
+  nav a.on { color:var(--ink); font-weight:600; border-bottom:2px solid var(--accent); }
+  .pill { background:var(--stale); color:#fff; border-radius:10px; padding:0 7px; font-size:12px; font-weight:700; margin-left:4px; }
+  main { max-width:1100px; margin:0 auto; padding:24px; }
+  .screen { display:none; } .screen:target { display:block; }
+  h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:13px; margin:26px 0 8px; color:var(--muted);
+       text-transform:uppercase; letter-spacing:.04em; }
+  .sub { color:var(--muted); margin:0 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  .cards { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }
+  .card .n { font-size:26px; font-weight:650; line-height:1.2; } .card .l { color:var(--muted); }
+  .card.alert { border-color:var(--staleline); background:var(--stalebg); } .card.alert .n { color:var(--stale); }
+  .bar { display:flex; height:8px; border-radius:4px; overflow:hidden; margin:8px 0 4px; background:var(--unkbg); }
+  .bar i { display:block; } .bar .b-ok { background:var(--ok); } .bar .b-stale { background:var(--stale); } .bar .b-unk { background:#b6bdc9; }
+  .legend { font-size:12px; color:var(--muted); }
+  .badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; white-space:nowrap; }
+  .ok { background:var(--okbg); color:var(--ok); } .undo { background:var(--undobg); color:var(--undo); }
+  .unk { background:var(--unkbg); color:var(--unk); }
+  .stale { background:var(--stale); color:#fff; letter-spacing:.03em; }
+  code { font:12.5px ui-monospace, Menlo, monospace; background:var(--unkbg); padding:1px 5px; border-radius:4px; }
+  .banner { border:1px solid var(--staleline); border-left:5px solid var(--stale); background:var(--stalebg);
+            border-radius:8px; padding:14px 16px; margin-bottom:16px; display:flex; gap:16px; align-items:center; }
+  .banner .t { font-weight:650; font-size:15px; color:var(--stale); } .banner .grow { flex:1; }
+  .btn { display:inline-block; border:1px solid var(--line); background:var(--card); color:var(--ink);
+         border-radius:6px; padding:6px 14px; margin-right:8px; font-weight:500; }
+  .btn.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .btn.danger { background:var(--stale); color:#fff; border-color:var(--stale); }
+  .btn.small { padding:2px 10px; font-size:12.5px; }
+  .tree { padding:6px 0; }
+  .row { display:flex; align-items:center; gap:8px; padding:6px 16px; border-top:1px solid var(--line); }
+  .row:first-child { border-top:0; }
+  .row.dir { font-weight:600; background:#fafbfc; } .row.file { padding-left:38px; font-weight:500; }
+  .row.dec { padding-left:60px; } .row.dec.is-stale { background:var(--stalebg); }
+  .row .kind { color:var(--muted); width:118px; flex:none; } .row .why { color:var(--muted); flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row .right { margin-left:auto; display:flex; gap:8px; align-items:center; color:var(--muted); }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--stale); display:inline-block; }
+  .noreason { color:var(--undo); }
+  .two { display:grid; grid-template-columns:1.6fr 1fr; gap:16px; align-items:start; }
+  blockquote { margin:0; padding:10px 14px; border-left:3px solid var(--line); background:#fafbfc; font-size:15px; }
+  .meta { color:var(--muted); font-size:13px; margin-top:8px; }
+  .kv { display:grid; grid-template-columns:96px 1fr; gap:6px 12px; margin:0; } .kv dt { color:var(--muted); } .kv dd { margin:0; }
+  .assume { border:1px solid var(--line); border-radius:8px; padding:12px 14px; background:var(--card); margin-bottom:10px; }
+  .assume.broken { border-color:var(--staleline); }
+  .assume .head { display:flex; gap:10px; align-items:center; font-weight:600; } .assume .head .right { margin-left:auto; font-weight:400; color:var(--muted); font-size:13px; }
+  .evidence { display:grid; grid-template-columns:44px 1fr; gap:2px 10px; margin-top:8px; font-size:13px; } .evidence dt { color:var(--muted); } .evidence dd { margin:0; }
+  .timeline { list-style:none; margin:0; padding:0 0 0 6px; } .timeline li { position:relative; padding:0 0 14px 20px; border-left:2px solid var(--line); }
+  .timeline li:last-child { border-left-color:transparent; padding-bottom:0; }
+  .timeline li::before { content:""; position:absolute; left:-6px; top:4px; width:10px; height:10px; border-radius:50%; background:#b6bdc9; border:2px solid var(--card); }
+  .timeline li.bad::before { background:var(--stale); } .timeline li.good::before { background:var(--ok); }
+  .timeline .when { color:var(--muted); font-size:12.5px; display:block; }
+  .tabs { display:flex; gap:6px; margin-bottom:14px; } .tab { border:1px solid var(--line); background:var(--card); border-radius:16px; padding:3px 12px; color:var(--muted); }
+  .tab.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .pr { margin-bottom:18px; } .pr .prhead { display:flex; gap:10px; align-items:baseline; margin-bottom:8px; } .pr .prhead b { font-size:15px; }
+  .flag { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-bottom:8px; display:flex; gap:14px; align-items:flex-start; }
+  .flag.is-stale { border-color:var(--staleline); border-left:5px solid var(--stale); }
+  .flag .body { flex:1; } .flag .title { font-weight:600; } .flag .actions { white-space:nowrap; }
+  .flag .lbl { width:58px; flex:none; text-align:center; }
+</style>
+</head>
+<body>
+<header><b>decision-tracker</b>
+  <nav>
+    <a href="#overview" class="n-overview">Overview</a>
+    <a href="#decision" class="n-decision">Decisions</a>
+    <a href="#inbox" class="n-inbox">Stale inbox <span class="pill">1</span></a>
+  </nav>
+  <span style="margin-left:auto;color:var(--muted)">acme/payments · main @ <code>ce87b63</code></span>
+</header>
+<main>
+
+<!-- 1. Repo overview -->
+<section class="screen" id="overview">
+  <div class="banner">
+    <div class="grow"><div class="t">1 decision is stale</div>
+      The pin <code>urllib3&lt;2</code> relied on "botocore is below 1.31". PR #2 makes that false, so the pin may no longer be needed.</div>
+    <a class="btn danger" href="#decision">Review it</a>
+  </div>
+  <div class="cards">
+    <div class="card alert"><div class="n">1</div><div class="l">stale decision</div><div class="legend">3 more PR changes undo a decision</div></div>
+    <div class="card"><div class="n">7</div><div class="l">decisions tracked</div><div class="legend">3 pins · 1 constant · 1 skip · 1 suppression · 1 hack</div></div>
+    <div class="card"><div class="n">5 <span style="font-size:14px;color:var(--muted);font-weight:400">of 7</span></div><div class="l">have a recorded reason</div>
+      <div class="bar"><i class="b-ok" style="width:71%"></i></div><div class="legend">2 unknown: ask the author</div></div>
+    <div class="card"><div class="n">2</div><div class="l">assumptions</div>
+      <div class="bar"><i class="b-ok" style="width:0%"></i><i class="b-stale" style="width:50%"></i><i class="b-unk" style="width:50%"></i></div>
+      <div class="legend">0 holding · 1 broken · 1 unknown</div></div>
+  </div>
+
+  <h2>Decisions, where they live in the code</h2>
+  <div class="card tree" style="padding:0">
+    <div class="row dir">requirements.txt <span class="right"><span class="dot"></span> 1 stale · 3 decisions</span></div>
+    <div class="row dec"><span class="kind">version pin</span><code>fastapi==0.115.0</code><span class="why noreason">no reason recorded</span><span class="right"><span class="badge unk">pending</span></span></div>
+    <div class="row dec is-stale"><span class="kind">version pin</span><code>urllib3&lt;2</code><span class="why">botocore 1.29 breaks on urllib3 2.0 · Alice Chen</span><span class="right"><span class="badge stale">STALE</span></span></div>
+    <div class="row dec"><span class="kind">version pin</span><code>botocore==1.29.0</code><span class="why">for receipt uploads to S3 · Alice Chen</span><span class="right"><span class="badge undo">PR #2 changes it</span></span></div>
+    <div class="row dir">payments/ <span class="right">2 decisions</span></div>
+    <div class="row file">client.py <span class="right">2</span></div>
+    <div class="row dec"><span class="kind">tuning constant</span><code>RETRY_TIMEOUT_S = 37</code><span class="why">example-pay p99 latency is 30s during settlement windows · Bob Okafor</span><span class="right"><span class="badge undo">PR #1 changes it</span></span></div>
+    <div class="row dec"><span class="kind">hack · refund()</span><code>time.sleep(1)</code><span class="why">example-pay rejects refunds sent in the same second as the charge · Bob Okafor</span><span class="right"><span class="badge ok">approved</span></span></div>
+    <div class="row dir">tests/ <span class="right">2 decisions</span></div>
+    <div class="row file">test_client.py <span class="right">2</span></div>
+    <div class="row dec"><span class="kind">skipped test</span><code>test_refund_roundtrip</code><span class="why">sandbox returns 500 for refunds until ticket EP-2231 is fixed · Bob Okafor</span><span class="right"><span class="badge ok">approved</span></span></div>
+    <div class="row dec"><span class="kind">lint suppression</span><code># noqa: F401</code><span class="why noreason">no reason recorded</span><span class="right"><span class="badge unk">pending</span></span></div>
+  </div>
+</section>
+
+<!-- 2. Decision detail -->
+<section class="screen" id="decision">
+  <p class="sub"><a href="#overview">acme/payments</a> / requirements.txt / line 3</p>
+  <h1>Pin <code style="font-size:17px">urllib3&lt;2</code> <span class="badge stale">STALE</span></h1>
+  <p class="sub">version pin · repo level · applies to every file</p>
+
+  <div class="banner">
+    <div class="grow"><div class="t">This pin may no longer be needed</div>
+      It was made because of old botocore. <a href="#inbox">PR #2</a> upgrades botocore to 1.31.0, so the reason is gone. The pin's own line is untouched, which is why no one would have noticed.</div>
+    <div><span class="btn">Still valid</span><span class="btn">Supersede</span><span class="btn danger" style="margin-right:0">Retire the pin</span></div>
+  </div>
+
+  <div class="two">
+    <div>
+      <h2 style="margin-top:8px">Why it was made</h2>
+      <div class="card">
+        <blockquote>Pin urllib3&lt;2: botocore 1.29 breaks on urllib3 2.0. botocore vendors an old urllib3 API (DEFAULT_CIPHERS) that 2.0 removed. Unpin once we are on botocore &gt;= 1.31. See incident #41.</blockquote>
+        <div class="meta">From the commit message of <code>7f83ba7</code> · decided by <b>Alice Chen</b> · approved by NoahSabb</div>
+      </div>
+
+      <h2>What has to stay true</h2>
+      <div class="assume broken">
+        <div class="head"><span class="badge stale">BROKEN</span> botocore is below 1.31 <span class="right">pinned by NoahSabb</span></div>
+        <dl class="evidence">
+          <dt>check</dt><dd><code>dependency: botocore &lt; 1.31</code>, reads <code>requirements*.txt</code>, <code>pyproject.toml</code>, <code>setup.cfg</code></dd>
+          <dt>main</dt><dd><span class="badge ok">true</span> botocore declared <code>==1.29.0</code></dd>
+          <dt>PR #2</dt><dd><span class="badge stale">false</span> botocore declared <code>==1.31.0</code></dd>
+        </dl>
+      </div>
+      <div class="assume">
+        <div class="head"><span class="badge unk">UNKNOWN</span> S3 uploads still go through botocore <span class="right">proposed by an agent on <code>agent/tidy</code></span></div>
+        <dl class="evidence">
+          <dt>check</dt><dd>none. Prose only, so it is never flagged.</dd>
+          <dt></dt><dd style="margin-top:6px"><span class="btn small primary">Approve</span><span class="btn small">Reject</span> <span style="color:var(--muted)">Pending: does not count until a person approves it.</span></dd>
+        </dl>
+      </div>
+    </div>
+
+    <div>
+      <h2 style="margin-top:8px">Where</h2>
+      <div class="card"><dl class="kv">
+        <dt>File</dt><dd><code>requirements.txt:3</code></dd>
+        <dt>Line</dt><dd><code>urllib3&lt;2</code></dd>
+        <dt>Undo check</dt><dd>urllib3 stays constrained to <code>&lt;2</code> <span class="badge ok">holds</span></dd>
+        <dt>Id</dt><dd><code>57124bef3163</code></dd>
+      </dl></div>
+      <h2>History</h2>
+      <div class="card"><ul class="timeline">
+        <li class="bad"><b>Went stale</b> in PR #2: "botocore is below 1.31" is false at the merge commit<span class="when">Dec 8 · decision-tracker</span></li>
+        <li>Agent proposed "S3 uploads still go through botocore"<span class="when">Dec 8 · branch agent/tidy · pending</span></li>
+        <li class="good">Assumption pinned: "botocore is below 1.31"<span class="when">Dec 7 · NoahSabb · true at ce87b63</span></li>
+        <li class="good">Approved<span class="when">Dec 7 · NoahSabb</span></li>
+        <li>Found by scan, reason recovered from commit 7f83ba7<span class="when">Dec 7 · dt scan</span></li>
+        <li>Line written<span class="when">commit 7f83ba7 · Alice Chen</span></li>
+      </ul></div>
+    </div>
+  </div>
+</section>
+
+<!-- 3. Stale inbox -->
+<section class="screen" id="inbox">
+  <h1>Stale inbox</h1>
+  <p class="sub">Open flags, newest first. STALE: something a decision relied on changed. UNDO: the decision's own line changed.</p>
+  <div class="tabs"><span class="tab on">All open 4</span><span class="tab">Stale 1</span><span class="tab">Undo 3</span><span class="tab">Resolved 0</span></div>
+
+  <div class="pr">
+    <div class="prhead"><b>PR #2 · Upgrade botocore to 1.31.0</b><span class="sub" style="margin:0">deps/bump-botocore · opened Dec 8</span><a href="#" style="margin-left:auto">Open PR</a></div>
+    <div class="flag is-stale">
+      <div class="lbl"><span class="badge stale">STALE</span></div>
+      <div class="body">
+        <div class="title">Pin <code>urllib3&lt;2</code> may no longer be needed <span style="font-weight:400;color:var(--muted)">· requirements.txt:3 · not touched by this PR</span></div>
+        <div>Relied on: <b>botocore is below 1.31</b>. Was <code>==1.29.0</code>, this PR makes it <code>==1.31.0</code>.</div>
+        <div class="meta">Why the pin exists: botocore 1.29 breaks on urllib3 2.0 (Alice Chen, commit 7f83ba7)</div>
+      </div>
+      <div class="actions"><a class="btn small" href="#decision">View decision</a><span class="btn small danger" style="margin-right:0">Resolve</span></div>
+    </div>
+    <div class="flag">
+      <div class="lbl"><span class="badge undo">UNDO</span></div>
+      <div class="body">
+        <div class="title">Pin <code>botocore==1.29.0</code> changed to <code>==1.31.0</code> <span style="font-weight:400;color:var(--muted)">· requirements.txt:4</span></div>
+        <div class="meta">Why the pin exists: Add botocore==1.29.0 for receipt uploads to S3 (Alice Chen, commit 9fceb7e) · looks like an intended version bump</div>
+      </div>
+      <div class="actions"><span class="btn small">View decision</span><span class="btn small" style="margin-right:0">Dismiss</span></div>
+    </div>
+  </div>
+
+  <div class="pr">
+    <div class="prhead"><b>PR #1 · Dependency cleanup</b><span class="sub" style="margin:0">agent/dependency-cleanup · opened Dec 7</span><a href="#" style="margin-left:auto">Open PR</a></div>
+    <div class="flag">
+      <div class="lbl"><span class="badge undo">UNDO</span></div>
+      <div class="body">
+        <div class="title">Pin <code>urllib3&lt;2</code> changed to <code>==2.2.3</code> <span style="font-weight:400;color:var(--muted)">· requirements.txt:3</span></div>
+        <div class="meta">Why the pin exists: botocore 1.29 breaks on urllib3 2.0 (Alice Chen, commit 7f83ba7)</div>
+      </div>
+      <div class="actions"><span class="btn small">View decision</span><span class="btn small" style="margin-right:0">Dismiss</span></div>
+    </div>
+    <div class="flag">
+      <div class="lbl"><span class="badge undo">UNDO</span></div>
+      <div class="body">
+        <div class="title"><code>RETRY_TIMEOUT_S</code> changed from 37 to 5 <span style="font-weight:400;color:var(--muted)">· payments/client.py:3</span></div>
+        <div class="meta">Why it was 37: example-pay p99 latency is 30s during settlement windows (Bob Okafor, inline comment)</div>
+      </div>
+      <div class="actions"><span class="btn small">View decision</span><span class="btn small" style="margin-right:0">Dismiss</span></div>
+    </div>
+  </div>
+</section>
+
+</main>
+<script>
+  // highlight the nav item of the screen being shown (prototype only)
+  function mark() { var h = (location.hash || "#overview").slice(1);
+    document.querySelectorAll("nav a").forEach(function (a) { a.classList.toggle("on", a.classList.contains("n-" + h)); }); }
+  addEventListener("hashchange", mark); mark();
+</script>
+</body>
+</html>

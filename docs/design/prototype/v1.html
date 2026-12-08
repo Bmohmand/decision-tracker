@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>decision-tracker prototype v1</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2330; --muted:#667085; --line:#e3e6ec;
+          --ok:#1f7a4d; --okbg:#e6f4ec; --stale:#b42318; --stalebg:#fde8e6;
+          --undo:#b54708; --undobg:#fdf0e1; --unk:#475467; --unkbg:#eef0f3; --accent:#2f5bd8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+         background:var(--bg); color:var(--ink); }
+  header { background:var(--card); border-bottom:1px solid var(--line); padding:12px 24px;
+           display:flex; gap:24px; align-items:center; }
+  header b { font-size:16px; }
+  nav a { color:var(--muted); text-decoration:none; margin-right:16px; }
+  nav a.on { color:var(--accent); font-weight:600; }
+  main { max-width:1100px; margin:0 auto; padding:24px; }
+  .screen { display:none; } .screen:target { display:block; }
+  h1 { font-size:20px; margin:0 0 16px; } h2 { font-size:15px; margin:24px 0 8px; }
+  .cards { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .card .n { font-size:26px; font-weight:650; } .card .l { color:var(--muted); }
+  .badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .ok { background:var(--okbg); color:var(--ok); } .stale { background:var(--stalebg); color:var(--stale); }
+  .undo { background:var(--undobg); color:var(--undo); } .unk { background:var(--unkbg); color:var(--unk); }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:8px; }
+  td, th { text-align:left; padding:8px 12px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  code { font:12.5px ui-monospace, Menlo, monospace; background:var(--unkbg); padding:1px 5px; border-radius:4px; }
+  .tree { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 14px; }
+  .tree div { padding:4px 0; } .tree .d1 { padding-left:22px; } .tree .d2 { padding-left:44px; color:var(--muted); }
+  .count { float:right; color:var(--muted); }
+  .btn { display:inline-block; border:1px solid var(--line); background:var(--card); border-radius:6px; padding:6px 14px; margin-right:8px; }
+  .btn.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .kv { display:grid; grid-template-columns:140px 1fr; gap:6px 12px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .kv dt { color:var(--muted); } .kv dd { margin:0; }
+  ul.timeline { list-style:none; padding:0; margin:0; background:var(--card); border:1px solid var(--line); border-radius:8px; }
+  ul.timeline li { padding:8px 14px; border-bottom:1px solid var(--line); }
+  .when { color:var(--muted); margin-right:10px; }
+</style>
+</head>
+<body>
+<header><b>decision-tracker</b>
+  <nav><a href="#overview">Overview</a><a href="#decision">Decision</a><a href="#inbox">Stale inbox</a></nav>
+  <span style="margin-left:auto;color:var(--muted)">acme/payments</span>
+</header>
+<main>
+
+<section class="screen" id="overview">
+  <h1>acme/payments</h1>
+  <div class="cards">
+    <div class="card"><div class="n">7</div><div class="l">decisions</div></div>
+    <div class="card"><div class="n">5</div><div class="l">with a reason</div></div>
+    <div class="card"><div class="n">1</div><div class="l">assumptions</div></div>
+    <div class="card"><div class="n">3</div><div class="l">open flags</div></div>
+  </div>
+  <h2>Decisions by file</h2>
+  <div class="tree">
+    <div>/ <span class="count">7</span></div>
+    <div class="d1">requirements.txt <span class="count">3</span></div>
+    <div class="d2">version pin <code>fastapi==0.115.0</code></div>
+    <div class="d2">version pin <code>urllib3&lt;2</code> <span class="badge stale">stale</span></div>
+    <div class="d2">version pin <code>botocore==1.29.0</code></div>
+    <div class="d1">payments/ <span class="count">2</span></div>
+    <div class="d2">client.py · tuning constant <code>RETRY_TIMEOUT_S = 37</code></div>
+    <div class="d2">client.py · marker comment <code># HACK: example-pay rejects refunds…</code></div>
+    <div class="d1">tests/ <span class="count">2</span></div>
+    <div class="d2">test_client.py · skipped test <code>@pytest.mark.skip(…)</code></div>
+    <div class="d2">test_client.py · lint suppression <code># noqa: F401</code></div>
+  </div>
+</section>
+
+<section class="screen" id="decision">
+  <h1>Version pin <code>urllib3&lt;2</code> <span class="badge stale">stale</span></h1>
+  <dl class="kv">
+    <dt>What</dt><dd>version pin <code>urllib3&lt;2</code></dd>
+    <dt>Where</dt><dd><code>requirements.txt:3</code> (repo level)</dd>
+    <dt>Why</dt><dd>Pin urllib3&lt;2: botocore 1.29 breaks on urllib3 2.0</dd>
+    <dt>Source</dt><dd>commit <code>7f83ba7</code></dd>
+    <dt>Decided by</dt><dd>Alice Chen</dd>
+    <dt>Status</dt><dd>approved by NoahSabb</dd>
+  </dl>
+  <h2>Assumptions</h2>
+  <table>
+    <tr><th>Statement</th><th>Check</th><th>Latest</th><th>From</th></tr>
+    <tr><td>botocore is below 1.31</td><td><code>dependency botocore&lt;1.31</code></td><td><span class="badge stale">broken</span></td><td>human, approved</td></tr>
+    <tr><td>S3 uploads still go through botocore</td><td>none (prose)</td><td><span class="badge unk">unknown</span></td><td>agent, pending</td></tr>
+  </table>
+  <h2>History</h2>
+  <ul class="timeline">
+    <li><span class="when">Dec 8</span> PR #2 makes "botocore is below 1.31" false</li>
+    <li><span class="when">Dec 7</span> NoahSabb pinned assumption "botocore is below 1.31"</li>
+    <li><span class="when">Dec 7</span> NoahSabb approved the decision</li>
+    <li><span class="when">Dec 7</span> Found by scan</li>
+  </ul>
+  <p style="margin-top:16px"><span class="btn primary">Approve</span><span class="btn">Retire</span></p>
+</section>
+
+<section class="screen" id="inbox">
+  <h1>Stale inbox</h1>
+  <table>
+    <tr><th>Flag</th><th>Decision</th><th>What happened</th><th>Where</th><th>When</th></tr>
+    <tr><td><span class="badge stale">STALE</span></td><td><code>urllib3&lt;2</code></td><td>botocore is below 1.31 went false</td><td>PR #2</td><td>Dec 8</td></tr>
+    <tr><td><span class="badge undo">UNDO</span></td><td><code>botocore==1.29.0</code></td><td>changed to ==1.31.0</td><td>PR #2</td><td>Dec 8</td></tr>
+    <tr><td><span class="badge undo">UNDO</span></td><td><code>urllib3&lt;2</code></td><td>changed to ==2.2.3</td><td>PR #1</td><td>Dec 7</td></tr>
+    <tr><td><span class="badge undo">UNDO</span></td><td><code>RETRY_TIMEOUT_S = 37</code></td><td>changed from 37 to 5</td><td>PR #1</td><td>Dec 7</td></tr>
+  </table>
+</section>
+
+</main>
+</body>
+</html>
