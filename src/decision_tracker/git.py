@@ -74,5 +74,43 @@ def resolve(repo: Path, rev: str) -> str:
     return _git(repo, "rev-parse", rev).strip()
 
 
+def merge_tree(repo: Path, base: str, head: str) -> tuple[str, bool]:
+    """The tree `head` would have once merged into `base`, like GitHub's `refs/pull/N/merge`.
+
+    Built with `git merge-tree --write-tree` (git >= 2.38), so the working tree and refs are
+    untouched. Returns (tree-ish, merged); on a conflict it falls back to `head` itself.
+    """
+    try:
+        return _git(repo, "merge-tree", "--write-tree", base, head).split()[0], True
+    except GitError:
+        return resolve(repo, head), False
+
+
 def ls_files(repo: Path, rev: str) -> list[str]:
     return [ln for ln in _git(repo, "ls-tree", "-r", "--name-only", rev).splitlines() if ln]
+
+
+class GitTree:
+    """Files at one commit, as an `assumption_checks.Tree`. Reads are cached per path."""
+
+    def __init__(self, repo: Path, rev: str) -> None:
+        self.repo, self.rev = repo, rev
+        self._paths: list[str] | None = None
+        self._cache: dict[str, str | None] = {}
+
+    def read(self, path: str) -> str | None:
+        if path not in self._cache:
+            self._cache[path] = show_file(self.repo, self.rev, path)
+        return self._cache[path]
+
+    def paths(self) -> list[str]:
+        if self._paths is None:
+            self._paths = ls_files(self.repo, self.rev)
+        return self._paths
+
+
+def config_value(repo: Path, key: str) -> str | None:
+    try:
+        return _git(repo, "config", "--get", key).strip() or None
+    except GitError:
+        return None

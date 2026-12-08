@@ -6,9 +6,18 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from decision_tracker import assumption_checks as ac
 from decision_tracker import checks, git, reasons
 from decision_tracker.detectors import detect_repo, detect_text
-from decision_tracker.models import Decision, DecisionKind, Flag, Level, PRReport
+from decision_tracker.models import (
+    Assumption,
+    Decision,
+    DecisionKind,
+    Flag,
+    Level,
+    PRReport,
+    StaleFlag,
+)
 
 # --- install scan -----------------------------------------------------------
 
@@ -71,7 +80,45 @@ def build_tree(decisions: list[Decision]) -> dict[str, Any]:
 # --- PR check ---------------------------------------------------------------
 
 
-def check_pr(repo: Path, known: list[Decision], base: str, head: str) -> PRReport:
+def stale_assumptions(
+    repo: Path,
+    known: list[Decision],
+    assumptions: list[Assumption],
+    changed: list[str],
+    base: str,
+    merge: str,
+) -> list[StaleFlag]:
+    """Staleness funnel (spec 01): approved assumptions whose `reads` meet the diff, evaluated
+    at base and at the merge commit. Only true -> false flags; false at base is already stale,
+    unknown on either side is nothing. Pending assumptions never flag."""
+    by_id = {d.id: d for d in known}
+    base_tree, merge_tree = git.GitTree(repo, base), git.GitTree(repo, merge)
+    out: list[StaleFlag] = []
+    for a in assumptions:
+        d = by_id.get(a.decision_id)
+        if d is None or a.status != "approved" or not a.check_type or a.check_params is None:
+            continue
+        kind = ac.CheckKind(a.check_type)
+        if not ac.touches(a.reads or ac.reads(kind, a.check_params), changed):
+            continue
+        before = ac.evaluate(kind, a.check_params, base_tree)
+        if before.value is not ac.Truth.TRUE:
+            continue
+        after = ac.evaluate(kind, a.check_params, merge_tree)
+        if after.value is ac.Truth.FALSE:
+            out.append(
+                StaleFlag(decision=d, assumption=a, before=before.detail, after=after.detail)
+            )
+    return out
+
+
+def check_pr(
+    repo: Path,
+    known: list[Decision],
+    base: str,
+    head: str,
+    assumptions: list[Assumption] | None = None,
+) -> PRReport:
     changed = git.changed_files(repo, base, head)
     scoped = in_scope(known, changed)
 
@@ -94,12 +141,18 @@ def check_pr(repo: Path, known: list[Decision], base: str, head: str) -> PRRepor
             if d.id not in known_ids:
                 new.append(d)
 
+    # assumptions are judged at the merge commit, so the result includes what's already on base
+    merge, _ = git.merge_tree(repo, base, head)
+    stale = stale_assumptions(repo, known, assumptions or [], changed, base, merge)
+
     return PRReport(
         base=base,
         head=head,
+        merge=merge,
         changed_files=changed,
         in_scope=scoped,
         broken=broken,
+        stale=stale,
         new_decisions=new,
     )
 
@@ -115,31 +168,49 @@ _KIND_LABEL = {
 }
 
 
+def _why(d: Decision) -> str:
+    if d.reason:
+        return f"    - why it was made: {d.reason.splitlines()[0]} _({d.reason_source})_"
+    return "    - why it was made: unknown, please confirm it no longer applies"
+
+
 def render_comment(report: PRReport) -> str:
     """The one PR comment. Deterministic template for the alpha; LLM wording is backlog."""
     lines = ["### decision-tracker", ""]
-    if not report.broken and not report.new_decisions:
+    if not report.broken and not report.stale and not report.new_decisions:
         lines.append(
             f"Checked {len(report.in_scope)} past decisions on the code this PR touches. "
-            "Nothing broken, nothing new to approve."
+            "Nothing undone, nothing stale, nothing new to approve."
         )
         return "\n".join(lines)
 
     if report.broken:
-        lines.append(f"**{len(report.broken)} past decision(s) this PR may undo**")
+        lines.append(f"**{len(report.broken)} past decision(s) this PR may undo (UNDO)**")
         lines.append("")
         for f in report.broken:
             d = f.decision
             where = f"`{d.path}:{d.line}`" + (f" in `{d.symbol}`" if d.symbol else "")
             lines.append(f"- **{_KIND_LABEL[d.kind]}** at {where}: {f.result.detail}")
             lines.append(f"    - was: `{d.snippet}`")
-            if d.reason:
-                first = d.reason.splitlines()[0]
-                lines.append(f"    - why it was made: {first} _({d.reason_source})_")
-            else:
-                lines.append("    - why it was made: unknown, please confirm it no longer applies")
+            lines.append(_why(d))
             if d.origin:
                 lines.append(f"    - decided by: {d.origin}")
+        lines.append("")
+
+    if report.stale:
+        lines.append(f"**{len(report.stale)} past decision(s) this PR makes stale**")
+        lines.append("")
+        for sf in report.stale:
+            d, a = sf.decision, sf.assumption
+            where = f"`{d.path}:{d.line}`" + (f" in `{d.symbol}`" if d.symbol else "")
+            lines.append(f"- **STALE {_KIND_LABEL[d.kind]}** at {where}: `{d.snippet}`")
+            lines.append(f"    - assumed: {a.statement}")
+            lines.append(f"    - was: {sf.before}")
+            lines.append(f"    - now: {sf.after}")
+            lines.append(_why(d))
+            if d.origin:
+                lines.append(f"    - decided by: {d.origin}")
+            lines.append("    - the decision may no longer be needed: keep, supersede or retire it")
         lines.append("")
 
     if report.new_decisions:

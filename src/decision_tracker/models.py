@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -79,10 +80,39 @@ class Flag(BaseModel):
     result: CheckResult
 
 
+class Assumption(BaseModel):
+    """Something that must stay true for a decision to be right (spec 01)."""
+
+    id: int
+    decision_id: str
+    statement: str
+    check_type: str | None = None  # none = prose only
+    check_params: dict[str, Any] | None = None
+    reads: list[str] | None = None
+    provenance: str
+    status: str
+    approved_by: str | None = None
+    # latest evaluation we recorded
+    commit: str | None = None
+    value: str | None = None
+    detail: str | None = None
+
+
+class StaleFlag(BaseModel):
+    """An approved assumption that was true at base and is false at the PR's merge commit."""
+
+    decision: Decision
+    assumption: Assumption
+    before: str  # check detail at base
+    after: str  # check detail at the merge commit
+
+
 class PRReport(BaseModel):
     base: str
     head: str
+    merge: str | None = None  # tree-ish the assumptions were evaluated at
     changed_files: list[str]
     in_scope: list[Decision]
-    broken: list[Flag]
+    broken: list[Flag]  # UNDO: the anchor changed
+    stale: list[StaleFlag] = Field(default_factory=list)
     new_decisions: list[Decision]
