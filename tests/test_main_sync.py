@@ -1,0 +1,227 @@
+"""Push to main (spec 02 section 1, #36) on the scripted demo repo."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from decision_tracker import cli, git, main_sync, pipeline
+from decision_tracker.store import Store
+
+REPO = "acme/payments"
+BOT = ["-c", "user.name=Merge Bot", "-c", "user.email=m@example.com"]
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *BOT, *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _pin(store: Store, decision_id: str, statement: str, spec: str, **kw):
+    kind, params = cli.parse_check(spec)
+    from decision_tracker import assumption_checks as ac
+
+    return store.add_assumption(
+        decision_id,
+        statement,
+        check_type=kind.value,
+        check_params=params,
+        reads=ac.reads(kind, params),
+        commit=None,
+        value=None,
+        detail=None,
+        **{"provenance": "human", "status": "approved", "actor_login": "Bmohmand", **kw},
+    )
+
+
+@pytest.fixture
+def world(demo_repo: Path, tmp_path: Path):
+    """A clone whose main is synced once, with "botocore is below 1.31" on the urllib3 pin,
+    and PR #2 (deps/bump-botocore) checked, so it has open flags."""
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(demo_repo), str(work)], check=True)
+    for b in ("deps/bump-botocore", "agent/dependency-cleanup"):
+        _git(work, "branch", "-q", b, f"origin/{b}")
+    store = Store(f"sqlite:///{(tmp_path / 's.db').as_posix()}")
+    store.upsert_decisions(REPO, pipeline.scan(work))
+    [pin] = [d for d in store.list_decisions(REPO) if d.snippet == "urllib3<2"]
+    _pin(store, pin.id, "botocore is below 1.31", "dependency:botocore<1.31")
+    main_sync.sync(store, work, REPO, "main")  # first sync: nothing to flag
+    report = pipeline.check_pr(
+        work, store.list_decisions(REPO), "main", "deps/bump-botocore", store.list_assumptions()
+    )
+    store.record_flags(REPO, 2, report, pr_title="Bump botocore to 1.31.0")
+    return work, store, pin
+
+
+def _merge(work: Path, branch: str) -> str:
+    _git(work, "checkout", "-q", "main")
+    _git(work, "merge", "-q", "--no-ff", "-m", f"Merge {branch}", branch)
+    return git.resolve(work, "main")
+
+
+def test_merging_the_botocore_bump_makes_the_pin_stale(world) -> None:
+    work, store, pin = world
+    to = _merge(work, "deps/bump-botocore")
+    r = main_sync.sync(store, work, REPO, to, merged={2: "deps/bump-botocore"}, sender="Bmohmand")
+    assert [s.decision.id for s in r.stale] == [pin.id]
+    assert store.get(pin.id).status == "stale"  # type: ignore[union-attr]
+    # the bumped pin is the same decision changed: superseded by the new one, by the merger
+    [(old, new)] = r.superseded
+    assert store.get(old).snippet == "botocore==1.29.0"  # type: ignore[union-attr]
+    assert store.get(new).snippet == "botocore==1.31.0"  # type: ignore[union-attr]
+    assert store.get(old).status == "superseded"  # type: ignore[union-attr]
+    # PR #2's flags are answered by the merge
+    assert r.closed_flags == 2 and {f.state for f in store.list_flags(REPO)} == {"resolved"}
+    # the issue the Action opens
+    body = main_sync.issue_body(r.stale[0], REPO)
+    assert main_sync.ISSUE_MARKER.format(id=pin.id) in body
+    assert "botocore is below 1.31" in body and f"/retire {pin.id}" in body
+    # a second sync opens nothing new
+    again = main_sync.sync(store, work, REPO, to, sender="Bmohmand")
+    assert again.stale == [] and again.superseded == []
+
+
+def test_a_skipped_push_is_caught_up_by_the_next_one(world) -> None:
+    work, store, pin = world
+    _merge(work, "deps/bump-botocore")  # this push's run never happened (schema behind, say)
+    (work / "README.md").write_text("later work\n")
+    _git(work, "add", "README.md")
+    _git(work, "commit", "-qm", "Later work")
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    assert [s.decision.id for s in r.stale] == [pin.id]  # the flip wasn't lost
+
+
+def test_promotion_needs_approval_truth_and_a_merged_branch(world) -> None:
+    work, store, pin = world
+    kw = {"provenance": "agent", "status": "pending", "actor_login": None}
+    unapproved = _pin(store, pin.id, "fastapi stays 0.115", "dependency:fastapi==0.115.0", **kw)
+    elsewhere = _pin(
+        store, pin.id, "fastapi below 0.116", "dependency:fastapi<0.116", branch="agent/other", **kw
+    )
+    merged = _pin(
+        store, pin.id, "fastapi below 0.116", "dependency:fastapi<0.116", branch="agent/tidy", **kw
+    )
+    false_on_main = _pin(store, pin.id, "fastapi 1.x", "dependency:fastapi>=1", **kw)
+    for a in (elsewhere, merged, false_on_main):
+        assert a is not None
+        store.review_assumption(a.id, "NoahSabb", approve=True)
+    (work / "notes.txt").write_text("x\n")
+    _git(work, "add", "notes.txt")
+    _git(work, "commit", "-qm", "Notes")
+    r = main_sync.sync(store, work, REPO, "main", merged={9: "agent/tidy"}, sender="Bmohmand")
+    assert merged is not None and r.promoted == [merged.id]
+    status = {a.id: a.status for a in store.list_assumptions(pin.id)}
+    assert unapproved is not None and status[unapproved.id] == "pending"  # nobody approved it
+    assert elsewhere is not None and status[elsewhere.id] == "pending"  # branch never merged
+    assert false_on_main is not None and status[false_on_main.id] == "pending"  # false on main
+
+
+def test_a_push_that_adds_a_decision_records_it(world) -> None:
+    work, store, _ = world
+    reqs = work / "requirements.txt"
+    reqs.write_text(reqs.read_text() + "pydantic<3  # v3 drops the v1 shim we still import\n")
+    _git(work, "commit", "-qam", "Cap pydantic below 3")
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    [rid] = r.recorded
+    d = store.get(rid)
+    assert d is not None and d.snippet.startswith("pydantic<3") and d.status == "pending"
+    assert d.reason and "v1 shim" in d.reason
+
+
+def test_cli_writes_issues_and_answers(world, tmp_path: Path, monkeypatch) -> None:
+    work, store, pin = world
+    monkeypatch.setenv("DT_REPO_ID", REPO)
+    to = _merge(work, "deps/bump-botocore")
+    out = tmp_path / "sync.json"
+    url = str(store.engine.url)
+    argv = ["--db", url, "main-sync", str(work), "--to", to, "--merged-pr", "2:deps/bump-botocore"]
+    assert cli.main([*argv, "--sender", "Bmohmand", "--out", str(out)]) == 0
+    got = json.loads(out.read_text())
+    [issue] = got["issues"]
+    assert issue["decision_id"] == pin.id and "urllib3<2" in issue["title"]
+    # someone answers in the dashboard; the next sync reports it so the issue can be closed
+    store.resolve(pin.id, "retire", "NoahSabb")
+    assert cli.main(["--db", url, "main-sync", str(work), "--to", to, "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["answered"][pin.id] == "retire by NoahSabb"
+
+
+def test_an_unrelated_pr_after_the_merge_doesnt_undo_the_superseded_pin(world) -> None:
+    work, store, _ = world
+    to = _merge(work, "deps/bump-botocore")
+    main_sync.sync(store, work, REPO, to, merged={2: "deps/bump-botocore"}, sender="Bmohmand")
+    _git(work, "checkout", "-q", "-b", "docs", "main")
+    (work / "README.md").write_text("docs only\n")
+    _git(work, "add", "README.md")
+    _git(work, "commit", "-qm", "Docs")
+    report = pipeline.check_pr(
+        work, store.list_decisions(REPO), "main", "docs", store.list_assumptions()
+    )
+    assert report.broken == []  # botocore==1.29.0 is superseded, not undone again
+
+
+def test_every_stale_decision_is_listed_so_a_failed_issue_step_is_retried(
+    world, tmp_path: Path, monkeypatch
+) -> None:
+    work, store, pin = world
+    monkeypatch.setenv("DT_REPO_ID", REPO)
+    to = _merge(work, "deps/bump-botocore")
+    out = tmp_path / "s.json"
+    url = str(store.engine.url)
+    assert cli.main(["--db", url, "main-sync", str(work), "--to", to, "--out", str(out)]) == 0
+    # the issue step failed; the next sync (nothing new) still lists the stale decision
+    assert cli.main(["--db", url, "main-sync", str(work), "--to", to, "--out", str(out)]) == 0
+    assert [i["decision_id"] for i in json.loads(out.read_text())["issues"]] == [pin.id]
+
+
+def test_a_revert_brings_the_old_decision_back(world) -> None:
+    work, store, _ = world
+    to = _merge(work, "deps/bump-botocore")
+    main_sync.sync(store, work, REPO, to, merged={2: "deps/bump-botocore"}, sender="Bmohmand")
+    [(old, new)] = [
+        (d.id, None) for d in store.list_decisions(REPO) if d.snippet == "botocore==1.29.0"
+    ]
+    _git(work, "revert", "-m", "1", "--no-edit", "HEAD")
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    assert old in r.reactivated
+    d = store.get(old)
+    assert d is not None and d.status == "pending"
+    bumped = [d for d in store.list_decisions(REPO) if d.snippet == "botocore==1.31.0"]
+    assert [d.status for d in bumped] == ["retired"]  # its line is gone again
+
+
+def test_editing_only_the_comment_supersedes_instead_of_duplicating(world) -> None:
+    work, store, _ = world
+    client = work / "payments" / "client.py"
+    text = client.read_text()
+    client.write_text(text.replace("settlement windows", "settlement windows (EU too)"))
+    _git(work, "commit", "-qam", "Note EU settlement")
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    [(old, new)] = r.superseded
+    assert "settlement windows" in (store.get(old).snippet or "")  # type: ignore[union-attr]
+    assert "(EU too)" in (store.get(new).snippet or "")  # type: ignore[union-attr]
+    live = [
+        d
+        for d in store.list_decisions(REPO)
+        if d.path == "payments/client.py"
+        and d.kind.value == "tuning_constant"
+        and d.status not in ("superseded", "retired")
+    ]
+    assert len(live) == 1  # the new RETRY_TIMEOUT_S only, not old and new side by side
+
+
+def test_a_first_push_on_an_empty_store_records_everything(
+    demo_repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("DT_REPO_ID", REPO)
+    url = f"sqlite:///{(tmp_path / 'e.db').as_posix()}"
+    work = tmp_path / "w"
+    subprocess.run(["git", "clone", "-q", str(demo_repo), str(work)], check=True)
+    start = git.resolve(work, "main~1")
+    # what the Action does on a push when the store is empty: scan the commit before, then sync
+    assert cli.main(["--db", url, "scan", str(work), "--at", start, "--if-empty"]) == 0
+    assert cli.main(["--db", url, "main-sync", str(work), "--to", "main", "--start", start]) == 0
+    full = {d.snippet for d in pipeline.scan(work)}
+    assert full <= {d.snippet for d in Store(url).list_decisions(REPO)}
