@@ -177,7 +177,7 @@ assumptions. Setup and limits are in [docs/agents.md](docs/agents.md).
 | MCP server and Claude Code pre-commit hook | works |
 | LLM compiler: proposes a pending assumption from a recorded reason during `dt scan` | works, needs `ANTHROPIC_API_KEY`; not measured on live runs yet |
 | Push to main: marks a decision stale and opens one `decision:stale` issue for it | works |
-| Answering from a PR or issue comment (`/approve`, `/retire`, `/still-valid`, #36 part 2) | not built yet |
+| Answering from a PR or issue comment: `/approve`, `/approve-assumption`, `/still-valid`, `/retire`, `/supersede`, `/assume` | works, owners and collaborators only |
 | Hosted API and dashboard (#43) | not deployed yet |
 
 ## How well it works
