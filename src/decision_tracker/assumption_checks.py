@@ -169,6 +169,25 @@ def evaluate(kind: CheckKind, params: Mapping[str, Any], tree: Tree) -> Result:
     return _symbol(params["file"], params["qualname"], tree)
 
 
+def evaluate_many(
+    checks: Mapping[int, tuple[CheckKind, Mapping[str, Any]]], tree: Tree
+) -> dict[int, Result]:
+    """Several assumptions' checks (keyed by assumption id) at one tree. All the `semgrep` ones
+    share one Semgrep run (spec 05 §1.4); the other kinds are evaluated one by one."""
+    out: dict[int, Result] = {}
+    batch: dict[int, Mapping[str, Any]] = {}
+    for key, (kind, params) in checks.items():
+        if kind is CheckKind.SEMGREP:
+            batch[key] = params
+        else:
+            out[key] = evaluate(kind, params, tree)
+    if batch:
+        from decision_tracker import semgrep_check
+
+        out |= semgrep_check.evaluate_many(batch, tree)
+    return out
+
+
 # dependency ------------------------------------------------------------------
 
 Bound = tuple[Version, bool]  # (version, inclusive)

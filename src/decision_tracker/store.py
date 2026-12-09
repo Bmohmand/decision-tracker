@@ -624,7 +624,10 @@ class Store:
     ) -> list[FlagRecord]:
         """Save one PR check's UNDO/STALE flags. Re-running on the same PR updates the rows:
         a flag the PR no longer raises is marked resolved (resolved_by stays empty) and reopens if
-        a later run raises it again; a flag a human resolved or dismissed stays that way."""
+        a later run raises it again; a flag a human resolved or dismissed stays that way. An open
+        STALE flag whose assumption this run could not judge (`report.unknown`: Semgrep missing,
+        a dependency no longer declared, ...) is left as it is: unknown is no answer, so it
+        closes nothing (spec 05 §2)."""
         # built through FlagDetail, so a renamed field is a type error here, not an empty column
         pr = {"pr_title": pr_title, "base": report.base, "head": report.head, "merge": report.merge}
         found: dict[tuple[str, str, int | None], dict[str, Any]] = {}
@@ -636,7 +639,10 @@ class Store:
             found[("stale", st.decision.id, st.assumption.id)] = FlagDetail(
                 **pr, before=st.before, after=st.after
             ).model_dump(exclude_none=True)
-        common = {k: v for k, v in pr.items() if v is not None}
+        common: dict[str, Any] = {k: v for k, v in pr.items() if v is not None}
+        unknown = set(report.unknown)
+        if unknown:
+            common["unknown"] = sorted(unknown)  # the log says why a flag was not closed
         with self.session() as s, s.begin():
             repo_id = self._repo_id(s, repo)
             s.add(
@@ -662,7 +668,9 @@ class Store:
                     # reopen only what a re-run closed; a human's answer (resolved_by) stands
                     if row.state == "resolved" and row.resolved_by is None:
                         row.state = "open"
-                elif row.state == "open":
+                elif row.state == "open" and not (
+                    row.kind == "stale" and row.assumption_id in unknown
+                ):
                     row.state = "resolved"
             for key, detail in found.items():
                 if key not in seen:

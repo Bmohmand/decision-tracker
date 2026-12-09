@@ -94,25 +94,49 @@ def stale_assumptions(
     """Staleness funnel (spec 01): approved assumptions whose `reads` meet the diff, evaluated
     at base and at the merge commit. Only true -> false flags; false at base is already stale,
     unknown on either side is nothing. Pending assumptions never flag."""
+    return funnel(repo, known, assumptions, changed, base, merge)[0]
+
+
+def funnel(
+    repo: Path,
+    known: list[Decision],
+    assumptions: list[Assumption],
+    changed: list[str],
+    base: str,
+    merge: str,
+) -> tuple[list[StaleFlag], list[int]]:
+    """The staleness funnel, plus the ids of the assumptions it could not judge (unknown at
+    base or at the merge commit): a flag one of those raised earlier must stay as it is. Each
+    tree is evaluated in one batch, so all the semgrep checks share one run per tree."""
     by_id = {d.id: d for d in known}
-    base_tree, merge_tree = git.GitTree(repo, base), git.GitTree(repo, merge)
-    out: list[StaleFlag] = []
+    picked: dict[int, tuple[Decision, Assumption, ac.CheckKind, dict[str, Any]]] = {}
     for a in assumptions:
         d = by_id.get(a.decision_id)
         if d is None or a.status != "approved" or not a.check_type or a.check_params is None:
             continue
         kind = ac.CheckKind(a.check_type)
-        if not ac.touches(a.reads or ac.reads(kind, a.check_params), changed):
-            continue
-        before = ac.evaluate(kind, a.check_params, base_tree)
-        if before.value is not ac.Truth.TRUE:
-            continue
-        after = ac.evaluate(kind, a.check_params, merge_tree)
-        if after.value is ac.Truth.FALSE:
-            out.append(
-                StaleFlag(decision=d, assumption=a, before=before.detail, after=after.detail)
-            )
-    return out
+        if ac.touches(a.reads or ac.reads(kind, a.check_params), changed):
+            picked[a.id] = (d, a, kind, a.check_params)
+    before = ac.evaluate_many(
+        {i: (kind, params) for i, (_, _, kind, params) in picked.items()},
+        git.GitTree(repo, base),
+    )
+    held = [i for i in picked if before[i].value is ac.Truth.TRUE]
+    after = ac.evaluate_many(
+        {i: (picked[i][2], picked[i][3]) for i in held}, git.GitTree(repo, merge)
+    )
+    stale = [
+        StaleFlag(
+            decision=picked[i][0],
+            assumption=picked[i][1],
+            before=before[i].detail,
+            after=after[i].detail,
+        )
+        for i in held
+        if after[i].value is ac.Truth.FALSE
+    ]
+    results = [*before.items(), *after.items()]
+    return stale, sorted({i for i, r in results if r.value is ac.Truth.UNKNOWN})
 
 
 def check_pr(
@@ -172,7 +196,7 @@ def _report(
             if d.id not in known_ids:
                 new.append(d)
 
-    stale = stale_assumptions(repo, known, assumptions, changed, base, merge)
+    stale, unknown = funnel(repo, known, assumptions, changed, base, merge)
     scoped_ids = {d.id for d in scoped}
     to_approve = [
         a
@@ -190,6 +214,7 @@ def _report(
         stale=stale,
         new_decisions=new,
         to_approve=to_approve,
+        unknown=unknown,
     )
 
 

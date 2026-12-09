@@ -133,6 +133,9 @@ class PRReport(BaseModel):
     # pending assumptions on the decisions in scope that no human has approved yet (spec 01:
     # shown for approval; they never flag)
     to_approve: list[Assumption] = Field(default_factory=list)
+    # ids of approved assumptions the diff touches whose check was unknown at base or at the
+    # merge commit: nothing to flag, and nothing to close either (spec 05 §2)
+    unknown: list[int] = Field(default_factory=list)
 
 
 class FlagDetail(BaseModel):

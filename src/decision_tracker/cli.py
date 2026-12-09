@@ -94,7 +94,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(pipeline.render_comment(report, subject="this commit"))
     else:
         report = pipeline.check_pr(root, known, args.base, args.head, assumptions)
-        answered = 0
+        answered = kept = 0
         if args.pr is not None:
             saved = store.record_flags(_repo_name(root), args.pr, report, pr_title=args.pr_title)
             # a flag a human answered (still valid, dismissed) isn't shown again
@@ -107,9 +107,22 @@ def cmd_check(args: argparse.Namespace) -> int:
             report.broken = [f for f in report.broken if ("undo", f.decision.id) not in done]
             report.stale = [f for f in report.stale if ("stale", f.decision.id) not in done]
             answered = before - len(report.broken) - len(report.stale)
+            kept = sum(
+                1
+                for f in saved
+                if f.kind == "stale"
+                and f.state == "open"
+                and f.assumption is not None
+                and f.assumption.id in report.unknown
+            )
         print(pipeline.render_comment(report))
         if answered:
             print(f"\n_{answered} flag(s) on this PR already answered by a person._")
+        if kept:
+            print(
+                f"\n_{kept} STALE flag(s) raised earlier on this PR could not be checked again "
+                "(the check has no answer right now), so they stay open._"
+            )
     if args.counts:
         counts = {
             "undo": len(report.broken),
@@ -119,6 +132,21 @@ def cmd_check(args: argparse.Namespace) -> int:
         }
         Path(args.counts).write_text(json.dumps(counts))
     return 1 if (report.broken or report.stale) and args.fail_on_break else 0
+
+
+def cmd_check_kinds(args: argparse.Namespace) -> int:
+    """The check kinds this repo's assumptions use, one per line. The Action reads it to install
+    Semgrep only for a repo that has `semgrep` checks (spec 05 §2)."""
+    store = Store(args.db)
+    ids = {d.id for d in store.list_decisions(_repo_name(Path(args.path)))}
+    kinds = {
+        a.check_type
+        for a in store.list_assumptions()
+        if a.decision_id in ids and a.check_type and a.status != "rejected"
+    }
+    for kind in sorted(kinds):
+        print(kind)
+    return 0
 
 
 def cmd_command(args: argparse.Namespace) -> int:
@@ -413,6 +441,10 @@ def main(argv: list[str] | None = None) -> int:
         "--print-from", action="store_true", help="print the commit the next sync starts from"
     )
     ms.set_defaults(func=cmd_main_sync)
+
+    ck = sub.add_parser("check-kinds", help="print the check kinds this repo's assumptions use")
+    ck.add_argument("path", nargs="?", default=".")
+    ck.set_defaults(func=cmd_check_kinds)
 
     st = sub.add_parser("db-status", help="is the database at this code's migration head?")
     st.set_defaults(func=cmd_db_status)

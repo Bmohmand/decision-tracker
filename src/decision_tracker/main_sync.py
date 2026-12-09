@@ -186,16 +186,40 @@ def sync(
         if old.id not in moved_onto and store.reactivate(old.id, to):
             result.reactivated.append(old.id)
 
+    def touched(a: Assumption) -> bool:
+        """Has a check, and the push changed a file it reads (always, without a start)."""
+        if not a.check_type or a.check_params is None:
+            return False
+        reads = a.reads or ac.reads(ac.CheckKind(a.check_type), a.check_params)
+        return not frm or ac.touches(reads, changed)
+
+    def batch(rows: list[Assumption]) -> dict[int, tuple[ac.CheckKind, dict[str, Any]]]:
+        return {
+            a.id: (ac.CheckKind(a.check_type), a.check_params)
+            for a in rows
+            if a.check_type and a.check_params is not None
+        }
+
     # step 3: promote human-approved pending assumptions that hold on main and belong here
     heads = set(merged.values())
     tree_to = git.GitTree(repo, to)
-    for a in store.list_assumptions():
-        if a.decision_id not in known and a.decision_id not in result.recorded:
-            continue
-        if a.status != "pending" or not a.approved_by or (a.branch and a.branch not in heads):
-            continue
-        if a.check_type and a.check_params is not None:
-            r = ac.evaluate(ac.CheckKind(a.check_type), a.check_params, tree_to)
+    rows = store.list_assumptions()
+    promotable = [
+        a
+        for a in rows
+        if (a.decision_id in known or a.decision_id in result.recorded)
+        and a.status == "pending"
+        and a.approved_by
+        and not (a.branch and a.branch not in heads)
+    ]
+    # one batch at `to` for this step and the next (what step 4 evaluates is approved now or
+    # promoted here), so their semgrep checks share one Semgrep run: step 4 gets them from the
+    # tree's result cache
+    funnelled = [a for a in rows if a.status == "approved" and touched(a)]
+    at_to = ac.evaluate_many(batch([*promotable, *funnelled]), tree_to)
+    for a in promotable:
+        if a.id in at_to:
+            r = at_to[a.id]
             store.save_evaluation(a.id, to, r.value.value, r.detail)
             if r.value is not ac.Truth.TRUE:
                 continue
@@ -204,20 +228,20 @@ def sync(
 
     # step 4: the funnel on main
     decisions = {d.id: d for d in store.list_decisions(repo_id)}
-    tree_from = git.GitTree(repo, frm) if frm else None
-    for a in store.list_assumptions():
-        d = decisions.get(a.decision_id)
-        if d is None or a.status != "approved" or not a.check_type or a.check_params is None:
-            continue
-        kind = ac.CheckKind(a.check_type)
-        if frm and not ac.touches(a.reads or ac.reads(kind, a.check_params), changed):
-            continue
-        if tree_from is not None:
-            b = ac.evaluate(kind, a.check_params, tree_from)
-            before_value, before_detail = b.value.value, b.detail
+    live = [
+        a
+        for a in store.list_assumptions()
+        if a.decision_id in decisions and a.status == "approved" and touched(a)
+    ]
+    at_from = ac.evaluate_many(batch(live), git.GitTree(repo, frm)) if frm else None
+    at_to = ac.evaluate_many(batch(live), tree_to)
+    for a in live:
+        d = decisions[a.decision_id]
+        if at_from is not None:
+            before_value, before_detail = at_from[a.id].value.value, at_from[a.id].detail
         else:
             before_value, before_detail = a.value, a.detail or "last saved evaluation"
-        after = ac.evaluate(kind, a.check_params, tree_to)
+        after = at_to[a.id]
         store.save_evaluation(a.id, to, after.value.value, after.detail)
         if before_value == "true" and after.value is ac.Truth.FALSE:
             if store.mark_stale(d.id, a.id, to, before_detail, after.detail):
