@@ -18,6 +18,11 @@ is random per call, so the text can't close it, and whatever comes back is only 
 `pattern` check is evaluated on every PR, so a proposed regex must be short and free of nested
 quantifiers, and its globs simple (no ReDoS from a model's answer).
 
+Spec 03 §4, edges: the repo's other decisions are listed as candidates (inside the same data
+block), and the model may propose `check_type: "decision"` with the id of one of them. An id that
+wasn't listed is refused by a Pydantic validator; the anchor snapshot comes from the candidate's
+stored row (`cli.resolve_decision_check`), never from the model's answer.
+
 Runs only when ANTHROPIC_API_KEY is set (`dt scan` calls `compile_all`). The model comes from
 DT_MODEL. Each decision is sent once: every answered attempt is an event, so a decision with no
 reason to give doesn't come back every scan and starve the rest. At most DT_COMPILE_MAX
@@ -32,15 +37,25 @@ import os
 import re
 import secrets
 import sys
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, Protocol, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import git
-from decision_tracker.models import Assumption, Decision
+from decision_tracker.cli import resolve_decision_check
+from decision_tracker.models import Assumption, Decision, Level
 from decision_tracker.store import Store
 
 DEFAULT_MAX = 20
@@ -48,6 +63,8 @@ DEFAULT_MAX = 20
 MIN_CHECK_CONFIDENCE = 0.5
 ATTEMPT_EVENT = "assumption.compile_attempted"
 _DEP_FILES = ("requirements.txt", "pyproject.toml", "setup.cfg")
+MAX_CANDIDATES = 30  # other decisions offered as edge targets per call (spec 03 §4)
+CANDIDATE_SNIPPET_MAX = 120
 
 Short = Annotated[str, StringConstraints(min_length=1, max_length=200)]
 
@@ -58,7 +75,7 @@ class Compiled(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
     statement: str | None = Field(default=None, max_length=200)
-    check_type: Literal["dependency", "pattern", "config_value", "symbol"] | None = None
+    check_type: Literal["dependency", "pattern", "config_value", "symbol", "decision"] | None = None
     params: dict[str, Any] | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
@@ -89,23 +106,43 @@ class SymbolParams(_Strict):
     qualname: Short
 
 
+class DecisionParams(_Strict):
+    """An edge to another decision: its id and nothing else. Any other key (an `anchor` above
+    all) is refused, because the snapshot is read from the store. The id must be one of the
+    candidates this call listed, passed in as validation context."""
+
+    decision_id: Short
+
+    @field_validator("decision_id")
+    @classmethod
+    def _listed(cls, v: str, info: ValidationInfo) -> str:
+        if v not in (info.context or {}).get("candidates", ()):
+            raise ValueError("decision_id is not one of the listed candidates")
+        return v
+
+
 _PARAMS: dict[str, type[_Strict]] = {
     "dependency": DependencyParams,
     "pattern": PatternParams,
     "config_value": ConfigValueParams,
     "symbol": SymbolParams,
+    "decision": DecisionParams,
 }
 # a group with a quantifier inside, quantified again: (a+)+, (a*)*, (a|b+){2,}
 _NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*}][^)]*\)\s*[+*{]")
 
 
-def _params(kind: str, raw: dict[str, Any]) -> dict[str, Any]:
+def _params(kind: str, raw: dict[str, Any], candidates: Collection[str] = ()) -> dict[str, Any]:
     """The model's params for `kind`, or ValueError. Strict types, so a list or a number where a
-    string belongs is rejected here instead of crashing a check later."""
+    string belongs is rejected here instead of crashing a check later. For `decision` only the
+    id comes back (one of `candidates`); the caller resolves it against the store."""
     try:
-        params = _PARAMS[kind].model_validate(raw).model_dump()
+        model = _PARAMS[kind].model_validate(raw, context={"candidates": candidates})
     except ValidationError as e:
         raise ValueError(e.errors()[0]["msg"]) from e
+    params = model.model_dump()
+    if kind == "decision":
+        return params
     if kind == "pattern":
         if _NESTED_QUANTIFIER.search(params["regex"]):
             raise ValueError("regex has a nested quantifier (could backtrack forever)")
@@ -150,7 +187,7 @@ version range of a package must satisfy, e.g. {{"package": "botocore", "specifie
 regex with no nested quantifiers
 - config_value: params {{"file": str, "name": str, "value": str}}, a NAME = value assignment
 - symbol: params {{"file": str, "qualname": str}}, a function or class that must exist
-
+{decision_type}
 Prefer an assumption about something OTHER than the decision's own line: the line changing is \
 already caught separately. If the evidence doesn't say why, return statement null.
 
@@ -170,7 +207,49 @@ Code around the line:
 
 Dependency files at that commit:
 {deps}
-</{tag}>"""
+{candidates}</{tag}>"""
+
+_DECISION_TYPE = """- decision: params {"decision_id": str} and no other key, when the choice \
+only holds while ANOTHER recorded decision stays in place. The id must be copied from the list \
+"Other decisions in this repository" below; any other id is refused. When the evidence is about \
+a package version, prefer dependency over decision: a dependency check survives the pin being \
+rewritten (==1.29.0 to <1.30), a decision edge goes stale on any change to that line.
+"""
+_CANDIDATES = """
+Other decisions in this repository (id · kind · path:line · snippet):
+{lines}
+"""
+
+
+def _candidates(d: Decision, stored: Sequence[Decision]) -> list[Decision]:
+    """The decisions `d` could rely on, nearest first: same file (closest line first), then same
+    folder, then repo-level ones; at most MAX_CANDIDATES. Decisions an edge can't point at
+    (superseded, retired, or without a check) are left out."""
+    folder = PurePosixPath(d.path).parent
+
+    def rank(o: Decision) -> tuple[int, int, str, int] | None:
+        if o.path == d.path:
+            return (0, abs(o.line - d.line), o.path, o.line)
+        if PurePosixPath(o.path).parent == folder:
+            return (1, 0, o.path, o.line)
+        if o.level is Level.REPO:
+            return (2, 0, o.path, o.line)
+        return None
+
+    ranked = [
+        (r, o)
+        for o in stored
+        if o.id != d.id and o.check is not None and o.status not in ("superseded", "retired")
+        for r in [rank(o)]
+        if r is not None
+    ]
+    return [o for _, o in sorted(ranked, key=lambda ro: (ro[0], ro[1].id))][:MAX_CANDIDATES]
+
+
+def _candidate_line(o: Decision) -> str:
+    """One candidate as shown to the model. The snippet is repo text: one line, capped."""
+    snippet = " ".join(o.snippet.split())[:CANDIDATE_SNIPPET_MAX]
+    return f"{o.id} · {o.kind.value} · {o.path}:{o.line} · {snippet}"
 
 
 def _context(repo: Path, d: Decision) -> tuple[str, str, str]:
@@ -205,9 +284,19 @@ def _ask(client: Client, prompt: str) -> Compiled | None:
         return None
 
 
-def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcome:
-    """Propose one assumption for `d` and store it as a pending LLM assumption."""
+def compile_one(
+    store: Store,
+    repo: Path,
+    d: Decision,
+    client: Client,
+    repo_id: str = "",
+    stored: Sequence[Decision] = (),
+) -> Outcome:
+    """Propose one assumption for `d` and store it as a pending LLM assumption. `stored` is the
+    repo's decisions (as stored under `repo_id`): the ones near `d` are offered as edge targets."""
     msg, context, deps = _context(repo, d)
+    candidates = _candidates(d, stored) if repo_id else []
+    listed = "\n".join(_candidate_line(o) for o in candidates)
     prompt = _PROMPT.format(
         tag=f"data-{secrets.token_hex(6)}",
         path=d.path,
@@ -218,6 +307,8 @@ def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcom
         commit_msg=msg or "(unknown)",
         context=context,
         deps=deps,
+        decision_type=_DECISION_TYPE if candidates else "",
+        candidates=_CANDIDATES.format(lines=listed) if candidates else "",
     )
     try:
         got = _ask(client, prompt)
@@ -233,10 +324,21 @@ def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcom
     note = "prose only"
     if got.check_type and got.params is not None and got.confidence >= MIN_CHECK_CONFIDENCE:
         try:
-            candidate_params = _params(got.check_type, got.params)
+            candidate_params = _params(got.check_type, got.params, {o.id for o in candidates})
         except ValueError as e:
             note = f"prose only: the proposed check is malformed ({e})"
-        else:
+            candidate_params = None
+        if candidate_params is not None and got.check_type == "decision":
+            try:
+                # the snapshot comes from the candidate's stored row, with the resolver's
+                # refusals (itself, superseded or retired, no check, an edge already pinned)
+                candidate_params = resolve_decision_check(
+                    store, repo_id, candidate_params["decision_id"], a_id=d.id
+                )
+            except ValueError as e:
+                note = f"prose only: the edge can't be pinned ({e})"
+                candidate_params = None
+        if candidate_params is not None:
             proposed = True
             candidate = ac.CheckKind(got.check_type)
             if not d.commit:
@@ -308,6 +410,7 @@ def compile_all(
     attempted = {
         e.payload.get("decision_id") for e in store.events(repo_id) if e.type == ATTEMPT_EVENT
     }
+    stored = store.list_decisions(repo_id) if repo_id else []
     out: list[Outcome] = []
     calls = 0
     for d in decisions:
@@ -320,7 +423,7 @@ def compile_all(
             out.append(Outcome(d.id, "skipped", f"over the cap of {cap} calls per scan"))
             continue
         calls += 1
-        o = compile_one(store, repo, d, client)
+        o = compile_one(store, repo, d, client, repo_id, stored)
         if o.status != "error":  # an API error is retried next scan; an answer isn't
             store.append_event(repo_id, ATTEMPT_EVENT, {"decision_id": d.id, "outcome": o.status})
         out.append(o)
