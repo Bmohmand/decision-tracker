@@ -326,6 +326,29 @@ class Store:
                 f.state, f.resolved_by = "resolved", login
             return _from_row(row)
 
+    def retire_assumption(self, assumption_id: int, login: str, reason: str) -> bool:
+        """An approved assumption that went false is set aside by a human's answer ("still
+        valid": the decision stays, this assumption no longer holds it up). Spec 02."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Assumption, assumption_id)
+            decision = s.get(db.Decision, row.decision_id) if row else None
+            if row is None or decision is None or row.status != "approved":
+                return False
+            s.add(
+                db.Event(
+                    repo_id=decision.repo_id,
+                    type="assumption.retired_by_answer",
+                    payload={
+                        "assumption_id": assumption_id,
+                        "decision_id": row.decision_id,
+                        "reason": reason,
+                    },
+                    actor_login=login,
+                )
+            )
+            row.status = "rejected"
+            return True
+
     def review_assumption(self, assumption_id: int, login: str, approve: bool) -> Assumption | None:
         """A human answers a pending (agent/LLM) assumption. Approving records who approved it;
         it stays pending, and so never flags, until a push to main finds it true there and

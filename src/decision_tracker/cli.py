@@ -108,6 +108,22 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 1 if (report.broken or report.stale) and args.fail_on_break else 0
 
 
+def cmd_command(args: argparse.Namespace) -> int:
+    """A comment command (spec 02 section 2). Prints JSON {ok, message, silent} for the Action;
+    `--login` and `--association` must come from the GitHub event, never the comment."""
+    from decision_tracker import commands
+
+    root = Path(args.path)
+    reply = commands.run(
+        Store(args.db), root, _repo_name(root), args.text, args.login, args.association, args.at
+    )
+    if reply is None:
+        print(json.dumps({"ok": False, "message": "", "silent": True}))
+        return 0
+    print(json.dumps({"ok": reply.ok, "message": reply.message, "silent": reply.silent}))
+    return 0
+
+
 def cmd_db_status(args: argparse.Namespace) -> int:
     """0: the database is at this code's migration head (or SQLite, whose tables the tool
     creates itself). 3: it is behind or ahead, so a check would fail on missing columns."""
@@ -304,6 +320,14 @@ def main(argv: list[str] | None = None) -> int:
     ls.add_argument("--decision", default=None)
     ls.add_argument("--json", action="store_true")
     ls.set_defaults(func=cmd_assumptions)
+
+    co = sub.add_parser("command", help="run a PR/issue comment command (#36)")
+    co.add_argument("path", help="checkout to read checks from (the default branch)")
+    co.add_argument("--login", required=True, help="github.event.comment.user.login")
+    co.add_argument("--association", required=True, help="github.event.comment.author_association")
+    co.add_argument("--text", required=True, help="the comment body (first line is the command)")
+    co.add_argument("--at", default=None, help="commit /assume is checked at (PR merge commit)")
+    co.set_defaults(func=cmd_command)
 
     st = sub.add_parser("db-status", help="is the database at this code's migration head?")
     st.set_defaults(func=cmd_db_status)
