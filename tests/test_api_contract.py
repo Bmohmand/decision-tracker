@@ -128,6 +128,50 @@ def test_decision_detail_and_resolve_still_valid(seeded):
     assert c.get(f"/decisions/{pin.id}").json()["events"][-1]["actor_login"] == "Bmohmand"
 
 
+def test_still_valid_with_pr_answers_only_that_prs_flag(seeded, demo_repo: Path):
+    c, store, pin, _, _ = seeded
+    # a second open PR raises the same STALE flag
+    report = pipeline.check_pr(
+        demo_repo,
+        store.list_decisions(REPO),
+        "main",
+        "deps/bump-botocore",
+        store.list_assumptions(),
+    )
+    store.record_flags(REPO, 7, report, pr_title="Another botocore bump")
+    body = {"login": "NoahSabb", "action": "still_valid", "pr": 2}
+    r = c.post(f"/decisions/{pin.id}/resolve", json=body)
+    assert r.status_code == 200 and r.json()["status"] == "pending"  # main is untouched
+    stale = [
+        f
+        for f in c.get("/flags", params={"repo": REPO, "decision_id": pin.id}).json()
+        if f["kind"] == "stale"
+    ]
+    assert {(f["pr_number"], f["state"], f["resolved_by"]) for f in stale} == {
+        (2, "resolved", "NoahSabb"),
+        (7, "open", None),
+    }
+    last = c.get(f"/decisions/{pin.id}").json()["events"][-1]
+    assert last["type"] == "flag.answered" and last["actor_login"] == "NoahSabb"
+    # nothing left to answer on PR 2, and pr is for still_valid only
+    assert c.post(f"/decisions/{pin.id}/resolve", json=body).status_code == 409
+    bad = {"login": "x", "action": "retire", "pr": 2}
+    assert c.post(f"/decisions/{pin.id}/resolve", json=bad).status_code == 400
+
+
+def test_still_valid_on_a_decision_stale_on_main_sets_the_broken_assumption_aside(seeded):
+    c, store, pin, held, _ = seeded
+    store.save_evaluation(held.id, "c0ffee", "false", "botocore declared ==1.31.0")
+    assert store.mark_stale(pin.id, held.id, "c0ffee", "was true", "now false")
+    # pr is ignored once the decision is stale on main: the answer is about main
+    body = {"login": "NoahSabb", "action": "still_valid", "pr": 2}
+    r = c.post(f"/decisions/{pin.id}/resolve", json=body)
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    d = c.get(f"/decisions/{pin.id}").json()
+    assert next(a for a in d["assumptions"] if a["id"] == held.id)["status"] == "rejected"
+    assert not c.get("/flags", params={"repo": REPO, "decision_id": pin.id, "state": "open"}).json()
+
+
 def test_resolve_supersede_and_retire(seeded):
     c, store, pin, _, _ = seeded
     other = next(d for d in store.list_decisions(REPO) if d.id != pin.id)
