@@ -1,6 +1,7 @@
 """The four spec 01 check types (`dependency`, `pattern`, `config_value`, `symbol`) and spec
 03's `decision` ("decision B is still in place") as pure functions over a file tree at one
-commit. Plain code, no LLM, no git, no database.
+commit. Plain code, no LLM, no git, no database. The sixth, `semgrep` (spec 05), lives in
+`semgrep_check.py`; its subprocess is behind a runner Protocol.
 
 A check evaluates to true / false / unknown. Unknown never flags. Each check's `reads` (the
 paths it looks at) is derived from its type + params, never typed by hand; the staleness funnel
@@ -36,6 +37,7 @@ class CheckKind(StrEnum):
     CONFIG_VALUE = "config_value"
     SYMBOL = "symbol"
     DECISION = "decision"
+    SEMGREP = "semgrep"
 
 
 class Truth(StrEnum):
@@ -110,6 +112,10 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
         if not isinstance(params["decision_id"], str):
             raise ValueError("decision check's decision_id must be a string")
         _anchor(params)
+    elif kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        semgrep_check.parse(params)
     else:
         raise ValueError(f"no validation for check type {kind!r}")
 
@@ -134,6 +140,10 @@ def reads(kind: CheckKind, params: Mapping[str, Any]) -> list[str]:
             return [_anchor(params).path]
         except ValueError:
             return []
+    if kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        return semgrep_check.reads(params)
     raise ValueError(f"no reads for check type {kind!r}")
 
 
@@ -178,6 +188,10 @@ def evaluate(kind: CheckKind, params: Mapping[str, Any], tree: Tree) -> Result:
         return _symbol(params["file"], params["qualname"], tree)
     if kind is CheckKind.DECISION:
         return _decision(params, tree)
+    if kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        return semgrep_check.evaluate(params, tree)
     raise ValueError(f"no evaluation for check type {kind!r}")
 
 

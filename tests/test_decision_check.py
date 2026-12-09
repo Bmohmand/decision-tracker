@@ -27,6 +27,12 @@ SAMPLES: dict[CheckKind, dict[str, Any]] = {
     CheckKind.CONFIG_VALUE: {"file": "s.py", "name": "A", "value": "1"},
     CheckKind.SYMBOL: {"file": "m.py", "qualname": "f"},
     CheckKind.DECISION: EDGE,
+    CheckKind.SEMGREP: {
+        "language": "python",
+        "globs": ["*.py"],
+        "expect": "present",
+        "pattern": "f()",
+    },
 }
 
 
