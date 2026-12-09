@@ -55,3 +55,29 @@ jobs:
       - run: npm run lint
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+
+  # Semgrep on our own repo (spec 05 section 5): our hard rules as rules, plus registry rulesets.
+  # No secrets, no login, metrics off. Allow-list and triage: .semgrep/README.md
+  semgrep:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      SEMGREP_SEND_METRICS: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "semgrep>=1.100,<2"
+      - name: Rule tests (semgrep --test, one positive and one negative file per rule)
+        run: bash .semgrep/test.sh
+      - name: Our own rules (.semgrep/rules.yml), any finding fails
+        run: semgrep scan --config .semgrep/rules.yml --error --metrics=off src scripts web/src
+      - name: Registry rulesets (Python, GitHub Actions), error severity fails
+        run: >-
+          semgrep scan --config p/python --config p/github-actions
+          --severity ERROR --error --metrics=off
+          --exclude .semgrep/tests
+          --exclude src/decision_tracker/migrations/env.py
+          .
