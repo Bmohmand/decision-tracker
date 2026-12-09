@@ -8,16 +8,18 @@ an AI reviewer's reading, written down row by row so a person can redo them.
 
 - **Pool:** every pin whose reason came from a PR, a PR review or an issue in the three
   `--github` runs: 42 pins (httpx 15, requests 3, fastapi 24). No reason came from an issue.
-- **Draw:** `python scripts/bench/replay.py --sample 30 --seed 91 --sample-from httpx.json
+- **Draw:** `PYTHONPATH=src python scripts/bench/replay.py --sample 30 --seed 91 --sample-from httpx.json
   requests.json fastapi.json`. Seed 91, without replacement. 30 of 42 is most of the pool.
 - **Question:** does the text actually say why this line exists? *yes* / *partly* / *no*.
   When unsure the stricter answer was chosen.
 - **Unit:** a pin, not a passage. One passage can be the reason of several pins (rows 9 and 29,
-  15 and 16, the five rows from fastapi PR #4803), and each row is judged for its own pin.
+  15 and 16, the four rows from fastapi PR #4803: 10, 11, 13, 24), and each row is judged for its own pin.
 - The text column is the first line of the stored reason, cut to 110 characters (`…` marks
   more). The full text is in the run's JSON (`thread_reason_list`) or on the PR itself.
 
-**Result: 6 yes, 4 partly, 20 no (67% no).**
+**Result: 6 yes, 4 partly, 20 no (67% no).** A second Claude reviewer read the same rows and
+would label rows 4 and 23 "no", not "partly" (22 of 30 "no" on that reading). The labels below
+are the first reading; the conclusion is the same either way.
 
 | # | Repo | Commit | Pin | Source | Reason text (start) | Verdict | Why |
 |---|---|---|---|---|---|---|---|

@@ -270,6 +270,14 @@ _ORDINARY = {
     "typing",
     "wheel",
 }
+_SPEC = re.compile(r"(?:[=~!<>]=|[<>])\d[\w.*]*")
+_FIX_WORDS = {"fix", "fixes", "fixed"}
+# what a "fix" is about when it is not about the thing on the line
+_FIX_OF_TEXT = re.compile(
+    r"\b(?:typos?|docs?|documentation|readme|spelling|wording|grammar|comments?|docstrings?"
+    r"|changelog|formatting|whitespace|lint(?:ing|er)?)\b",
+    re.I,
+)
 _SPEC_AFTER = r"\s*(?:\[[^\]]*\]\s*)?(?:[=~!<>]=|[<>])\s*\d"
 
 
@@ -316,24 +324,55 @@ def _clauses(prose: str) -> Iterator[str]:
             running.append(line.strip())
 
 
-def _gives_a_cause(prose: str) -> bool:
-    """One clause of six words or more that has a causal cue and is not a question. A list of
-    names or pins, a title and "see also" have none."""
+def _quotes_the_spec(snippet: str, clause: str) -> bool:
+    """The clause repeats a version constraint from the line ("pinned it to `<0.16.0`")."""
+    squeezed = re.sub(r"\s+", "", clause)
+    code = re.sub(r"\s+", "", snippet.split("#", 1)[0])
+    return any(spec in squeezed for spec in _SPEC.findall(code))
+
+
+def _why_clause(snippet: str, text: str) -> str | None:
+    """The clause that makes a thread passage a reason, or None. Once pasted material is taken
+    out, one clause has to do all of this at once: be six words or more, not be a question,
+    name the line (`_names_it`, or by quoting its version constraint when the passage names it
+    elsewhere), and carry a causal cue. A fix that is about docs or a typo is not a cue."""
+    if not _says_why(snippet, text):
+        return None
+    prose = _prose(text)
+    if not _names_it(snippet, prose):
+        return None
     for clause in _clauses(prose):
-        question = clause.rstrip(" .…").endswith("?")
-        if len(clause.split()) >= _CLAUSE_WORDS and _CUE.search(clause) and not question:
-            return True
-    return False
+        if len(clause.split()) < _CLAUSE_WORDS or clause.rstrip(" .…").endswith("?"):
+            continue
+        cues = {m.group().lower() for m in _CUE.finditer(clause)}
+        if cues <= _FIX_WORDS and _FIX_OF_TEXT.search(clause):
+            cues = set()
+        if cues and (_names_it(snippet, clause) or _quotes_the_spec(snippet, clause)):
+            return clause
+    return None
 
 
 def _thread_says_why(snippet: str, text: str) -> bool:
     """`_says_why`, and stricter, for PR and issue text only (inline comments and commit
-    messages are not judged by this): once pasted material is taken out, the passage still
-    names the line (`_names_it`) and has a clause that gives a cause."""
-    if not _says_why(snippet, text):
-        return False
-    prose = _prose(text)
-    return _names_it(snippet, prose) and _gives_a_cause(prose)
+    messages are not judged by this): see `_why_clause`."""
+    return _why_clause(snippet, text) is not None
+
+
+def _thread_window(snippet: str, text: str) -> str:
+    """At most REASON_CHARS of a thread passage, centred on the causal cue of the clause that
+    says why (`_window` centres on the first mention, which can be far from it)."""
+    clause = _why_clause(snippet, text)
+    cue = _CUE.search(clause) if clause else None
+    if clause is None or cue is None or len(text) <= REASON_CHARS:
+        return _window(snippet, text)
+    # the clause was read with links and line breaks taken out, so look for its start, then
+    # for the cue, as they are written in the passage
+    begins = max(text.find(clause[:40]), 0)
+    at = text.find(cue.group(), begins)
+    if at < 0:
+        return _window(snippet, text)
+    start = max(0, min(at - REASON_CHARS // 2, len(text) - REASON_CHARS))
+    return text[start : start + REASON_CHARS].strip()
 
 
 def _bump_message(snippet: str, author: str, summary: str, body: str) -> bool:
@@ -524,7 +563,7 @@ def find_reason(
     if inline:
         d.reason, d.reason_source = inline, "inline comment"
     elif passage:
-        d.reason, d.reason_source = _window(d.snippet, passage.text), passage.source
+        d.reason, d.reason_source = _thread_window(d.snippet, passage.text), passage.source
     elif blame and from_commit:
         d.reason, d.reason_source = commit_msg.strip(), f"commit {blame.commit[:7]}"
 

@@ -190,12 +190,12 @@ def test_client_from_env(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     opener = FakeOpener(default=[])
     env = {"GITHUB_TOKEN": " ", "GH_TOKEN": TOKEN, "DT_REPO_ID": "o/r", "DT_GITHUB_MAX": "1"}
     # opt-in: with a token and a repo, still no client unless DT_PR_REASONS is exactly 1
-    for value in (None, "", "0", "true", "yes", "2"):
+    for value in (None, "", "0", "true", "yes", "2", " 1 "):
         off = env if value is None else {**env, "DT_PR_REASONS": value}
         assert gh.client_from_env(tmp_path, off, opener) is None
         assert gh.client_from_env(tmp_path, off, opener, quiet=True) is None
     err = capsys.readouterr().err
-    assert err.count("\n") == 6 and "DT_PR_REASONS is not 1" in err and TOKEN not in err
+    assert err.count("\n") == 7 and "DT_PR_REASONS is not 1" in err and TOKEN not in err
     assert opener.requests == []
     env["DT_PR_REASONS"] = "1"
     c = gh.client_from_env(tmp_path, env, opener)

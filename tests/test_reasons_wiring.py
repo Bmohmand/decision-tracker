@@ -182,7 +182,7 @@ def test_no_token_changes_nothing(world, monkeypatch, capsys) -> None:
     assert cli.main(["--db", url, "reasons", str(work)]) == 2
     # opt-in: a token alone, or DT_PR_REASONS set to anything but 1, turns nothing on
     monkeypatch.setenv("GH_TOKEN", "ghs_secret")
-    for value in (None, "0", "true"):
+    for value in (None, "0", "true", " 1 "):
         if value is not None:
             monkeypatch.setenv("DT_PR_REASONS", value)
         capsys.readouterr()

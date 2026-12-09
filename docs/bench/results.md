@@ -182,7 +182,8 @@ git clone https://github.com/encode/httpx && git -C httpx checkout e347fb5
 DT_GITHUB_MAX=1200 PYTHONPATH=src python scripts/bench/replay.py httpx \
     --name encode/httpx --github --json httpx.json
 # requests at 76dfda3d with DT_GITHUB_MAX=700, fastapi at 0124309ed with DT_GITHUB_MAX=2800
-python scripts/bench/replay.py --sample 30 --seed 91 --sample-from httpx.json requests.json fastapi.json
+PYTHONPATH=src python scripts/bench/replay.py --sample 30 --seed 91 \
+    --sample-from httpx.json requests.json fastapi.json
 ```
 
 With `--github` each pin's reason is found twice at the same commit, without and with GitHub,
@@ -229,6 +230,10 @@ do.**
 | Count (of 30) | 6 | 4 | 20 |
 | Share | 20% | 13% | 67% |
 
+A second Claude reviewer disagreed on two rows: it would label rows 4 and 23 "no" rather than
+"partly", which makes 22 of 30 "no". The labels were left as first given; the conclusion does
+not change.
+
 What the 20 "no" rows are:
 - **Lists copied from the diff or the PR body** (8): a bullet list of package names or of the
   pins themselves. It names the package, so it passes `_mentions_snippet`, and says nothing.
@@ -274,7 +279,9 @@ and `_mentions_snippet` is untouched):
 were written to remove. It does not show they generalise. The cue list and the list of
 everyday words are the parts most likely to be fitted to these repos.
 
-Same commands as run 1. `--github` now sets `DT_PR_REASONS=1` for its own run.
+The commands of run 1 with these budgets: `DT_GITHUB_MAX` 1200 (httpx), 700 (requests) and
+1300 (fastapi, 2800 in run 1), and `--seed 912` for the sample. `--github` now sets
+`DT_PR_REASONS=1` for its own run.
 
 | | encode/httpx | psf/requests | fastapi/fastapi |
 |---|---|---|---|
@@ -316,6 +323,27 @@ Read this with care:
 A person should redo both sample checks, and the rules should be tried on a repo nobody has
 looked at (the same held-out test the top of this file asks for).
 
+### After run 2: two more tightenings, not re-measured against GitHub
+
+A review of the run 2 rule found two holes, and both were closed afterwards:
+- **The name and the cause must be in the same clause.** Before, "I love `urllib3`… CI failed
+  because my battery died" counted: one sentence named the package and another had a cue. Now
+  one clause must do both. It may name the line by quoting its version constraint ("pinned it
+  to `<0.16.0` until then") when the passage names the package elsewhere. A "fix" whose clause
+  is about docs, a typo, wording or lint is not a cue.
+- **The stored reason holds that clause.** A long passage was cut to 1,000 characters around
+  the first mention, which could leave the sentence that says why outside it. The cut is now
+  centred on that clause's cue (a clause longer than the cut is still not held whole). Run 2's one "no"
+  row (`types-chardet`) is such a case.
+
+**The GitHub benchmark was not run again after these changes.** They only take passages away,
+so run 2's counts are an upper bound for the code as it is now. An **offline recount** over the
+11 reasons stored in run 2's JSON (no API calls): 10 still pass the new rule as stored. The
+11th is the `types-chardet` row, whose stored text does not hold the clause that matched, so
+offline it can't be said whether that pin would keep a thread reason or which text it would
+store. A pin that loses its passage could also pick up a later one in the same thread; the
+recount can't see that either.
+
 ### How to read this, and limits
 
 - **The mention test is too weak for thread text.** `_mentions_snippet` asks whether a passage
@@ -326,6 +354,12 @@ looked at (the same held-out test the top of this file asks for).
   run 1, 42 got a thread reason and by the sample about a fifth were good; in run 2, 11 did,
   8 of them judged "yes", for 749 API calls. Version pins in these repos are mostly bot bumps whose PRs
   say nothing, and bot text is skipped on purpose.
+- **What still slips through the passage rule.** It is a substring test with a word list, not
+  understanding. A clause that names the package and has a cue about something else still
+  counts ("widget is fine, the build fails because of the runner"). "Since" as a time word is
+  a cue. A fix about docs is only caught by a fixed list of words. A reason with no cue word
+  ("widget 2 drops the API we call") is missed, and so is one whose name and cause sit in two
+  sentences.
 - **Small numbers.** Run 1's pool is 42 and its sample 30; run 2's pool is 11. requests
   contributes reasons from one PR. Run 1's 67% is clear of the 20% limit by a wide margin; run
   2's 9% is not clear of it by much. The split between yes and partly would shift with another

@@ -51,6 +51,13 @@ NOT_A_REASON = [
     ("widget==0.961", "Anyone want to look at resolving the `widget` failure after this?..."),
     ("widget==1.0", "Does widget 2 break the upload client because of the new API?"),
     ("widget==1.0", "widget 2 breaks it"),
+    # the name and the cause are in different sentences
+    ("widget<2", "I love `widget`… CI failed because my battery died on the train."),
+    ("widget<2", "This touches widget.\n\nSeparately, the build broke since the runner moved."),
+    ("widget<2", "- widget\n- gadget fails on the new runner because of its C extension"),
+    # a fix that is about text, not about the thing on the line
+    ("requests>=2.31", "This PR fixes a typo in the `requests` docs"),
+    ("widget==1.0", "Fixed the wording of the widget section in the README file."),
 ]
 
 SAYS_WHY = [
@@ -97,6 +104,27 @@ def test_passages_that_name_the_line_without_saying_why(snippet: str, text: str)
 @pytest.mark.parametrize(("snippet", "text"), SAYS_WHY)
 def test_passages_that_say_why_still_count(snippet: str, text: str) -> None:
     assert reasons._thread_says_why(snippet, text)
+
+
+def test_a_fix_about_docs_still_counts_with_another_cue() -> None:
+    text = "Fixes the docs build, which broke because widget 2 dropped the old theme."
+    assert reasons._thread_says_why("widget<2", text)
+
+
+def test_the_stored_reason_holds_the_clause_that_says_why() -> None:
+    why = "It stays below 2 because widget 2 breaks the upload client we use."
+    text = "`widget` is nice. " + "filler words " * 200 + "end. " + why + " trailing" * 300
+    assert reasons._why_clause("widget<2", text) == why
+    assert why not in reasons._window("widget<2", text)  # centred on the first mention
+    stored = reasons._thread_window("widget<2", text)
+    assert why in stored and len(stored) <= reasons.REASON_CHARS
+    # the clause is found again when a link was cut out of the middle of it
+    linked = "x " * 900 + "widget 2 breaks https://example.com/a the upload client we use."
+    assert "widget 2 breaks" in reasons._thread_window("widget<2", linked)
+    # a run-on passage with no sentence ends: still around the cue, not the passage's start
+    run_on = "widget and " + "filler " * 400 + "it breaks the upload client" + " more" * 300
+    assert "it breaks the upload client" in reasons._thread_window("widget<2", run_on)
+    assert reasons._thread_window("widget<2", why) == why
 
 
 def test_the_thread_rule_only_takes_passages_away() -> None:

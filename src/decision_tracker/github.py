@@ -134,9 +134,10 @@ def token(env: Mapping[str, str] | None = None) -> str | None:
 
 
 def pr_reasons_on(env: Mapping[str, str] | None = None) -> bool:
-    """Reasons from PR and issue threads are behind a flag: on only with DT_PR_REASONS=1."""
+    """Reasons from PR and issue threads are behind a flag: on only with DT_PR_REASONS=1,
+    exactly (" 1 " is off), the same test action.yml's shell makes."""
     env = os.environ if env is None else env
-    return env.get("DT_PR_REASONS", "").strip() == "1"
+    return env.get("DT_PR_REASONS", "") == "1"
 
 
 def _budget(env: Mapping[str, str]) -> int:
