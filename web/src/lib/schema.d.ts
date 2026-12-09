@@ -138,7 +138,9 @@ export interface paths {
         put?: never;
         /**
          * Resolve
-         * @description Answer a stale decision (spec 01). Closes its open STALE flags.
+         * @description Answer a stale decision (spec 01). "Still valid" works like the `/still-valid` comment
+         *     command (spec 02, decision 0008): on a decision stale on main it approves it again and sets
+         *     the broken assumption aside; with `pr`, it answers only that PR's STALE flag.
          */
         post: operations["resolve_decisions__decision_id__resolve_post"];
         delete?: never;
@@ -531,6 +533,11 @@ export interface components {
              * @description required for supersede
              */
             superseded_by?: string | null;
+            /**
+             * Pr
+             * @description still_valid only: answer this PR's STALE flag and leave main as it is
+             */
+            pr?: number | null;
         };
         /** ScanRequest */
         ScanRequest: {

@@ -154,6 +154,10 @@ function describe(
       };
     case "flag.dismissed":
       return { text: "UNDO flag dismissed" };
+    case "assumption.retired_by_answer":
+      return { text: "Assumption set aside (answered still valid)" };
+    case "flag.answered":
+      return { text: `Reviewed: still valid despite PR #${p.pr_number}`, tone: "good" };
     case "pr.flags": {
       const mine = (Array.isArray(p.flags) ? p.flags : []).filter(
         (f): f is [string, string, unknown] => Array.isArray(f) && f[1] === id,
@@ -322,6 +326,9 @@ export default async function DecisionPage({
             <form action={resolveDecision} className="flex flex-none items-center gap-2">
               <input type="hidden" name="id" value={id} />
               <input type="hidden" name="back" value={back} />
+              {!onMain && first.pr_number != null && (
+                <input type="hidden" name="pr" value={first.pr_number} />
+              )}
               <button name="action" value="still_valid" className={buttonClass()}>
                 Still valid
               </button>

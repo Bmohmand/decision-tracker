@@ -388,7 +388,7 @@
     "/decisions/{decision_id}/resolve": {
       "post": {
         "summary": "Resolve",
-        "description": "Answer a stale decision (spec 01). Closes its open STALE flags.",
+        "description": "Answer a stale decision (spec 01). \"Still valid\" works like the `/still-valid` comment\ncommand (spec 02, decision 0008): on a decision stale on main it approves it again and sets\nthe broken assumption aside; with `pr`, it answers only that PR's STALE flag.",
         "operationId": "resolve_decisions__decision_id__resolve_post",
         "security": [
           {
@@ -1579,6 +1579,18 @@
             ],
             "title": "Superseded By",
             "description": "required for supersede"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr",
+            "description": "still_valid only: answer this PR's STALE flag and leave main as it is"
           }
         },
         "type": "object",

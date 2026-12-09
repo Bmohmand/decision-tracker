@@ -18,5 +18,6 @@ test("a STALE from an open PR is answered with still valid, not retire", async (
   await expect(page.getByRole("heading", { level: 1 })).toContainText("approved");
   await expect(page.getByTestId("stale-banner")).toHaveCount(0);
   await expect(page.getByTestId("inbox-count")).toHaveCount(0);
-  await expect(page.getByTestId("history")).toContainText("Reviewed: still valid");
+  // only PR #2's flag is answered: the decision on main is not touched (decision 0008)
+  await expect(page.getByTestId("history")).toContainText("Reviewed: still valid despite PR #2");
 });
