@@ -7,6 +7,8 @@ import { getDecision, getFlags, listDecisions } from "@/lib/api";
 import type { Assumption, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
 import { evidence, kindLabel, shortSha, when } from "@/lib/format";
 
+import { RejectButton } from "./reject-button";
+
 function checkText(a: Assumption): string {
   const p = a.check_params ?? {};
   if (a.check_type === "dependency" && typeof p.package === "string") {
@@ -310,9 +312,7 @@ export default async function DecisionPage({
           <button name="approve" value="true" className={buttonClass("primary", true)}>
             Approve decision
           </button>
-          <button name="approve" value="false" className={buttonClass("plain", true)}>
-            Not a decision
-          </button>
+          <RejectButton />
         </form>
       )}
 

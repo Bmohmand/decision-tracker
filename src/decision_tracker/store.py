@@ -344,7 +344,13 @@ class Store:
     def rejected_ids(self, repo: str) -> set[str]:
         """Decisions a person marked "not a decision": retired, and the last event that closed
         or reopened them is a rejection. Their line never left the code, so finding it there
-        is not a revert (#75)."""
+        is not a revert (#75).
+
+        Replayed from the event log rather than read from a column: the projection keeps
+        `status`/`approved_by` (which `move_decision` copies) but not *how* it was closed, and a
+        rejection looks like any other retire there. O(events in the repo) per sync, fine at
+        this size. TODO: if syncs get slow, project an `approval` column and copy it on move
+        (a schema change, so a `needs-decision` issue first)."""
         last: dict[str, bool] = {}
         for e in self.events(repo):
             if e.type == "decision.approval":

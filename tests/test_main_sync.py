@@ -240,6 +240,29 @@ def test_not_a_decision_follows_its_line_through_renames(world) -> None:
     assert not r.reactivated and "pending" not in fastapi().values()
 
 
+def test_editing_a_rejected_line_starts_a_fresh_pending_decision(world) -> None:
+    """A rejection is about that line. A version bump is a new line (a new id), so it is asked
+    about again; the rejected one stays retired (#98 review)."""
+    work, store, _ = world
+    [old] = [d for d in store.list_decisions(REPO) if d.snippet.startswith("fastapi==")]
+    store.set_approval(old.id, "NoahSabb", Approval.REJECTED)
+    _git(work, "checkout", "-q", "main")
+    req = work / "requirements.txt"
+    req.write_text(req.read_text().replace(old.snippet.strip(), "fastapi==0.116.0"))
+    _git(work, "commit", "-qam", "Bump fastapi")
+
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    fastapi = {
+        d.snippet.strip(): d
+        for d in store.list_decisions(REPO)
+        if d.snippet.startswith("fastapi==")
+    }
+    assert fastapi[old.snippet.strip()].status == "retired"
+    new = fastapi["fastapi==0.116.0"]
+    assert new.status == "pending" and new.approved_by is None
+    assert new.id in r.recorded and old.id not in r.reactivated
+
+
 def test_editing_only_the_comment_supersedes_instead_of_duplicating(world) -> None:
     work, store, _ = world
     client = work / "payments" / "client.py"

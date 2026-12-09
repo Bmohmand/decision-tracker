@@ -168,7 +168,7 @@ def sync(
             result.moved.append((d.id, same.id))
             moved_onto.add(same.id)
             continue
-        if closed:
+        if closed:  # closed, rejected, not renamed: nothing to retire or supersede
             continue
         # changed: its anchor check fails, or its line isn't there as it was (only the comment
         # on it changed, say), which would otherwise leave two decisions for one line
