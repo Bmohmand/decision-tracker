@@ -134,7 +134,12 @@ class Store:
 
     def events(self, repo: str) -> list[db.Event]:
         with self.session() as s:
-            q = select(db.Event).join(db.Repo).where(db.Repo.full_name == repo)
+            q = (
+                select(db.Event)
+                .join(db.Repo)
+                .where(db.Repo.full_name == repo)
+                .order_by(db.Event.id)
+            )
             return list(s.scalars(q))
 
     # --- decisions ---
@@ -269,7 +274,7 @@ class Store:
                     )
                 )
             else:
-                row.value, row.detail = value, detail
+                row.value, row.detail, row.evaluated_at = value, detail, db._now()
 
     def promote_assumption(self, assumption_id: int, commit: str) -> None:
         """A human-approved pending assumption that holds on main becomes approved."""
@@ -315,6 +320,23 @@ class Store:
                 )
             )
             row.status = "stale"
+            return True
+
+    def reactivate(self, decision_id: str, commit: str) -> bool:
+        """A superseded or retired decision whose line is back on main (a revert): pending
+        again, so it is checked and can be approved."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Decision, decision_id)
+            if row is None or row.status not in ("superseded", "retired"):
+                return False
+            s.add(
+                db.Event(
+                    repo_id=row.repo_id,
+                    type="decision.reactivated",
+                    payload={"id": decision_id, "commit": commit, "was": row.status},
+                )
+            )
+            row.status = "pending"
             return True
 
     def close_pr_flags(self, repo: str, pr_number: int, commit: str) -> int:
@@ -386,7 +408,12 @@ class Store:
             ]
 
     def resolve(
-        self, decision_id: str, action: str, login: str, superseded_by: str | None = None
+        self,
+        decision_id: str,
+        action: str,
+        login: str,
+        superseded_by: str | None = None,
+        context: dict[str, Any] | None = None,
     ) -> Decision | None:
         """Still valid / supersede / retire (spec 01). Also closes the decision's open STALE
         flags. Raises ValueError for a bad action or a missing/unknown replacement."""
@@ -406,7 +433,12 @@ class Store:
                 db.Event(
                     repo_id=row.repo_id,
                     type="decision.resolved",
-                    payload={"id": decision_id, "action": action, "superseded_by": superseded_by},
+                    payload={
+                        "id": decision_id,
+                        "action": action,
+                        "superseded_by": superseded_by,
+                        **(context or {}),
+                    },
                     actor_login=login,
                 )
             )

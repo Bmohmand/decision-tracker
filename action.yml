@@ -153,23 +153,40 @@ runs:
           exit 0
         fi
         [ "$db" -eq 0 ] || exit "$db"
-        # the PRs this push merged (number:head branch): their flags close, their approved
-        # proposals can be promoted
+        # a repo whose first event is a push: record its decisions before the push first
+        base="$START"
+        case "$base" in ""|*[!0]*) ;; *) base="$TO" ;; esac
+        dt scan "$GITHUB_WORKSPACE" --at "${base:-$TO}" --if-empty > "$out/scan.txt"
+        head -n 1 "$out/scan.txt"
+        # the PRs merged since the last sync (number:head branch), not only this push's: a
+        # skipped run's PRs still get their flags closed and their proposals promoted
+        from=$(dt main-sync "$GITHUB_WORKSPACE" --to "$TO" --start "$START" --print-from)
+        case "$from" in ""|*[!0]*) ;; *) from="" ;; esac
+        if [ -n "$from" ] && git merge-base --is-ancestor "$from" "$TO"; then
+          git rev-list --first-parent "$from..$TO" | head -n 100 > "$out/commits.txt"
+        else
+          echo "$TO" > "$out/commits.txt"
+        fi
+        : > "$out/merged.txt"
+        while IFS= read -r c; do
+          gh api "repos/$REPO/commits/$c/pulls" \
+            --jq '.[] | select(.merged_at != null) | "\(.number):\(.head.ref)"' >> "$out/merged.txt"
+        done < "$out/commits.txt"
         merged=()
         while IFS= read -r line; do
           [ -n "$line" ] && merged+=(--merged-pr "$line")
-        done < <(gh api "repos/$REPO/commits/$TO/pulls" \
-                   --jq '.[] | select(.merged_at != null) | "\(.number):\(.head.ref)"')
+        done < <(sort -u "$out/merged.txt")
         dt main-sync "$GITHUB_WORKSPACE" --to "$TO" --start "$START" --sender "$SENDER" \
           ${merged[@]+"${merged[@]}"} --out "$out/sync.json"
 
-        # one open decision:stale issue per decision, found by the bot's marker
-        gh api "repos/$REPO/labels" -f name=decision:stale -f color=B60205 \
-          -f description="A recorded decision whose assumption broke on the default branch" \
-          --silent 2>/dev/null || true
+        # one open decision:stale issue per stale decision, found by the bot's marker
+        gh api "repos/$REPO/labels/decision:stale" --silent 2>/dev/null \
+          || gh api "repos/$REPO/labels" -f name=decision:stale -f color=B60205 \
+               -f description="A recorded decision whose assumption broke on the default branch" \
+               --silent
         gh api "repos/$REPO/issues?state=open&labels=decision:stale&per_page=100" --paginate \
           --jq ".[] | select(.user.login == \"$AUTHOR\") | ((.body // \"\") | capture(\"decision-tracker:stale (?<id>[0-9a-f]+)\").id) as \$id | [.number, \$id] | @tsv" \
-          > "$out/open.tsv" || true
+          > "$out/open.tsv"
         opened=0
         n=$(jq '.issues | length' "$out/sync.json")
         for i in $(seq 0 $((n - 1))); do
@@ -193,7 +210,7 @@ runs:
         done < "$out/open.tsv"
         {
           echo "### decision-tracker: default branch synced"
-          jq -r '"recorded \(.recorded|length) · superseded \(.superseded|length) · retired \(.retired|length) · promoted \(.promoted|length) · stale \(.stale|length) · PR flags closed \(.closed_flags)"' "$out/sync.json"
+          jq -r '"recorded \(.recorded|length) · reactivated \(.reactivated|length) · superseded \(.superseded|length) · retired \(.retired|length) · promoted \(.promoted|length) · stale \(.stale|length) · PR flags closed \(.closed_flags)"' "$out/sync.json"
           echo "issues opened $opened · issues closed $closed"
         } >> "$GITHUB_STEP_SUMMARY"
 

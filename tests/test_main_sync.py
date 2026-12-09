@@ -146,3 +146,82 @@ def test_cli_writes_issues_and_answers(world, tmp_path: Path, monkeypatch) -> No
     store.resolve(pin.id, "retire", "NoahSabb")
     assert cli.main(["--db", url, "main-sync", str(work), "--to", to, "--out", str(out)]) == 0
     assert json.loads(out.read_text())["answered"][pin.id] == "retire by NoahSabb"
+
+
+def test_an_unrelated_pr_after_the_merge_doesnt_undo_the_superseded_pin(world) -> None:
+    work, store, _ = world
+    to = _merge(work, "deps/bump-botocore")
+    main_sync.sync(store, work, REPO, to, merged={2: "deps/bump-botocore"}, sender="Bmohmand")
+    _git(work, "checkout", "-q", "-b", "docs", "main")
+    (work / "README.md").write_text("docs only\n")
+    _git(work, "add", "README.md")
+    _git(work, "commit", "-qm", "Docs")
+    report = pipeline.check_pr(
+        work, store.list_decisions(REPO), "main", "docs", store.list_assumptions()
+    )
+    assert report.broken == []  # botocore==1.29.0 is superseded, not undone again
+
+
+def test_every_stale_decision_is_listed_so_a_failed_issue_step_is_retried(
+    world, tmp_path: Path, monkeypatch
+) -> None:
+    work, store, pin = world
+    monkeypatch.setenv("DT_REPO_ID", REPO)
+    to = _merge(work, "deps/bump-botocore")
+    out = tmp_path / "s.json"
+    url = str(store.engine.url)
+    assert cli.main(["--db", url, "main-sync", str(work), "--to", to, "--out", str(out)]) == 0
+    # the issue step failed; the next sync (nothing new) still lists the stale decision
+    assert cli.main(["--db", url, "main-sync", str(work), "--to", to, "--out", str(out)]) == 0
+    assert [i["decision_id"] for i in json.loads(out.read_text())["issues"]] == [pin.id]
+
+
+def test_a_revert_brings_the_old_decision_back(world) -> None:
+    work, store, _ = world
+    to = _merge(work, "deps/bump-botocore")
+    main_sync.sync(store, work, REPO, to, merged={2: "deps/bump-botocore"}, sender="Bmohmand")
+    [(old, new)] = [
+        (d.id, None) for d in store.list_decisions(REPO) if d.snippet == "botocore==1.29.0"
+    ]
+    _git(work, "revert", "-m", "1", "--no-edit", "HEAD")
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    assert old in r.reactivated
+    d = store.get(old)
+    assert d is not None and d.status == "pending"
+    bumped = [d for d in store.list_decisions(REPO) if d.snippet == "botocore==1.31.0"]
+    assert [d.status for d in bumped] == ["retired"]  # its line is gone again
+
+
+def test_editing_only_the_comment_supersedes_instead_of_duplicating(world) -> None:
+    work, store, _ = world
+    client = work / "payments" / "client.py"
+    text = client.read_text()
+    client.write_text(text.replace("settlement windows", "settlement windows (EU too)"))
+    _git(work, "commit", "-qam", "Note EU settlement")
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    [(old, new)] = r.superseded
+    assert "settlement windows" in (store.get(old).snippet or "")  # type: ignore[union-attr]
+    assert "(EU too)" in (store.get(new).snippet or "")  # type: ignore[union-attr]
+    live = [
+        d
+        for d in store.list_decisions(REPO)
+        if d.path == "payments/client.py"
+        and d.kind.value == "tuning_constant"
+        and d.status not in ("superseded", "retired")
+    ]
+    assert len(live) == 1  # the new RETRY_TIMEOUT_S only, not old and new side by side
+
+
+def test_a_first_push_on_an_empty_store_records_everything(
+    demo_repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("DT_REPO_ID", REPO)
+    url = f"sqlite:///{(tmp_path / 'e.db').as_posix()}"
+    work = tmp_path / "w"
+    subprocess.run(["git", "clone", "-q", str(demo_repo), str(work)], check=True)
+    start = git.resolve(work, "main~1")
+    # what the Action does on a push when the store is empty: scan the commit before, then sync
+    assert cli.main(["--db", url, "scan", str(work), "--at", start, "--if-empty"]) == 0
+    assert cli.main(["--db", url, "main-sync", str(work), "--to", "main", "--start", start]) == 0
+    full = {d.snippet for d in pipeline.scan(work)}
+    assert full <= {d.snippet for d in Store(url).list_decisions(REPO)}

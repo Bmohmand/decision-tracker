@@ -120,6 +120,10 @@ def cmd_main_sync(args: argparse.Namespace) -> int:
     for spec in args.merged_pr:
         number, _, head = spec.partition(":")
         merged[int(number)] = head
+    if args.print_from:
+        # where the next sync starts: the Action looks up the PRs merged in from..to
+        print(store.last_synced(repo) or args.start or "")
+        return 0
     result = main_sync.sync(store, root, repo, args.to, args.start, merged, args.sender)
     summary = result.summary()
     print(json.dumps(summary, indent=2))
@@ -133,13 +137,15 @@ def cmd_main_sync(args: argparse.Namespace) -> int:
             json.dumps(
                 {
                     **summary,
+                    # every stale decision, not just this sync's: the Action skips those that
+                    # already have an open issue, so a failed issue step is retried
                     "issues": [
                         {
                             "decision_id": s.decision.id,
                             "title": main_sync.issue_title(s),
                             "body": main_sync.issue_body(s, repo),
                         }
-                        for s in result.stale
+                        for s in main_sync.stale_items(store, repo)
                     ],
                     # decisions with an issue that may be open but aren't stale any more
                     "answered": {k: v for k, v in answered.items() if k not in stale_now},
@@ -355,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ms.add_argument("--sender", default=None, help="the login that pushed (from the event)")
     ms.add_argument("--out", default=None, help="write JSON for the Action here")
+    ms.add_argument(
+        "--print-from", action="store_true", help="print the commit the next sync starts from"
+    )
     ms.set_defaults(func=cmd_main_sync)
 
     st = sub.add_parser("db-status", help="is the database at this code's migration head?")

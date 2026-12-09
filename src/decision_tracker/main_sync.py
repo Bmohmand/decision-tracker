@@ -36,6 +36,7 @@ class SyncResult:
     recorded: list[str] = field(default_factory=list)
     superseded: list[tuple[str, str]] = field(default_factory=list)  # (old, new)
     retired: list[str] = field(default_factory=list)
+    reactivated: list[str] = field(default_factory=list)
     promoted: list[int] = field(default_factory=list)
     stale: list[StaleItem] = field(default_factory=list)
     closed_flags: int = 0
@@ -47,6 +48,7 @@ class SyncResult:
             "recorded": self.recorded,
             "superseded": [list(p) for p in self.superseded],
             "retired": self.retired,
+            "reactivated": self.reactivated,
             "promoted": self.promoted,
             "stale": [s.decision.id for s in self.stale],
             "closed_flags": self.closed_flags,
@@ -61,7 +63,9 @@ def _is_ancestor(repo: Path, a: str, b: str) -> bool:
 
 
 def _same_thing(old: Decision, new: Decision) -> bool:
-    """Is `new` the same decision changed (urllib3<2 -> urllib3==2.2.3), not a different one?"""
+    """Is `new` the same decision changed (urllib3<2 -> urllib3==2.2.3), not a different one?
+    Pins match on package, tuning constants on name, the rest on enclosing symbol; a file- or
+    module-level marker has none, so a changed one is retired rather than superseded."""
     if old.path != new.path or old.kind is not new.kind:
         return False
     if old.kind is DecisionKind.VERSION_PIN and old.check and new.check:
@@ -95,12 +99,18 @@ def sync(
     # step 2: decisions the push added, and those whose anchor it removed or changed
     known = {d.id: d for d in store.list_decisions(repo_id)}
     new: list[Decision] = []
+    seen: set[str] = set()  # ids detected at `to` on the changed paths
     for path in changed:
         text = git.show_file(repo, to, path)
         if text is None:
             continue
         for d in detect_text(path, text):
-            if d.id in known:
+            seen.add(d.id)
+            old = known.get(d.id)
+            if old is not None:
+                # a revert brings back a line whose decision was superseded or retired
+                if old.status in ("superseded", "retired") and store.reactivate(d.id, to):
+                    result.reactivated.append(d.id)
                 continue
             reasons.find_reason(repo, d, text, rev=to)
             d.check = checks.build_and_validate(repo, d)
@@ -112,19 +122,25 @@ def sync(
         store.upsert_decisions(repo_id, new)
         result.recorded = [d.id for d in new]
     changed_set = set(changed)
+    context = {"commit": to, "merged_prs": sorted(merged)}
     for d in known.values():
-        if d.path not in changed_set or d.status in ("superseded", "retired") or d.check is None:
+        if d.path not in changed_set or d.status in ("superseded", "retired"):
             continue
-        if checks.evaluate(d.check, git.show_file(repo, to, d.path)).passed:
+        # changed: its anchor check fails, or its line isn't there as it was (only the comment
+        # on it changed, say), which would otherwise leave two decisions for one line
+        gone = d.id not in seen
+        if not gone and (
+            d.check is None or checks.evaluate(d.check, git.show_file(repo, to, d.path)).passed
+        ):
             continue
         if sender is None:
             continue  # no login to answer with: leave it for a human
         replacement = next((n for n in new if _same_thing(d, n)), None)
         if replacement:
-            store.resolve(d.id, "supersede", sender, superseded_by=replacement.id)
+            store.resolve(d.id, "supersede", sender, superseded_by=replacement.id, context=context)
             result.superseded.append((d.id, replacement.id))
-        else:
-            store.resolve(d.id, "retire", sender)
+        elif gone:
+            store.resolve(d.id, "retire", sender, context=context)
             result.retired.append(d.id)
 
     # step 3: promote human-approved pending assumptions that hold on main and belong here
@@ -173,26 +189,45 @@ def sync(
     return result
 
 
+def stale_items(store: Store, repo_id: str) -> list[StaleItem]:
+    """Every decision that is stale now, with what made it stale (its last `decision.stale`
+    event). The Action opens an issue for each one that has none yet, so an issue step that
+    failed is retried by the next sync instead of being lost."""
+    assumptions = {a.id: a for a in store.list_assumptions()}
+    last: dict[str, dict[str, Any]] = {}
+    for e in store.events(repo_id):
+        if e.type == "decision.stale":
+            last[e.payload["id"]] = e.payload
+    out = []
+    for d in store.list_decisions(repo_id):
+        p = last.get(d.id)
+        a = assumptions.get(p["assumption_id"]) if p else None
+        if d.status == "stale" and p and a:
+            out.append(StaleItem(d, a, p.get("before", ""), p.get("after", "")))
+    return out
+
+
 def issue_title(item: StaleItem) -> str:
     return f"Stale decision: {item.decision.snippet[:80]} ({item.decision.path})"
 
 
 def issue_body(item: StaleItem, repo_id: str) -> str:
-    from decision_tracker.pipeline import _code, _text
+    from decision_tracker.pipeline import code_span, safe_text
 
     d, a = item.decision, item.assumption
-    why = _text(d.reason.splitlines()[0]) if d.reason else "unknown (no reason was recorded)"
-    source = f" _({_text(d.reason_source)})_" if d.reason else ""
+    why = safe_text(d.reason.splitlines()[0]) if d.reason else "unknown (no reason was recorded)"
+    source = f" _({safe_text(d.reason_source)})_" if d.reason else ""
+    where = code_span(f"{d.path}:{d.line}")
     return "\n".join(
         [
             ISSUE_MARKER.format(id=d.id),
-            f"**{_code(d.snippet)}** at {_code(f'{d.path}:{d.line}')} may no longer be needed.",
+            f"**{code_span(d.snippet)}** at {where} may no longer be needed.",
             "",
             f"- **Why it was made:** {why}{source}",
-            f"- **Decided by:** {_text(d.origin) or 'unknown'}",
-            f"- **It relied on:** {_text(a.statement)}",
-            f"    - before: {_text(item.before)}",
-            f"    - now: {_text(item.after)}",
+            f"- **Decided by:** {safe_text(d.origin) or 'unknown'}",
+            f"- **It relied on:** {safe_text(a.statement)}",
+            f"    - before: {safe_text(item.before)}",
+            f"    - now: {safe_text(item.after)}",
             "",
             "**Answer it** in a comment here (owners and collaborators):",
             f"- `/still-valid {d.id}`: it's still needed (the broken assumption is retired)",
