@@ -256,3 +256,40 @@ def test_a_non_number_makes_no_call(number: Any) -> None:
     assert c.issue(number) is None
     assert c.review_comments(number) == [] and c.issue_comments(number) == []
     assert not opener.requests
+
+
+def test_unanswered_tells_no_answer_from_nothing_there() -> None:
+    big = b'"' + b"a" * gh.MAX_BODY + b'"'
+    opener = FakeOpener({"issues/1": 500, "issues/2": 404, "issues/3": big}, default=[])
+    c = client(opener)
+    assert c.issue(2) is None and c.issue_comments(2) == [] and c.unanswered == 0  # answered
+    assert c.issue(1) is None and c.unanswered == 1  # a 5xx is not an answer
+    assert c.issue(3) is None and c.unanswered == 2  # nor is a body too large to read
+    assert c.issue(2) is None and c.unanswered == 2  # a cache hit was answered before
+    assert c.available and c.stopped is None
+    refused = client(FakeOpener(default=[]), max_calls=1)
+    assert refused.issue_comments(1) == [] and refused.unanswered == 0
+    assert refused.issue_comments(2) == [] and refused.unanswered == 1  # over budget: not reached
+
+
+def test_three_failed_answers_in_a_row_stop_the_run(capsys: pytest.CaptureFixture[str]) -> None:
+    opener = FakeOpener({"issues/9": {"title": "fine"}}, default=502)
+    c = client(opener)
+    # two failures, an answer, two more: never three in a row
+    assert [c.issue(n) for n in (1, 2, 9, 3, 4)] == [None, None, {"title": "fine"}, None, None]
+    assert c.available and len(opener.requests) == 5
+    opener.answers["issues/6"] = b'"' + b"a" * gh.MAX_BODY + b'"'  # oversized counts too
+    assert c.issue(6) is None and c.stopped and "keeps failing" in c.stopped
+    assert [c.issue(n) for n in range(10, 20)] == [None] * 10
+    assert len(opener.requests) == 6 and c.unanswered == 15
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "keeps failing" in err and TOKEN not in err
+
+
+def test_the_fake_counts_unanswered_lookups_like_the_client() -> None:
+    fake: gh.GitHub = gh.FakeGitHub(issues={1: {"title": "why"}}, failing={("issue", 2)})
+    assert fake.issue(1) == {"title": "why"} and fake.issue(3) is None and fake.unanswered == 0
+    assert fake.issue(2) is None and fake.unanswered == 1 and fake.stopped is None
+    down = gh.FakeGitHub(issues={1: {"title": "why"}}, down=True)
+    assert [down.issue(1) for _ in range(5)] == [None] * 5
+    assert down.stopped and len(down.asked) == gh.MAX_TROUBLE and down.unanswered == 5
