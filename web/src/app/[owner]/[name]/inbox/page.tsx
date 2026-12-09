@@ -31,7 +31,7 @@ function Flag({ flag, repo, back }: { flag: FlagRecord; repo: string; back: stri
   const where = `${d.path}:${d.line}`;
   const before = evidence(flag.detail?.before ?? null);
   const after = evidence(flag.detail?.after ?? null);
-  const change = (flag.detail?.detail ?? null);
+  const change = flag.detail?.detail;
   return (
     <div
       data-testid={`flag-${flag.kind}`}
@@ -178,7 +178,7 @@ export default async function Inbox({
       )}
       {shown.length === 0 && tab[0] !== "stale" && <p className="text-muted">Nothing here.</p>}
       {[...prs].map(([number, group]) => {
-        const title = (group[0].detail?.pr_title ?? null);
+        const title = group[0].detail?.pr_title;
         return (
           <section key={number} className="mb-4" data-testid="pr-group">
             <div className="mb-2 flex items-baseline gap-2.5">

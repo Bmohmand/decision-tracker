@@ -1,8 +1,8 @@
 # 0007: Three additive API changes after the freeze
 
 - Status: accepted
-- Decided by: Bmohmand (option A on #56, 2026-12-08), with input from NoahSabb on what the
-  dashboard needs
+- Decided by: Bmohmand, choosing option A of #56 when asked in a Claude Code session on
+  2026-12-08 (relayed on #56), with input from NoahSabb on #56 about what the dashboard needs
 - Date: 2026-12-08
 
 ## Context

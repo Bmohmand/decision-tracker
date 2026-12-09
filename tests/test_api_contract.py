@@ -103,6 +103,16 @@ def test_rerunning_a_pr_check_updates_flags_in_place(seeded, demo_repo: Path):
     report.broken, report.stale = [], []
     store.record_flags(REPO, 2, report)
     assert {f.state for f in store.list_flags(REPO)} == {"resolved"}
+    # and a later push raises them again: what the re-run closed reopens
+    raised = pipeline.check_pr(
+        demo_repo,
+        store.list_decisions(REPO),
+        "main",
+        "deps/bump-botocore",
+        store.list_assumptions(),
+    )
+    store.record_flags(REPO, 2, raised, pr_title="Bump botocore to 1.31.0")
+    assert {(f.state, f.resolved_by) for f in store.list_flags(REPO)} == {("open", None)}
 
 
 def test_decision_detail_and_resolve_still_valid(seeded):
@@ -192,3 +202,11 @@ def test_a_humans_answer_survives_a_rerun_of_the_pr_check(seeded, demo_repo: Pat
     store.record_flags(REPO, 2, report, pr_title="Bump botocore to 1.31.0")
     [stale] = [f for f in store.list_flags(REPO) if f.kind == "stale"]
     assert (stale.state, stale.resolved_by) == ("resolved", "Bmohmand")
+
+
+def test_assumption_check_literal_matches_the_check_kinds():
+    from typing import get_args
+
+    from decision_tracker.models import AssumptionCheck
+
+    assert set(get_args(AssumptionCheck)) == {k.value for k in ac.CheckKind}

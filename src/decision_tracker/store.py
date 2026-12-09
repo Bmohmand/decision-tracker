@@ -23,6 +23,7 @@ from decision_tracker import db
 from decision_tracker.models import (
     Approval,
     Assumption,
+    AssumptionCheck,
     Check,
     Decision,
     DecisionKind,
@@ -191,7 +192,7 @@ class Store:
         decision_id: str,
         statement: str,
         *,
-        check_type: str | None,
+        check_type: AssumptionCheck | None,
         check_params: dict[str, Any] | None,
         reads: list[str] | None,
         provenance: str,
@@ -360,19 +361,20 @@ class Store:
         self, repo: str, pr_number: int, report: PRReport, pr_title: str | None = None
     ) -> list[FlagRecord]:
         """Save one PR check's UNDO/STALE flags. Re-running on the same PR updates the rows:
-        a flag the PR no longer raises is marked resolved (resolved_by stays empty), and a
-        dismissed one stays dismissed."""
-        common = {"pr_title": pr_title, "base": report.base, "head": report.head}
-        common["merge"] = report.merge
+        a flag the PR no longer raises is marked resolved (resolved_by stays empty) and reopens if
+        a later run raises it again; a flag a human resolved or dismissed stays that way."""
+        # built through FlagDetail, so a renamed field is a type error here, not an empty column
+        pr = {"pr_title": pr_title, "base": report.base, "head": report.head, "merge": report.merge}
         found: dict[tuple[str, str, int | None], dict[str, Any]] = {}
         for f in report.broken:
-            found[("undo", f.decision.id, None)] = {**common, "detail": f.result.detail}
+            found[("undo", f.decision.id, None)] = FlagDetail(
+                **pr, detail=f.result.detail
+            ).model_dump(exclude_none=True)
         for st in report.stale:
-            found[("stale", st.decision.id, st.assumption.id)] = {
-                **common,
-                "before": st.before,
-                "after": st.after,
-            }
+            found[("stale", st.decision.id, st.assumption.id)] = FlagDetail(
+                **pr, before=st.before, after=st.after
+            ).model_dump(exclude_none=True)
+        common = {k: v for k, v in pr.items() if v is not None}
         with self.session() as s, s.begin():
             repo_id = self._repo_id(s, repo)
             s.add(
