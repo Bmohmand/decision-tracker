@@ -1,0 +1,201 @@
+"""The GitHub client for reasons (spec 04, slice 04-1). No network: a fake opener answers."""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import urllib.error
+import urllib.request
+from email.message import Message
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from decision_tracker import github as gh
+
+SHA = "a" * 40
+TOKEN = "ghs_secret_token"
+
+
+class FakeOpener:
+    """Answers by URL path (after /repos/o/r/). An int answer is an HTTP error, an exception is
+    raised, anything else is the JSON body. Keeps the requests it saw."""
+
+    def __init__(self, answers: dict[str, Any] | None = None, default: Any = None) -> None:
+        self.answers = answers or {}
+        self.default = default
+        self.requests: list[urllib.request.Request] = []
+
+    def open(self, fullurl: urllib.request.Request, *, timeout: float) -> Any:
+        self.requests.append(fullurl)
+        path = fullurl.full_url.removeprefix(f"{gh.API}/repos/o/r/").split("?")[0]
+        answer = self.answers.get(path, self.default)
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(fullurl.full_url, answer, "no", Message(), io.BytesIO())
+        if isinstance(answer, Exception):
+            raise answer
+        body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+        return io.BytesIO(body)
+
+
+def client(opener: FakeOpener, max_calls: int = gh.DEFAULT_MAX) -> gh.RestClient:
+    return gh.RestClient("o/r", TOKEN, max_calls=max_calls, opener=opener)
+
+
+def test_the_four_lookups_and_what_is_sent() -> None:
+    opener = FakeOpener(
+        {
+            f"commits/{SHA}/pulls": [{"number": 7, "title": "Pin urllib3"}, "junk"],
+            "pulls/7/comments": [{"path": "requirements.txt", "body": "until botocore is fixed"}],
+            "issues/7/comments": [{"body": f"c{i}"} for i in range(30)],
+            "issues/12": {"title": "botocore breaks", "body": "on urllib3 2.0"},
+        }
+    )
+    c = client(opener)
+    assert c.pulls_for_commit(SHA) == [{"number": 7, "title": "Pin urllib3"}]
+    assert c.review_comments(7)[0]["path"] == "requirements.txt"
+    comments = c.issue_comments(7)
+    assert [x["body"] for x in comments] == [f"c{i}" for i in range(20)]  # first 20 only
+    assert c.issue(12) == {"title": "botocore breaks", "body": "on urllib3 2.0"}
+    assert c.calls == 4
+    urls = [r.full_url for r in opener.requests]
+    assert all(u.startswith("https://api.github.com/repos/o/r/") for u in urls)
+    assert urls[2].endswith("issues/7/comments?per_page=20")  # one page, never the next
+    assert opener.requests[0].get_header("Authorization") == f"Bearer {TOKEN}"
+
+
+def test_cache_hits_do_not_spend_budget() -> None:
+    opener = FakeOpener({f"commits/{SHA}/pulls": [{"number": 7}], "issues/9": 404})
+    c = client(opener)
+    for _ in range(3):
+        assert c.pulls_for_commit(SHA) == [{"number": 7}]
+        assert c.pulls_for_commit(SHA.upper()) == [{"number": 7}]
+        assert c.issue(9) is None  # a 404 is an answer too, and is cached
+    assert c.calls == 2 and len(opener.requests) == 2
+    assert c.available
+
+
+def test_the_cap_stops_calls(capsys: pytest.CaptureFixture[str]) -> None:
+    opener = FakeOpener(default=[{"body": "x"}])
+    c = client(opener, max_calls=2)
+    assert c.issue_comments(1) and c.issue_comments(2)
+    assert not c.available
+    assert c.issue_comments(3) == [] and c.review_comments(4) == [] and c.issue(5) is None
+    assert c.issue_comments(1) == [{"body": "x"}]  # still served from the cache
+    assert len(opener.requests) == 2
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "DT_GITHUB_MAX reached (2 calls)" in err
+
+
+@pytest.mark.parametrize("code", [403, 429])
+def test_a_rate_limit_mid_run_stops_calls_without_raising(
+    code: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    opener = FakeOpener({"issues/1": {"title": "ok"}, "issues/2": code}, default=[{"n": 1}])
+    c = client(opener)
+    assert c.issue(1) == {"title": "ok"}
+    assert c.issue(2) is None
+    assert c.stopped and not c.available
+    assert c.pulls_for_commit(SHA) == [] and c.review_comments(3) == [] and c.issue(2) is None
+    assert c.issue(1) == {"title": "ok"}
+    assert len(opener.requests) == 2
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and f"HTTP {code}" in err and TOKEN not in err
+
+
+@pytest.mark.parametrize(
+    "failure", [urllib.error.URLError("dns"), TimeoutError(), b"<html>not json", ValueError("x")]
+)
+def test_network_trouble_never_raises(failure: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    opener = FakeOpener(default=failure)
+    c = client(opener)
+    assert c.pulls_for_commit(SHA) == [] and c.issue(1) is None
+    assert len(opener.requests) == 1 and c.stopped
+    assert TOKEN not in capsys.readouterr().err
+
+
+def test_bad_input_makes_no_call() -> None:
+    opener = FakeOpener(default={"not": "a list"})
+    c = client(opener)
+    assert c.pulls_for_commit("HEAD; rm -rf") == [] and not opener.requests
+    assert c.review_comments(1) == []  # a non-list answer is empty, not a crash
+    with pytest.raises(ValueError):
+        gh.RestClient("../o/r", TOKEN)
+
+
+def test_redirects_are_not_followed() -> None:
+    req = urllib.request.Request(f"{gh.API}/repos/o/r/issues/1")
+    assert gh._NoRedirect().redirect_request(req, None, 302, "", {}, "https://evil.test/") is None
+
+
+@pytest.mark.parametrize(
+    ("url", "want"),
+    [
+        ("https://github.com/Bmohmand/decision-tracker.git", "Bmohmand/decision-tracker"),
+        ("https://github.com/Bmohmand/decision-tracker", "Bmohmand/decision-tracker"),
+        ("https://x-access-token:abc@github.com/o/r.git/", "o/r"),
+        ("git@github.com:o/my.repo.git", "o/my.repo"),
+        ("ssh://git@github.com/o/r.git\n", "o/r"),
+        ("https://gitlab.com/o/r.git", None),
+        ("https://github.com.evil.test/o/r.git", None),
+        ("https://github.com/o/r/extra", None),
+        ("/srv/git/r.git", None),
+    ],
+)
+def test_parse_remote(url: str, want: str | None) -> None:
+    assert gh.parse_remote(url) == want
+
+
+def _repo(tmp_path: Path, remote: str | None) -> Path:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    if remote:
+        subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", remote], check=True)
+    return tmp_path
+
+
+def test_repo_id_from_env_then_origin(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, "git@github.com:o/from-remote.git")
+    assert gh.repo_id(repo, {"DT_REPO_ID": "o/from-env"}) == "o/from-env"
+    assert gh.repo_id(repo, {"DT_REPO_ID": "local/../x y"}) is None  # set but not owner/name
+    assert gh.repo_id(repo, {}) == "o/from-remote"
+
+
+def test_no_token_or_no_repo_means_no_client(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _repo(tmp_path, None)
+    assert gh.client_from_env(repo, {"DT_REPO_ID": "o/r"}) is None
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "no GITHUB_TOKEN or GH_TOKEN" in err
+    assert gh.client_from_env(repo, {"GH_TOKEN": TOKEN}) is None  # no origin remote
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "DT_REPO_ID" in err and TOKEN not in err
+
+
+def test_client_from_env(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    opener = FakeOpener(default=[])
+    env = {"GITHUB_TOKEN": " ", "GH_TOKEN": TOKEN, "DT_REPO_ID": "o/r", "DT_GITHUB_MAX": "1"}
+    c = gh.client_from_env(tmp_path, env, opener)
+    assert c is not None and c.repo == "o/r" and c.max_calls == 1
+    assert gh.token({"GITHUB_TOKEN": "a", "GH_TOKEN": "b"}) == "a"
+    env["DT_GITHUB_MAX"] = "lots"
+    c = gh.client_from_env(tmp_path, env, opener)
+    assert c is not None and c.max_calls == gh.DEFAULT_MAX
+    assert "DT_GITHUB_MAX='lots'" in capsys.readouterr().err
+
+
+def test_the_fake_is_a_github_and_records_lookups() -> None:
+    fake: gh.GitHub = gh.FakeGitHub(
+        pulls={SHA: [{"number": 7}]},
+        reviews={7: [{"path": "a.py"}]},
+        comments={7: [{"body": str(i)} for i in range(25)]},
+        issues={12: {"title": "why"}},
+    )
+    assert fake.pulls_for_commit(SHA) == [{"number": 7}] and fake.pulls_for_commit("b" * 40) == []
+    assert fake.review_comments(7) == [{"path": "a.py"}]
+    assert len(fake.issue_comments(7)) == 20
+    assert fake.issue(12) == {"title": "why"} and fake.issue(13) is None
+    assert isinstance(fake, gh.FakeGitHub) and fake.asked[0] == ("commit", SHA)
+    assert len(fake.asked) == 6
