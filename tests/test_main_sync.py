@@ -225,3 +225,25 @@ def test_a_first_push_on_an_empty_store_records_everything(
     assert cli.main(["--db", url, "main-sync", str(work), "--to", "main", "--start", start]) == 0
     full = {d.snippet for d in pipeline.scan(work)}
     assert full <= {d.snippet for d in Store(url).list_decisions(REPO)}
+
+
+def test_lines_added_above_the_pins_move_their_line_numbers(world) -> None:
+    work, store, pin = world
+    before = {d.id: d.line for d in store.list_decisions(REPO) if d.path == "requirements.txt"}
+    _git(work, "checkout", "-q", "main")
+    req = work / "requirements.txt"
+    req.write_text("# web\n# and the rest\n" + req.read_text())
+    _git(work, "commit", "-qam", "Add a header to requirements.txt")
+
+    result = main_sync.sync(store, work, REPO, "main", sender="NoahSabb")
+    after = {d.id: d.line for d in store.list_decisions(REPO) if d.path == "requirements.txt"}
+    assert after == {i: n + 2 for i, n in before.items()} and len(before) >= 2
+    assert sorted(result.relined) == sorted(before)
+    assert not (result.recorded or result.superseded or result.retired or result.stale)
+    moved = [e for e in store.events(REPO) if e.type == "main.lines"]
+    assert len(moved) == 1 and moved[0].payload == {"to": result.to, "lines": after}
+    d = store.get(pin.id)
+    assert d is not None and (d.status, d.snippet) == (pin.status, pin.snippet)
+    # nothing moved since: no second event
+    assert main_sync.sync(store, work, REPO, "main", sender="NoahSabb").relined == []
+    assert len([e for e in store.events(REPO) if e.type == "main.lines"]) == 1

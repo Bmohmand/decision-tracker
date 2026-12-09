@@ -334,6 +334,7 @@
     "/decisions/{decision_id}/approve": {
       "post": {
         "summary": "Approve",
+        "description": "Approve or reject a pending decision. Any other status is a 409 (a stale one is\nanswered with /resolve), except repeating the answer it already has, which changes nothing.",
         "operationId": "approve_decisions__decision_id__approve_post",
         "security": [
           {
@@ -388,7 +389,7 @@
     "/decisions/{decision_id}/resolve": {
       "post": {
         "summary": "Resolve",
-        "description": "Answer a stale decision (spec 01). Closes its open STALE flags.",
+        "description": "Answer a stale decision (spec 01). Closes its open STALE flags. Retire and supersede\nonly answer a decision that is stale on main (spec 02): otherwise 409.",
         "operationId": "resolve_decisions__decision_id__resolve_post",
         "security": [
           {

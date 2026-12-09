@@ -39,6 +39,7 @@ class SyncResult:
     reactivated: list[str] = field(default_factory=list)
     promoted: list[int] = field(default_factory=list)
     stale: list[StaleItem] = field(default_factory=list)
+    relined: list[str] = field(default_factory=list)  # ids whose line number moved
     closed_flags: int = 0
 
     def summary(self) -> dict[str, Any]:
@@ -51,6 +52,7 @@ class SyncResult:
             "reactivated": self.reactivated,
             "promoted": self.promoted,
             "stale": [s.decision.id for s in self.stale],
+            "relined": self.relined,
             "closed_flags": self.closed_flags,
         }
 
@@ -100,14 +102,18 @@ def sync(
     known = {d.id: d for d in store.list_decisions(repo_id)}
     new: list[Decision] = []
     seen: set[str] = set()  # ids detected at `to` on the changed paths
+    lines: dict[str, int] = {}  # known decisions whose line moved (#74)
     for path in changed:
         text = git.show_file(repo, to, path)
         if text is None:
             continue
         for d in detect_text(path, text):
+            first = d.id not in seen  # two identical lines share an id: keep the first one's
             seen.add(d.id)
             old = known.get(d.id)
             if old is not None:
+                if first and old.line != d.line:
+                    lines[d.id] = d.line
                 # a revert brings back a line whose decision was superseded or retired
                 if old.status in ("superseded", "retired") and store.reactivate(d.id, to):
                     result.reactivated.append(d.id)
@@ -121,6 +127,7 @@ def sync(
         )
         store.upsert_decisions(repo_id, new)
         result.recorded = [d.id for d in new]
+    result.relined = store.update_lines(repo_id, to, lines)
     changed_set = set(changed)
     context = {"commit": to, "merged_prs": sorted(merged)}
     for d in known.values():

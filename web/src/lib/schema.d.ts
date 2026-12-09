@@ -119,7 +119,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve */
+        /**
+         * Approve
+         * @description Approve or reject a pending decision. Any other status is a 409 (a stale one is
+         *     answered with /resolve), except repeating the answer it already has, which changes nothing.
+         */
         post: operations["approve_decisions__decision_id__approve_post"];
         delete?: never;
         options?: never;
@@ -138,7 +142,8 @@ export interface paths {
         put?: never;
         /**
          * Resolve
-         * @description Answer a stale decision (spec 01). Closes its open STALE flags.
+         * @description Answer a stale decision (spec 01). Closes its open STALE flags. Retire and supersede
+         *     only answer a decision that is stale on main (spec 02): otherwise 409.
          */
         post: operations["resolve_decisions__decision_id__resolve_post"];
         delete?: never;
