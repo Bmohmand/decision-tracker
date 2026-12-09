@@ -86,6 +86,12 @@ jobs:
 - **Each push:** `dt check` from the base to the PR's merge commit. The comment is found by its
   `<!-- decision-tracker -->` marker and edited. If nothing is flagged and nothing was posted
   before, it stays quiet.
+- **Push to the default branch** (add `push: branches: [main]` and `issues: write`): records
+  decisions the push added, supersedes or retires the ones whose line it changed (the merge is
+  the answer), promotes approved pending assumptions that hold on main, closes the merged PRs'
+  flags, and marks a decision `stale` when an assumption goes true to false. Each stale decision
+  gets one `decision:stale` issue; answering it in the dashboard closes the issue on the next
+  push. Syncs from the last synced commit, so a skipped run is caught up. Spec 02.
 - **Forks:** a fork's PR gets no secrets and a read-only token, so the action notes that in the job
   summary and skips.
 - **Inputs:** `database-url` (required), `schema` (default `dt`), `fail-on-flags` (default

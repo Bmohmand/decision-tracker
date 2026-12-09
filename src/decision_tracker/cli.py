@@ -121,6 +121,52 @@ def cmd_command(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "message": "", "silent": True}))
         return 0
     print(json.dumps({"ok": reply.ok, "message": reply.message, "silent": reply.silent}))
+
+
+def cmd_main_sync(args: argparse.Namespace) -> int:
+    """Push to main (spec 02 section 1). Writes JSON for the Action: the stale decisions to open
+    issues for, and the decisions answered since (to close theirs)."""
+    from decision_tracker import main_sync
+
+    root = Path(args.path)
+    repo = _repo_name(root)
+    store = Store(args.db)
+    merged: dict[int, str] = {}
+    for spec in args.merged_pr:
+        number, _, head = spec.partition(":")
+        merged[int(number)] = head
+    if args.print_from:
+        # where the next sync starts: the Action looks up the PRs merged in from..to
+        print(store.last_synced(repo) or args.start or "")
+        return 0
+    result = main_sync.sync(store, root, repo, args.to, args.start, merged, args.sender)
+    summary = result.summary()
+    print(json.dumps(summary, indent=2))
+    if args.out:
+        answered = {}
+        for e in store.events(repo):
+            if e.type == "decision.resolved":
+                answered[e.payload["id"]] = f"{e.payload['action']} by {e.actor_login}"
+        stale_now = {d.id for d in store.list_decisions(repo) if d.status == "stale"}
+        Path(args.out).write_text(
+            json.dumps(
+                {
+                    **summary,
+                    # every stale decision, not just this sync's: the Action skips those that
+                    # already have an open issue, so a failed issue step is retried
+                    "issues": [
+                        {
+                            "decision_id": s.decision.id,
+                            "title": main_sync.issue_title(s),
+                            "body": main_sync.issue_body(s, repo),
+                        }
+                        for s in main_sync.stale_items(store, repo)
+                    ],
+                    # decisions with an issue that may be open but aren't stale any more
+                    "answered": {k: v for k, v in answered.items() if k not in stale_now},
+                }
+            )
+        )
     return 0
 
 
@@ -328,6 +374,20 @@ def main(argv: list[str] | None = None) -> int:
     co.add_argument("--text", required=True, help="the comment body (first line is the command)")
     co.add_argument("--at", default=None, help="commit /assume is checked at (PR merge commit)")
     co.set_defaults(func=cmd_command)
+
+    ms = sub.add_parser("main-sync", help="a push to main: record, promote, mark stale (#36)")
+    ms.add_argument("path")
+    ms.add_argument("--to", default="HEAD", help="the new main commit")
+    ms.add_argument("--start", default=None, help="github.event.before, if never synced")
+    ms.add_argument(
+        "--merged-pr", action="append", default=[], help="N:head-branch of a PR this push merged"
+    )
+    ms.add_argument("--sender", default=None, help="the login that pushed (from the event)")
+    ms.add_argument("--out", default=None, help="write JSON for the Action here")
+    ms.add_argument(
+        "--print-from", action="store_true", help="print the commit the next sync starts from"
+    )
+    ms.set_defaults(func=cmd_main_sync)
 
     st = sub.add_parser("db-status", help="is the database at this code's migration head?")
     st.set_defaults(func=cmd_db_status)

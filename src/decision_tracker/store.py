@@ -134,7 +134,12 @@ class Store:
 
     def events(self, repo: str) -> list[db.Event]:
         with self.session() as s:
-            q = select(db.Event).join(db.Repo).where(db.Repo.full_name == repo)
+            q = (
+                select(db.Event)
+                .join(db.Repo)
+                .where(db.Repo.full_name == repo)
+                .order_by(db.Event.id)
+            )
             return list(s.scalars(q))
 
     # --- decisions ---
@@ -250,6 +255,119 @@ class Store:
                 s.add(ev)
             return _assumption(row, ev)
 
+    # --- push to main (spec 02) ---
+    def last_synced(self, repo: str) -> str | None:
+        """The main commit the last push sync finished at (event `main.synced`)."""
+        synced = [e for e in self.events(repo) if e.type == "main.synced"]
+        return synced[-1].payload.get("to") if synced else None
+
+    def save_evaluation(self, assumption_id: int, commit: str, value: str, detail: str) -> None:
+        """Upsert one evaluation; the same assumption at the same commit is evaluated again
+        when a sync re-runs (qa-log row 8). Evaluations are derived data, not decisions, so they
+        carry no event of their own: the sync's events record why they were computed."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Evaluation, {"assumption_id": assumption_id, "commit": commit})
+            if row is None:
+                s.add(
+                    db.Evaluation(
+                        assumption_id=assumption_id, commit=commit, value=value, detail=detail
+                    )
+                )
+            else:
+                row.value, row.detail, row.evaluated_at = value, detail, db._now()
+
+    def promote_assumption(self, assumption_id: int, commit: str) -> None:
+        """A human-approved pending assumption that holds on main becomes approved."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Assumption, assumption_id)
+            decision = s.get(db.Decision, row.decision_id) if row else None
+            if row is None or decision is None or row.status != "pending":
+                return
+            s.add(
+                db.Event(
+                    repo_id=decision.repo_id,
+                    type="assumption.promoted",
+                    payload={
+                        "assumption_id": assumption_id,
+                        "decision_id": row.decision_id,
+                        "commit": commit,
+                        "approved_by": row.approved_by,
+                    },
+                )
+            )
+            row.status = "approved"
+
+    def mark_stale(
+        self, decision_id: str, assumption_id: int, commit: str, before: str, after: str
+    ) -> bool:
+        """An approved assumption went true -> false on main: the decision is stale. False if
+        it already was (or is gone)."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Decision, decision_id)
+            if row is None or row.status in ("stale", "superseded", "retired"):
+                return False
+            s.add(
+                db.Event(
+                    repo_id=row.repo_id,
+                    type="decision.stale",
+                    payload={
+                        "id": decision_id,
+                        "assumption_id": assumption_id,
+                        "commit": commit,
+                        "before": before,
+                        "after": after,
+                    },
+                )
+            )
+            row.status = "stale"
+            return True
+
+    def reactivate(self, decision_id: str, commit: str) -> bool:
+        """A superseded or retired decision whose line is back on main (a revert): pending
+        again, so it is checked and can be approved."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Decision, decision_id)
+            if row is None or row.status not in ("superseded", "retired"):
+                return False
+            s.add(
+                db.Event(
+                    repo_id=row.repo_id,
+                    type="decision.reactivated",
+                    payload={"id": decision_id, "commit": commit, "was": row.status},
+                )
+            )
+            row.status = "pending"
+            return True
+
+    def close_pr_flags(self, repo: str, pr_number: int, commit: str) -> int:
+        """The PR merged: its open flags are resolved by the merge (no resolved_by)."""
+        with self.session() as s, s.begin():
+            repo_id = self._repo_id(s, repo)
+            rows = list(
+                s.scalars(
+                    select(db.Flag).where(
+                        db.Flag.repo_id == repo_id,
+                        db.Flag.pr_number == pr_number,
+                        db.Flag.state == "open",
+                    )
+                )
+            )
+            if not rows:
+                return 0
+            s.add(
+                db.Event(
+                    repo_id=repo_id,
+                    type="pr.merged",
+                    payload={"pr_number": pr_number, "commit": commit, "flags": len(rows)},
+                )
+            )
+            for f in rows:
+                f.state = "resolved"
+            return len(rows)
+
+    def record_sync(self, repo: str, payload: dict[str, Any]) -> None:
+        self.append_event(repo, "main.synced", payload)
+
     def list_assumptions(self, decision_id: str | None = None) -> list[Assumption]:
         with self.session() as s:
             q = select(db.Assumption).order_by(db.Assumption.id)
@@ -290,7 +408,12 @@ class Store:
             ]
 
     def resolve(
-        self, decision_id: str, action: str, login: str, superseded_by: str | None = None
+        self,
+        decision_id: str,
+        action: str,
+        login: str,
+        superseded_by: str | None = None,
+        context: dict[str, Any] | None = None,
     ) -> Decision | None:
         """Still valid / supersede / retire (spec 01). Also closes the decision's open STALE
         flags. Raises ValueError for a bad action or a missing/unknown replacement."""
@@ -310,7 +433,12 @@ class Store:
                 db.Event(
                     repo_id=row.repo_id,
                     type="decision.resolved",
-                    payload={"id": decision_id, "action": action, "superseded_by": superseded_by},
+                    payload={
+                        "id": decision_id,
+                        "action": action,
+                        "superseded_by": superseded_by,
+                        **(context or {}),
+                    },
                     actor_login=login,
                 )
             )
