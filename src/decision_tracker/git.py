@@ -70,6 +70,20 @@ def blame_line(repo: Path, path: str, line: int, rev: str = "HEAD") -> BlameInfo
     )
 
 
+def bash() -> str:
+    """The bash to run our shell scripts with. On Windows, `bash` on PATH is often WSL's
+    (C:\\Windows\\System32\\bash.exe), which can't read Windows paths, so use the one that ships
+    with Git for Windows. Pass it POSIX-style paths (`Path.as_posix()`)."""
+    if os.name == "nt":
+        found = shutil.which("git")
+        if found:
+            for parent in Path(found).resolve().parents:
+                candidate = parent / "bin" / "bash.exe"
+                if candidate.exists():
+                    return str(candidate)
+    return "bash"
+
+
 def commit_message(repo: Path, rev: str) -> str | None:
     """Full message (subject + body) of one commit, or None if `rev` doesn't resolve."""
     try:
