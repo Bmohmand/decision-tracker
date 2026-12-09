@@ -173,6 +173,12 @@ def _report(
                 new.append(d)
 
     stale = stale_assumptions(repo, known, assumptions, changed, base, merge)
+    scoped_ids = {d.id for d in scoped}
+    to_approve = [
+        a
+        for a in assumptions or []
+        if a.status == "pending" and not a.approved_by and a.decision_id in scoped_ids
+    ]
 
     return PRReport(
         base=base,
@@ -183,6 +189,7 @@ def _report(
         broken=broken,
         stale=stale,
         new_decisions=new,
+        to_approve=to_approve,
     )
 
 
@@ -222,7 +229,12 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
     """The one PR comment. Deterministic template for the alpha; LLM wording is backlog.
     `subject` is what is being checked: "this PR", or "this commit" for the pre-commit hook."""
     lines = ["### decision-tracker", ""]
-    if not report.broken and not report.stale and not report.new_decisions:
+    if (
+        not report.broken
+        and not report.stale
+        and not report.new_decisions
+        and not report.to_approve
+    ):
         lines.append(
             f"Checked {len(report.in_scope)} past decisions on the code {subject} touches. "
             "Nothing undone, nothing stale, nothing new to approve."
@@ -275,4 +287,17 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
                 )
         lines.append("")
         lines.append("_Reply `/approve <id>` or approve in the web view._")
-    return "\n".join(lines)
+        lines.append("")
+
+    if report.to_approve:
+        by_id = {d.id: d for d in report.in_scope}
+        lines.append(f"**{len(report.to_approve)} proposed assumption(s) to approve**")
+        lines.append("")
+        for a in report.to_approve:
+            d = by_id.get(a.decision_id)
+            on = f" on {code_span(d.snippet)}" if d else ""
+            who = {"llm": "the LLM compiler", "agent": "an agent"}.get(a.provenance, a.provenance)
+            lines.append(f"- assumption {a.id}{on}: {safe_text(a.statement)} _(proposed by {who})_")
+        lines.append("")
+        lines.append("_Reply `/approve-assumption <n>`. It counts once it is also true on main._")
+    return "\n".join(lines).rstrip() + "\n"

@@ -141,6 +141,11 @@ jobs:
   flags, and marks a decision `stale` when an assumption goes true to false. Each stale decision
   gets one `decision:stale` issue; answering it in the dashboard closes the issue on the next
   push. Syncs from the last synced commit, so a skipped run is caught up. Spec 02.
+- **Comment commands** (`.github/workflows/decision-tracker-commands.yml`): in a PR or
+  `decision:stale` issue, owners, members and collaborators can reply `/approve <id>`,
+  `/approve-assumption <n>`, `/still-valid <id>`, `/retire <id>`, `/supersede <id> <by id>` or
+  `/assume <id> "<statement>" --check <type>:<params>`. The login comes from GitHub, never the
+  text. The job runs from the default branch and only reads the PR's merge commit as data.
 - **Forks:** a fork's PR gets no secrets and a read-only token, so the action notes that in the job
   summary and skips.
 - **Inputs:** `database-url` (required), `schema` (default `dt`), `fail-on-flags` (default
