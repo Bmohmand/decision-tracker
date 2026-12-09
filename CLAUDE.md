@@ -53,8 +53,8 @@ Resolving a stale decision is human-only: still valid / supersede / retire, each
 ### Modules (`src/decision_tracker/`)
 | Module | Role | Calls LLM? |
 |---|---|---|
-| `detectors/` | regex + `ast` detectors; `place()` sets level/symbol | never |
-| `git.py` | blame / show / diff via git CLI | never |
+| `detectors/` | regex + `ast` detectors over the files git sees; `place()` sets level/symbol | never |
+| `git.py` | blame / show / diff / ls-files via git CLI | never |
 | `reasons.py` | inline comment → commit msg (must mention the line) → optional LLM | only if `ANTHROPIC_API_KEY` |
 | `checks.py` | build + evaluate checks; reject a check that fails at the decision's origin commit | never |
 | `pipeline.py` | scan, decision tree, PR check, comment writer | never (LLM wording is backlog) |
