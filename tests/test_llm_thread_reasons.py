@@ -249,3 +249,21 @@ def test_without_a_key_or_a_client_nothing_changes(
     assert d.reason_source == "llm over code only"
     assert find(tmp_path, FakeGitHub()).reason_source == "llm over code only"  # no PR: no thread
     assert "<data-" not in llm.prompts[-1]
+
+
+def test_the_thread_source_ranks_with_the_other_llm_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = make_repo(tmp_path)
+    use_llm(monkeypatch, ANSWER)
+    over_thread, over_code = find(tmp_path, thread(sha)), find(tmp_path, None)
+    assert (over_thread.reason_source, over_code.reason_source) == (
+        "llm over PR #7",
+        "llm over code only",
+    )
+    assert reasons._rank(over_thread) == reasons._rank(over_code)
+    plain = over_thread.model_copy(update={"reason_source": "PR #7"})
+    assert reasons._rank(over_thread) > reasons._rank(plain)
+    # refresh's "from a thread" test sees through the llm label
+    assert reasons._from_thread(over_thread.reason_source)
+    assert not reasons._from_thread(over_code.reason_source)

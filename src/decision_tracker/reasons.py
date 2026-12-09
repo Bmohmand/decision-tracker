@@ -362,7 +362,7 @@ def thread_passages(github: GitHub, d: Decision, commit: str) -> Iterator[Passag
 _PR_NUMBER = re.compile(r"PR #\d+")
 
 
-def _from_thread(llm: LLMReason, thread: Sequence[Passage]) -> tuple[str, str] | None:
+def _llm_thread_reason(llm: LLMReason, thread: Sequence[Passage]) -> tuple[str, str] | None:
     """The reason and its source when the model read the thread: sanitised like a thread
     passage and capped. The source is ours, built from the PR number we looked up."""
     reason, assumption = _clean(llm.reason).strip(), _clean(llm.assumption).strip()
@@ -416,7 +416,7 @@ def find_reason(
         thread = []  # the model reads the thread only when the plain sources found nothing
     llm = _llm_reason(d, commit_msg, context, thread)
     if llm and thread:
-        found = _from_thread(llm, thread)
+        found = _llm_thread_reason(llm, thread)
         if found:
             d.reason, d.reason_source = found
     elif llm and llm.reason.lower() != "unknown":
