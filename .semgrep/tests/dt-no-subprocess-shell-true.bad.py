@@ -15,3 +15,19 @@ def show(ref: str) -> bytes:
 def spawn(cmd: str) -> None:
     # ruleid: dt-no-subprocess-shell-true
     subprocess.Popen(cmd, shell=True)
+
+
+def other_shells(cmd: str) -> None:
+    import asyncio
+    import os
+
+    # ruleid: dt-no-subprocess-shell-true
+    os.system(cmd)
+    # ruleid: dt-no-subprocess-shell-true
+    os.popen(cmd)
+    # ruleid: dt-no-subprocess-shell-true
+    subprocess.getoutput(cmd)
+    # ruleid: dt-no-subprocess-shell-true
+    subprocess.getstatusoutput(cmd)
+    # ruleid: dt-no-subprocess-shell-true
+    asyncio.create_subprocess_shell(cmd)

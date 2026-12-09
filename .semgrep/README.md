@@ -19,11 +19,26 @@ semgrep scan --config p/python --config p/github-actions --severity ERROR --erro
 |---|---|
 | `dt-llm-boundary-anthropic-import` | Hard rule 1: `anthropic` imported anywhere but `reasons.py` and `assumptions/compile.py` (those two are in the rule's `paths.exclude`) |
 | `dt-origin-from-agent-text` | Hard rule 2: `approved_by` / `origin_login` (attribute or keyword argument) set from a parameter named like `text`, `body`, `payload` or `statement`. A heuristic on names: a reviewer prompt, not proof |
-| `dt-no-subprocess-shell-true` | `subprocess.*(..., shell=True)` |
-| `dt-no-unsafe-yaml-load` | `yaml.load` / `yaml.load_all` without `SafeLoader` / `CSafeLoader` |
+| `dt-no-subprocess-shell-true` | A command run through a shell: `subprocess.*(..., shell=True)`, `subprocess.getoutput` / `getstatusoutput`, `os.system`, `os.popen`, `asyncio.create_subprocess_shell` |
+| `dt-no-unsafe-yaml-load` | `yaml.load` / `yaml.load_all` without a `SafeLoader` or `BaseLoader` (or their C versions), and `yaml.unsafe_load`, `yaml.full_load` and their `_all` forms |
 | `dt-no-dangerously-set-inner-html` | `dangerouslySetInnerHTML` in `.tsx` / `.jsx` (only `web/` has any) |
 
 All five are error severity, and the job fails on any finding in `src`, `scripts` or `web/src`.
+
+### What the hard rule 2 rule misses
+
+It only sees a direct assignment or keyword argument whose value is the suspect parameter, an
+attribute or item of it, or a method call on it. It does **not** catch:
+
+- an intermediate variable: `who = body.strip()` then `row.approved_by = who`;
+- a dict key: `{"approved_by": body}` or `event["approved_by"] = body`;
+- `setattr(row, "approved_by", body)`;
+- a bare name: `approved_by = body` (no object, no keyword);
+- a tuple assignment: `row.status, row.approved_by = "approved", body`;
+- a parameter with any other name, such as `comment` or `msg`.
+
+So zero findings does not mean hard rule 2 holds. A reviewer still has to check where a login
+comes from.
 
 ## Tests (`tests/`)
 
@@ -35,7 +50,8 @@ code. Nothing imports or runs them, and ruff, pyright and pytest do not look in 
 `semgrep --test .semgrep/`, the command the spec names, because that command tests nothing
 here: Semgrep's test runner skips rule files in a folder whose name starts with a dot, prints
 "No unit tests found" and exits 0 (seen on 1.188.0). The script also fails if a rule has no
-test file, or if Semgrep ran no test for a positive file.
+test file, if a negative file has no `# ok:` line, or if Semgrep ran no test for a positive
+file.
 
 ## Allow-list
 
@@ -49,8 +65,13 @@ Nothing in our own rules is allow-listed. For the registry rulesets:
 We use command-line exclusions, not `nosemgrep` comments: our own tool reads a suppression
 comment as a decision, and these are CI plumbing.
 
+The registry step is separate from our own rules and comes after them. Error-severity findings
+(Semgrep exit code 1) fail the job. Any other failure, such as the registry being unreachable
+(exit code 7 when a ruleset cannot be loaded, seen locally), only prints a warning, so an
+outage cannot block a PR and cannot hide a failure of our own rules.
+
 Warnings do not fail the job. The ones seen at the first triage (2026-12-09, `docs/qa-log.md`
-row 17) are 16 `github-actions-mutable-action-tag` (actions pinned by tag, not by commit SHA)
+row 17: 20 findings, 1 error and 19 warnings) are 18 `github-actions-mutable-action-tag` (actions pinned by tag, not by commit SHA)
 and one `insecure-hash-algorithm-sha1` in `models.py` (SHA-1 makes a short decision id, it is
 not a security use). Semgrep's default ignore list also means the registry step does not scan
 `tests/`.

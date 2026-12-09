@@ -74,10 +74,18 @@ jobs:
         run: bash .semgrep/test.sh
       - name: Our own rules (.semgrep/rules.yml), any finding fails
         run: semgrep scan --config .semgrep/rules.yml --error --metrics=off src scripts web/src
+      # Its own step, after our rules, so nothing here can hide a failure of ours. Exit 1 is
+      # "findings" and fails the job (spec 05 section 5). Any other failure (the registry is
+      # down, a ruleset does not load) is a warning: an outage must not block every PR.
       - name: Registry rulesets (Python, GitHub Actions), error severity fails
-        run: >-
-          semgrep scan --config p/python --config p/github-actions
-          --severity ERROR --error --metrics=off
-          --exclude .semgrep/tests
-          --exclude src/decision_tracker/migrations/env.py
-          .
+        run: |
+          code=0
+          semgrep scan --config p/python --config p/github-actions \
+            --severity ERROR --error --metrics=off \
+            --exclude .semgrep/tests \
+            --exclude src/decision_tracker/migrations/env.py \
+            . || code=$?
+          if [ "$code" -eq 1 ]; then exit 1; fi
+          if [ "$code" -ne 0 ]; then
+            echo "::warning::Semgrep registry scan did not run (exit $code); our own rules still ran"
+          fi

@@ -21,6 +21,12 @@ for id in $ids; do
       fail=1
       continue
     fi
+    # a negative file with no `# ok:` line would pass without checking anything
+    if [ "$kind" = good ] && ! grep -Eq "(#|//) ok: $id\$" "$file"; then
+      echo "FAIL $file: no '# ok: $id' annotation"
+      fail=1
+      continue
+    fi
     if ! out=$("$SEMGREP" --test --metrics=off --config "$RULES" "$file" 2>&1); then
       echo "FAIL $file"
       echo "$out"

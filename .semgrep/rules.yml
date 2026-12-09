@@ -53,25 +53,43 @@ rules:
     languages: [python]
     severity: ERROR
     message: >-
-      No `subprocess` call with `shell=True`: paths, branch names and commit messages reach
-      our git calls, and a shell would interpret them. Pass the command as a list.
-    pattern: subprocess.$FUNC(..., shell=True, ...)
+      No command run through a shell (`subprocess` with `shell=True`, `os.system`, `os.popen`,
+      `subprocess.getoutput`, `asyncio.create_subprocess_shell`): paths, branch names and
+      commit messages reach our git calls, and a shell would interpret them. Pass the command
+      as a list to `subprocess.run`.
+    pattern-either:
+      - pattern: subprocess.$FUNC(..., shell=True, ...)
+      - pattern: subprocess.getoutput(...)
+      - pattern: subprocess.getstatusoutput(...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: asyncio.create_subprocess_shell(...)
 
   - id: dt-no-unsafe-yaml-load
     languages: [python]
     severity: ERROR
     message: >-
-      `yaml.load` without a safe loader can build arbitrary Python objects from the file it
-      reads (we read YAML from scanned repos). Use `yaml.safe_load`, or pass
-      `Loader=yaml.SafeLoader`.
-    patterns:
-      - pattern-either:
-          - pattern: yaml.load(...)
-          - pattern: yaml.load_all(...)
-      - pattern-not: yaml.$L(..., Loader=yaml.SafeLoader, ...)
-      - pattern-not: yaml.$L(..., Loader=yaml.CSafeLoader, ...)
-      - pattern-not: yaml.$L($DATA, yaml.SafeLoader, ...)
-      - pattern-not: yaml.$L($DATA, yaml.CSafeLoader, ...)
+      `yaml.load` without a safe loader (and `yaml.unsafe_load` / `yaml.full_load`) can build
+      arbitrary Python objects from the file it reads (we read YAML from scanned repos). Use
+      `yaml.safe_load`, or pass `Loader=yaml.SafeLoader`.
+    pattern-either:
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.unsafe_load_all(...)
+      - pattern: yaml.full_load(...)
+      - pattern: yaml.full_load_all(...)
+      - patterns:
+          - pattern-either:
+              - pattern: yaml.load(...)
+              - pattern: yaml.load_all(...)
+          # SafeLoader and BaseLoader (and their C versions) build plain data only
+          - pattern-not: yaml.$L(..., Loader=yaml.SafeLoader, ...)
+          - pattern-not: yaml.$L(..., Loader=yaml.CSafeLoader, ...)
+          - pattern-not: yaml.$L(..., Loader=yaml.BaseLoader, ...)
+          - pattern-not: yaml.$L(..., Loader=yaml.CBaseLoader, ...)
+          - pattern-not: yaml.$L($DATA, yaml.SafeLoader, ...)
+          - pattern-not: yaml.$L($DATA, yaml.CSafeLoader, ...)
+          - pattern-not: yaml.$L($DATA, yaml.BaseLoader, ...)
+          - pattern-not: yaml.$L($DATA, yaml.CBaseLoader, ...)
 
   - id: dt-no-dangerously-set-inner-html
     languages: [typescript, javascript]
