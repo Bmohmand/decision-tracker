@@ -113,6 +113,7 @@ def sync(
     lines: dict[str, int] = {}  # known decisions whose line moved (#74)
     rename_targets = set(renamed.values())
     revived: list[Decision] = []  # closed decisions back on a rename target: moved, see below
+    rejected = store.rejected_ids(repo_id)  # "not a decision": still in the code, stays closed
     for path in changed:
         text = git.show_file(repo, to, path)
         if text is None:
@@ -125,7 +126,7 @@ def sync(
                 if first and old.line != d.line:
                     lines[d.id] = d.line
                 # a revert brings back a line whose decision was superseded or retired
-                if old.status in ("superseded", "retired"):
+                if old.status in ("superseded", "retired") and d.id not in rejected:
                     if path in rename_targets:
                         # renamed back (a -> b, then b -> a): the live decision on the other
                         # path moves onto this id below, rather than this one coming back bare
@@ -147,7 +148,9 @@ def sync(
     context = {"commit": to, "merged_prs": sorted(merged)}
     moved_onto: set[str] = set()
     for d in known.values():
-        if d.path not in changed_set or d.status in ("superseded", "retired"):
+        closed = d.status in ("superseded", "retired")
+        # a "not a decision" follows its line through a rename too, or it would come back pending
+        if d.path not in changed_set or (closed and d.id not in rejected):
             continue
         # the same line in a renamed file is the same decision: it keeps its status, approval
         # and assumptions under the new path. Bookkeeping, not an answer, so no login is needed
@@ -164,6 +167,8 @@ def sync(
         if same and store.move_decision(d.id, same.id, to):
             result.moved.append((d.id, same.id))
             moved_onto.add(same.id)
+            continue
+        if closed:  # closed, rejected, not renamed: nothing to retire or supersede
             continue
         # changed: its anchor check fails, or its line isn't there as it was (only the comment
         # on it changed, say), which would otherwise leave two decisions for one line
