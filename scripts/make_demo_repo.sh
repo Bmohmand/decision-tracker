@@ -7,6 +7,9 @@ set -euo pipefail
 DEST="${1:-/tmp/dt-demo-repo}"
 rm -rf "$DEST" && mkdir -p "$DEST" && cd "$DEST"
 git init -q -b main
+# LF in the work tree on every OS: with Git for Windows' default core.autocrlf=true, checking main
+# out again rewrites files with CRLF, and the `^...$` edits below then silently match nothing
+git config core.autocrlf false
 git config user.email "alice@example.com"; git config user.name "Alice Chen"
 
 mkdir -p payments tests
@@ -35,6 +38,10 @@ git add -A && git commit -q -m "Initial payments client"
 echo "urllib3<2" >> requirements.txt
 git add -A && git commit -q -m "Pin urllib3<2: botocore 1.29 breaks on urllib3 2.0" \
   -m "botocore vendors an old urllib3 API (DEFAULT_CIPHERS) that 2.0 removed. Unpin once we are on botocore >= 1.31. See incident #41."
+
+# botocore itself, declared so an assumption about its version can be checked (spec 01)
+echo "botocore==1.29.0" >> requirements.txt
+git add -A && git commit -q -m "Add botocore==1.29.0 for receipt uploads to S3"
 
 # Decision 2: tuning constant (reason inline)
 git config user.name "Bob Okafor"; git config user.email "bob@example.com"
@@ -78,5 +85,11 @@ cat >> payments/client.py <<'EOF'
 MAX_BATCH_SIZE = 500  # type: ignore[assignment]
 EOF
 git add -A && git commit -q -m "Bump urllib3 to latest and tighten timeouts"
+git checkout -q main
+
+# A PR branch that bumps botocore and never touches the urllib3 pin: the pin goes stale (spec 01)
+git checkout -q -b deps/bump-botocore
+perl -pi -e 's/^botocore==1.29.0$/botocore==1.31.0/' requirements.txt
+git add -A && git commit -q -m "Bump botocore to 1.31.0"
 git checkout -q main
 echo "$DEST"

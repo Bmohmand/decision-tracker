@@ -1,0 +1,66 @@
+"""Store on the spec 01 tables: alpha Decisions round-trip through the spec columns."""
+
+from pathlib import Path
+
+from sqlalchemy import inspect
+
+from decision_tracker import db
+from decision_tracker.models import Approval, Check, CheckType, Decision, DecisionKind, Level
+from decision_tracker.store import Store
+
+
+def _decision() -> Decision:
+    return Decision(
+        id="abc123",
+        kind=DecisionKind.VERSION_PIN,
+        path="requirements.txt",
+        line=3,
+        snippet="urllib3<2",
+        symbol=None,
+        level=Level.REPO,
+        reason="botocore 1.29 breaks on urllib3 2.0",
+        reason_source="commit 064c8c2",
+        commit="064c8c2" + "0" * 33,
+        origin="Alice Chen",
+        check=Check(
+            type=CheckType.VERSION_CONSTRAINT,
+            path="requirements.txt",
+            params={"package": "urllib3", "spec": "<2"},
+            description="urllib3 stays <2",
+        ),
+    )
+
+
+def test_round_trip_and_spec_tables_only(tmp_path: Path) -> None:
+    url = f"sqlite:///{(tmp_path / 's.db').as_posix()}"
+    store = Store(url)
+    store.upsert_decisions("demo", [_decision()])
+    assert store.list_decisions("demo") == [_decision()]
+    assert store.list_decisions("other") == []
+    assert "data" not in {c["name"] for c in inspect(store.engine).get_columns("decisions")}
+
+
+def test_approval_survives_rescan_and_rejected_round_trips(tmp_path: Path) -> None:
+    store = Store(f"sqlite:///{(tmp_path / 's.db').as_posix()}")
+    store.upsert_decisions("demo", [_decision()])
+    store.set_approval("abc123", "Bmohmand", Approval.REJECTED)
+    store.upsert_decisions("demo", [_decision()])  # rescan
+    d = store.get("abc123")
+    assert d is not None
+    assert (d.approval, d.approved_by) == (Approval.REJECTED, "Bmohmand")
+    [event] = store.events("demo")
+    assert (event.type, event.actor_login) == ("decision.approval", "Bmohmand")
+
+
+def test_rescan_keeps_a_status_the_alpha_model_cannot_express(tmp_path: Path) -> None:
+    store = Store(f"sqlite:///{(tmp_path / 's.db').as_posix()}")
+    store.upsert_decisions("demo", [_decision()])
+    with store.session() as s, s.begin():
+        row = s.get(db.Decision, "abc123")
+        assert row is not None
+        row.status, row.approved_by = "stale", "Bmohmand"
+    store.upsert_decisions("demo", [_decision()])  # rescan
+    with store.session() as s:
+        row = s.get(db.Decision, "abc123")
+        assert row is not None
+        assert (row.status, row.approved_by) == ("stale", "Bmohmand")
