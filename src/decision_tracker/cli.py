@@ -293,7 +293,8 @@ def cmd_assume(args: argparse.Namespace) -> int:
     """Human path (spec 01): saved as approved, must be true at the commit it's pinned at."""
     root = Path(args.repo)
     store = Store(args.db)
-    if args.decision not in {d.id for d in store.list_decisions(_repo_name(root))}:
+    repo_id = _repo_name(root)
+    if args.decision not in {d.id for d in store.list_decisions(repo_id)}:
         print(f"No decision {args.decision} stored for {root}. Run `dt scan`.", file=sys.stderr)
         return 2
     # approval comes from the person running this (their git identity), not from typed text
@@ -308,7 +309,7 @@ def cmd_assume(args: argparse.Namespace) -> int:
             kind, params = parse_check(args.check)
             if kind is ac.CheckKind.DECISION:
                 params = resolve_decision_check(
-                    store, _repo_name(root), params["decision_id"], a_id=args.decision
+                    store, repo_id, params["decision_id"], a_id=args.decision
                 )
         except ValueError as e:
             print(f"Bad --check: {e}", file=sys.stderr)

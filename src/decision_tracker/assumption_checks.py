@@ -433,7 +433,7 @@ def _anchor(params: Mapping[str, Any]) -> Check:
     except ValidationError as e:
         raise ValueError("decision check's anchor is not a stored anchor check") from e
     parts = anchor.path.replace("\\", "/").split("/")
-    if not anchor.path or parts[0] == "" or ":" in parts[0] or ".." in parts:
+    if not anchor.path or parts[0] == "" or ":" in parts[0] or ".." in parts or "." in parts:
         raise ValueError(f"decision check's anchor path {anchor.path!r} is not inside the repo")
     missing = [k for k in _ANCHOR_KEYS[anchor.type] if k not in anchor.params]
     if missing:

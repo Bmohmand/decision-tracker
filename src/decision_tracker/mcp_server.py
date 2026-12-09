@@ -155,6 +155,8 @@ def propose_assumption(
             kind, params = cli.parse_check(check)
         except ValueError as e:
             return {"error": f"bad check: {e}"}
+        if kind is ac.CheckKind.DECISION:  # the store resolver comes to MCP in 03-4
+            return {"error": "decision: checks can't be proposed over MCP yet (#82); use dt assume"}
         result = ac.evaluate(kind, params, git.GitTree(root, commit))
         if result.value is not ac.Truth.TRUE:
             return {
