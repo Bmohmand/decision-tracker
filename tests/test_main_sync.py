@@ -246,7 +246,7 @@ def test_a_renamed_file_keeps_its_decisions_approval_and_assumptions(world) -> N
         "approved",
         "Bmohmand",
     )
-    assert store.get(pin.id).status == "superseded"  # type: ignore[union-attr]
+    assert {d.status for d in store.list_decisions(REPO) if d.id == pin.id} == {"superseded"}
     [a] = [a for a in store.list_assumptions() if a.statement == "botocore is below 1.31"]
     assert a.decision_id == moved.id and a.status == "approved"
     # PR #2's open STALE flag follows the decision
