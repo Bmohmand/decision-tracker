@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,9 +16,16 @@ class GitError(RuntimeError):
     pass
 
 
-def _git(repo: Path, *args: str) -> str:
+def _git(
+    repo: Path, *args: str, env: dict[str, str] | None = None, stdin: str | None = None
+) -> str:
     proc = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **env} if env else None,
+        input=stdin,
     )
     if proc.returncode != 0:
         raise GitError(proc.stderr.strip() or f"git {' '.join(args)} failed")
@@ -114,3 +126,61 @@ def config_value(repo: Path, key: str) -> str | None:
         return _git(repo, "config", "--get", key).strip() or None
     except GitError:
         return None
+
+
+def current_branch(repo: Path) -> str | None:
+    """Branch name, or None on a detached HEAD."""
+    try:
+        return _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD").strip() or None
+    except GitError:
+        return None
+
+
+# --- trees for changes that aren't commits yet --------------------------------------
+# Each builds a tree object from a scratch copy of the index, so the real index, the working
+# tree and the refs are never touched. The tree is checked like a PR head on top of HEAD.
+
+
+@contextmanager
+def _scratch_index(repo: Path, start: str) -> Iterator[dict[str, str]]:
+    """A throwaway index. `start` is "index" (copy the real one) or "HEAD"."""
+    with tempfile.TemporaryDirectory(prefix="dt-index-") as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        real = Path(
+            _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").strip()
+        )
+        if start == "index" and real.exists():
+            # copy2 keeps the mtime. Git decides whether a same-size edit made in the same
+            # second as the index needs re-reading by comparing against the index's mtime; a
+            # copy with a fresh mtime makes it trust the stale entry and miss the edit.
+            shutil.copy2(real, env["GIT_INDEX_FILE"])
+        else:
+            _git(repo, "read-tree", "HEAD", env=env)
+        yield env
+
+
+def _tree_and_changes(repo: Path, env: dict[str, str]) -> tuple[str, list[str]]:
+    tree = _git(repo, "write-tree", env=env).strip()
+    out = _git(repo, "diff", "--cached", "--name-only", "HEAD", env=env)
+    return tree, [ln for ln in out.splitlines() if ln]
+
+
+def staged_tree(repo: Path) -> tuple[str, list[str]]:
+    """(tree, changed paths) for what `git commit` would record right now."""
+    with _scratch_index(repo, "index") as env:
+        return _tree_and_changes(repo, env)
+
+
+def worktree_tree(repo: Path) -> tuple[str, list[str]]:
+    """(tree, changed paths) for what `git add -A && git commit` would record: staged,
+    unstaged and untracked changes, minus what .gitignore hides."""
+    with _scratch_index(repo, "index") as env:
+        _git(repo, "add", "-A", env=env)
+        return _tree_and_changes(repo, env)
+
+
+def diff_tree(repo: Path, diff: str) -> tuple[str, list[str]]:
+    """(tree, changed paths) for HEAD with a unified diff applied. GitError if it doesn't apply."""
+    with _scratch_index(repo, "HEAD") as env:
+        _git(repo, "apply", "--cached", "--whitespace=nowarn", "-", env=env, stdin=diff)
+        return _tree_and_changes(repo, env)

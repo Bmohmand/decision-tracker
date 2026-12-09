@@ -200,6 +200,7 @@ class Store:
         value: str | None,
         detail: str | None,
         forced: bool = False,
+        branch: str | None = None,
     ) -> Assumption | None:
         """Pin an assumption (and its evaluation at `commit`). Event first, then projections."""
         with self.session() as s, s.begin():
@@ -218,6 +219,7 @@ class Store:
                 "value": value,
                 "detail": detail,
                 "forced": forced,
+                "branch": branch,
             }
             s.add(
                 db.Event(
@@ -235,6 +237,7 @@ class Store:
                 reads=reads,
                 provenance=provenance,
                 status=status,
+                branch=branch,
                 approved_by=actor_login if status == "approved" else None,
             )
             s.add(row)
