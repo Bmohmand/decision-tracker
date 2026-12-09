@@ -116,6 +116,8 @@ class Flag(Base):
         _enum("flag_state", "open", "dismissed", "resolved"), default="open"
     )
     resolved_by: Mapped[str | None] = mapped_column(String(100))
+    # PR title, base/head/merge commits; undo: check detail; stale: before/after (migration 0002)
+    detail: Mapped[dict[str, Any] | None] = mapped_column(JsonDoc)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

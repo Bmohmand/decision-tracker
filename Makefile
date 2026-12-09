@@ -1,4 +1,4 @@
-.PHONY: check lint type test demo serve
+.PHONY: check lint type test demo serve openapi
 # relative paths so this works the same on macOS, Linux, WSL and Git Bash on Windows
 DEMO ?= .dt-run/demo-repo
 DEMO_DB ?= .dt-run/dt-demo.db
@@ -30,3 +30,7 @@ demo:
 
 serve:
 	dt serve --port 8000
+
+# regenerate the frozen API contract (#33) after an approved API change
+openapi:
+	python -m decision_tracker.openapi

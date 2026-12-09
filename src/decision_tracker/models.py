@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+# the same values the spec 01 tables allow (db.py), so the API contract can't drift from them
+DecisionStatus = Literal["pending", "approved", "stale", "superseded", "retired"]
+AssumptionStatus = Literal["pending", "approved", "rejected"]
+Provenance = Literal["human", "agent", "llm"]
+Truth = Literal["true", "false", "unknown"]
+FlagKind = Literal["undo", "stale"]
+FlagState = Literal["open", "dismissed", "resolved"]
 
 
 class DecisionKind(StrEnum):
@@ -66,6 +75,8 @@ class Decision(BaseModel):
     origin: str | None = None
     check: Check | None = None
     approval: Approval = Approval.PENDING
+    # spec 01 status (pending, approved, stale, superseded, retired); `approval` is the alpha view
+    status: DecisionStatus = "pending"
     approved_by: str | None = None
 
     @staticmethod
@@ -89,13 +100,13 @@ class Assumption(BaseModel):
     check_type: str | None = None  # none = prose only
     check_params: dict[str, Any] | None = None
     reads: list[str] | None = None
-    provenance: str
-    status: str
+    provenance: Provenance
+    status: AssumptionStatus
     branch: str | None = None  # set for an agent's pending proposal
     approved_by: str | None = None
     # latest evaluation we recorded
     commit: str | None = None
-    value: str | None = None
+    value: Truth | None = None
     detail: str | None = None
 
 
@@ -117,3 +128,27 @@ class PRReport(BaseModel):
     broken: list[Flag]  # UNDO: the anchor changed
     stale: list[StaleFlag] = Field(default_factory=list)
     new_decisions: list[Decision]
+
+
+class FlagRecord(BaseModel):
+    """A stored flag (spec 01 `flags`), what the dashboard inbox lists."""
+
+    id: int
+    repo: str
+    pr_number: int
+    kind: FlagKind
+    state: FlagState
+    resolved_by: str | None = None
+    created_at: datetime
+    decision: Decision
+    assumption: Assumption | None = None  # stale flags only
+    # pr_title, base, head, merge; undo: detail; stale: before, after
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class EventRecord(BaseModel):
+    id: int
+    type: str
+    actor_login: str | None = None
+    received_at: datetime
+    payload: dict[str, Any]

@@ -76,7 +76,8 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
     """Raise ValueError if `params` don't fit `kind`."""
 
     def need(*keys: str) -> None:
-        missing = [k for k in keys if not params.get(k)]
+        # missing means absent or empty, not falsy: `value: 0` / `False` are fine config values
+        missing = [k for k in keys if params.get(k) in (None, "", [])]
         if missing:
             raise ValueError(f"{kind} check needs {', '.join(missing)}")
 

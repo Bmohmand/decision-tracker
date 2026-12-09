@@ -7,6 +7,9 @@ set -euo pipefail
 DEST="${1:-/tmp/dt-demo-repo}"
 rm -rf "$DEST" && mkdir -p "$DEST" && cd "$DEST"
 git init -q -b main
+# LF in the work tree on every OS: with Git for Windows' default core.autocrlf=true, checking main
+# out again rewrites files with CRLF, and the `^...$` edits below then silently match nothing
+git config core.autocrlf false
 git config user.email "alice@example.com"; git config user.name "Alice Chen"
 
 mkdir -p payments tests
