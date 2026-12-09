@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { resolveDecision, reviewAssumption } from "@/app/actions";
+import { approveDecision, resolveDecision, reviewAssumption } from "@/app/actions";
 import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner, Ticks } from "@/components/ui";
 import { getDecision, getFlags, listDecisions } from "@/lib/api";
 import type { Assumption, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
@@ -122,15 +122,22 @@ function AssumptionCard({ a, flag, back }: {
 }
 
 /** One line of history per event type the store writes. */
-function describe(e: EventRecord, id: string): { text: string; tone?: "bad" | "good" } | null {
+function describe(
+  e: EventRecord,
+  id: string,
+  name: (id: unknown) => string,
+): { text: string; tone?: "bad" | "good" } | null {
   const p = e.payload as Record<string, unknown>;
+  const at = typeof p.commit === "string" ? ` at commit ${shortSha(p.commit)}` : "";
   switch (e.type) {
     case "assumption.pinned":
       return p.provenance === "human"
         ? { text: `Assumption pinned: "${p.statement}"`, tone: "good" }
         : { text: `${p.provenance === "agent" ? "Agent" : "LLM"} proposed "${p.statement}"` };
     case "decision.approval":
-      return { text: p.approval === "approved" ? "Approved" : `Marked ${p.approval}`, tone: "good" };
+      return p.approval === "approved"
+        ? { text: "Approved", tone: "good" }
+        : { text: p.approval === "rejected" ? "Marked not a decision" : `Marked ${p.approval}` };
     case "assumption.reviewed":
       return { text: p.approve ? "Proposed assumption approved" : "Proposed assumption rejected" };
     case "decision.resolved":
@@ -141,14 +148,12 @@ function describe(e: EventRecord, id: string): { text: string; tone?: "bad" | "g
             : p.action === "retire"
               ? "Retired"
               : p.superseded_by === id
-                ? "Replaced another decision"
-                : `Superseded by ${p.superseded_by}`,
+                ? `Replaced ${name(p.id)}`
+                : `Superseded by ${name(p.superseded_by)}`,
         tone: "good",
       };
     case "flag.dismissed":
       return { text: "UNDO flag dismissed" };
-    case "assumption.retired_by_answer":
-      return { text: "Assumption set aside (answered still valid)" };
     case "flag.answered":
       return { text: `Reviewed: still valid despite PR #${p.pr_number}`, tone: "good" };
     case "pr.flags": {
@@ -164,16 +169,39 @@ function describe(e: EventRecord, id: string): { text: string; tone?: "bad" | "g
         tone: stale ? "bad" : undefined,
       };
     }
+    // what a push to main records (spec 02)
+    case "decision.stale":
+      return {
+        text: `Went stale on main${at}${
+          typeof p.after === "string" ? `: ${evidence(p.after)}` : ""
+        }`,
+        tone: "bad",
+      };
+    case "main.recorded":
+      return { text: `First seen on main${typeof p.to === "string" ? ` at commit ${shortSha(p.to)}` : ""}` };
+    case "decision.reactivated":
+      return { text: `The line is back on main${at}, so this is pending again` };
+    case "decision.moved": // written by the rename handling from #71
+      return {
+        text:
+          p.superseded_by === id
+            ? `Carried over from ${p.from} when the file was renamed`
+            : `File renamed to ${p.to}; continues as ${name(p.superseded_by)}`,
+      };
+    case "assumption.promoted":
+      return { text: `Approved assumption is true on main${at}, so it counts now`, tone: "good" };
+    case "assumption.retired_by_answer":
+      return { text: "Broken assumption set aside by the still-valid answer" };
     default:
       return { text: e.type };
   }
 }
 
-function History({ d }: { d: DecisionDetail }) {
+function History({ d, name }: { d: DecisionDetail; name: (id: unknown) => string }) {
   const dot = { bad: "bg-stale", good: "bg-ok", none: "bg-[#b6bdc9]" };
   const items = [...d.events]
     .reverse()
-    .map((e) => ({ e, line: describe(e, d.id) }))
+    .map((e) => ({ e, line: describe(e, d.id, name) }))
     .filter((x) => x.line !== null);
   return (
     <ol className="pl-1.5" data-testid="history">
@@ -227,6 +255,15 @@ export default async function DecisionPage({
   const onMain = d.status === "stale";
   const first = staleFlags[0];
   const kind = kindLabel(d.kind);
+  // history lines name other decisions by what they are, not by id
+  const nameOf = (other: unknown) => others.find((o) => o.id === other)?.snippet ?? String(other);
+  // why it is stale on main: the push sync's last decision.stale event (spec 02)
+  const cause = onMain
+    ? (d.events.findLast((e) => e.type === "decision.stale")?.payload as
+        | { assumption_id?: number; commit?: string; after?: string }
+        | undefined)
+    : undefined;
+  const brokeOnMain = d.assumptions.find((a) => a.id === cause?.assumption_id);
   // only live decisions can replace this one
   const replacements = others.filter(
     (o) => o.id !== id && (o.status === "approved" || o.status === "pending"),
@@ -258,6 +295,23 @@ export default async function DecisionPage({
         {d.symbol && ` · in ${d.symbol}()`}
       </p>
       <ErrorNote message={error} />
+
+      {d.status === "pending" && (
+        <form
+          action={approveDecision}
+          data-testid="approve-decision"
+          className="mb-4 flex items-center gap-2 rounded-lg border border-line bg-card px-3.5 py-2.5 text-muted"
+        >
+          <input type="hidden" name="id" value={id} />
+          <input type="hidden" name="back" value={back} />
+          <span className="flex-1">
+            Found by the scan and not confirmed by a person yet. It is checked either way.
+          </span>
+          <button name="approve" value="true" className={buttonClass("primary", true)}>
+            Approve decision
+          </button>
+        </form>
+      )}
 
       {(onMain || first) && (
         <StaleBanner
@@ -309,7 +363,15 @@ export default async function DecisionPage({
           }
         >
           {onMain ? (
-            <>Something it relied on is no longer true on main. Record what you decide here.</>
+            <span data-testid="stale-cause">
+              {brokeOnMain ? (
+                <>It relied on &quot;{brokeOnMain.statement}&quot;. That stopped being true on main</>
+              ) : (
+                <>Something it relied on is no longer true on main</>
+              )}
+              {cause?.commit && <> at commit {shortSha(cause.commit)}</>}
+              {cause?.after && <>: {evidence(cause.after)}</>}. Record what you decide here.
+            </span>
           ) : (
             <>
               {first.assumption ? (
@@ -410,7 +472,7 @@ export default async function DecisionPage({
 
           <SectionTitle>History</SectionTitle>
           <Card>
-            <History d={d} />
+            <History d={d} name={nameOf} />
           </Card>
         </div>
       </div>

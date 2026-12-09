@@ -34,3 +34,21 @@ def test_seed_tells_the_demo_story(tmp_path: Path):
     [stale] = [f for f in flags if f.kind == "stale"]
     assert stale.decision.id == pin.id and stale.assumption and stale.assumption.id == held.id
     assert stale.detail.pr_title == "Upgrade botocore to 1.31.0"
+
+
+def test_merging_pr_2_makes_the_pin_stale_on_main(tmp_path: Path):
+    spec = importlib.util.spec_from_file_location("seed_dashboard", SCRIPT)
+    assert spec and spec.loader
+    seed_dashboard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seed_dashboard)
+
+    repo = "acme/payments"
+    db = f"sqlite:///{(tmp_path / 'seed.db').as_posix()}"
+    store = seed_dashboard.seed(db, tmp_path / "repo", repo, bash=_bash())
+    summary = seed_dashboard.merge_pr(store, tmp_path / "repo", 2, repo)
+
+    [pin] = [d for d in store.list_decisions(repo) if d.snippet == "urllib3<2"]
+    assert summary["stale"] == [pin.id] and pin.status == "stale"
+    assert not [f for f in store.list_flags(repo, "open") if f.pr_number == 2]
+    stale = [e for e in store.decision_events(pin.id) if e.type == "decision.stale"]
+    assert "==1.31.0" in stale[-1].payload["after"]

@@ -55,6 +55,13 @@ export async function resolveDecision(form: FormData) {
   });
 }
 
+export async function approveDecision(form: FormData) {
+  // false marks it "not a decision": the API retires it (store._STATUS)
+  await write(form, `/decisions/${encodeURIComponent(str(form, "id"))}/approve`, {
+    approve: str(form, "approve") === "true",
+  });
+}
+
 export async function reviewAssumption(form: FormData) {
   await write(form, `/assumptions/${Number(str(form, "id"))}/approve`, {
     approve: str(form, "approve") === "true",

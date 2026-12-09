@@ -7,6 +7,9 @@ the Action use, so the dashboard reads real data, not fixtures.
 
     python scripts/seed_dashboard.py            # writes .dt-run/dashboard.db
     dt --db sqlite:///.dt-run/dashboard.db serve
+
+    python scripts/seed_dashboard.py --merge-pr 2   # afterwards: merge PR #2 and sync main,
+                                                    # so the urllib3 pin is stale on main
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ import sys
 from pathlib import Path
 
 from decision_tracker import assumption_checks as ac
-from decision_tracker import git, pipeline
+from decision_tracker import git, main_sync, pipeline
 from decision_tracker.cli import parse_check
 from decision_tracker.models import Approval
 from decision_tracker.store import Store
@@ -87,13 +90,44 @@ def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str | None 
     return store
 
 
+def merge_pr(store: Store, demo: Path, number: int, repo: str = "acme/payments") -> dict:
+    """What a merge does: PR `number`'s branch is merged into the demo's main, and the push
+    sync runs on it (spec 02), as the Action would. Returns the sync summary."""
+    [branch] = [b for n, b, _ in PRS if n == number]
+    login = git.config_value(ROOT, "user.name") or "seed"
+    if store.last_synced(repo) is None:
+        main_sync.sync(store, demo, repo, "main")  # where main was before the merge
+    who = ["-c", f"user.name={login}", "-c", "user.email=seed@example.com"]
+    for args in (
+        ["checkout", "-q", "main"],
+        ["merge", "-q", "--no-ff", "-m", f"Merge PR #{number}", branch],
+    ):
+        proc = subprocess.run(["git", "-C", str(demo), *who, *args], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)} failed:\n{proc.stderr}")
+    result = main_sync.sync(store, demo, repo, "main", merged={number: branch}, sender=login)
+    return result.summary()
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=(__doc__ or "Seed the dashboard").splitlines()[0])
     p.add_argument("--db", default=".dt-run/dashboard.db", help="SQLite file to (re)create")
     p.add_argument("--demo", default=".dt-run/dashboard-repo", help="where to build the demo repo")
     p.add_argument("--repo", default="acme/payments", help="owner/name to store it under")
+    p.add_argument(
+        "--merge-pr",
+        type=int,
+        choices=[n for n, _, _ in PRS],
+        help="don't reseed: merge this demo PR into main and run the push sync on the existing db",
+    )
     args = p.parse_args(argv)
     db = Path(args.db)
+    if args.merge_pr is not None:
+        summary = merge_pr(
+            Store(f"sqlite:///{db.as_posix()}"), Path(args.demo), args.merge_pr, args.repo
+        )
+        print(f"merged PR #{args.merge_pr}: {len(summary['stale'])} stale on main", file=sys.stderr)
+        return 0
     db.parent.mkdir(parents=True, exist_ok=True)
     db.unlink(missing_ok=True)
     store = seed(f"sqlite:///{db.as_posix()}", Path(args.demo), args.repo)
