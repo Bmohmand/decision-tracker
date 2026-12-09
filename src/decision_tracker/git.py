@@ -104,6 +104,18 @@ def changed_files(repo: Path, base: str, head: str) -> list[str]:
     return [ln for ln in out.splitlines() if ln]
 
 
+def renames(repo: Path, base: str, head: str) -> dict[str, str]:
+    """{old path: new path} for files renamed between base and head. `changed_files` lists only
+    the new path of a rename, so a caller that tracks things by path needs the old one too."""
+    out = _git(repo, "diff", "--name-status", "-M", f"{base}...{head}")
+    moved: dict[str, str] = {}
+    for ln in out.splitlines():
+        parts = ln.split("\t")
+        if len(parts) == 3 and parts[0].startswith("R"):
+            moved[parts[1]] = parts[2]
+    return moved
+
+
 def resolve(repo: Path, rev: str) -> str:
     return _git(repo, "rev-parse", rev).strip()
 

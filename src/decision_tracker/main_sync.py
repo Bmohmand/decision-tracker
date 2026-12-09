@@ -37,6 +37,7 @@ class SyncResult:
     superseded: list[tuple[str, str]] = field(default_factory=list)  # (old, new)
     retired: list[str] = field(default_factory=list)
     reactivated: list[str] = field(default_factory=list)
+    moved: list[tuple[str, str]] = field(default_factory=list)  # (old, new): file renamed
     promoted: list[int] = field(default_factory=list)
     stale: list[StaleItem] = field(default_factory=list)
     closed_flags: int = 0
@@ -49,6 +50,7 @@ class SyncResult:
             "superseded": [list(p) for p in self.superseded],
             "retired": self.retired,
             "reactivated": self.reactivated,
+            "moved": [list(p) for p in self.moved],
             "promoted": self.promoted,
             "stale": [s.decision.id for s in self.stale],
             "closed_flags": self.closed_flags,
@@ -95,6 +97,10 @@ def sync(
         frm = None  # force push or no usable start: compare with last saved evaluations
     result = SyncResult(to=to, start=frm)
     changed = git.changed_files(repo, frm, to) if frm else git.ls_files(repo, to)
+    # a rename shows up under its new path only: add the old one, or the decisions on it would
+    # stay live with no anchor next to pending copies on the new path (#70)
+    renamed = git.renames(repo, frm, to) if frm else {}
+    changed += [old for old in renamed if old not in changed]
 
     # step 2: decisions the push added, and those whose anchor it removed or changed
     known = {d.id: d for d in store.list_decisions(repo_id)}
@@ -125,6 +131,21 @@ def sync(
     context = {"commit": to, "merged_prs": sorted(merged)}
     for d in known.values():
         if d.path not in changed_set or d.status in ("superseded", "retired"):
+            continue
+        # the same line in a renamed file is the same decision: it keeps its status, approval
+        # and assumptions under the new path. Bookkeeping, not an answer, so no login is needed
+        same = next(
+            (
+                n
+                for n in new
+                if n.path == renamed.get(d.path)
+                and n.kind is d.kind
+                and n.snippet.strip() == d.snippet.strip()
+            ),
+            None,
+        )
+        if same and store.move_decision(d.id, same.id, to):
+            result.moved.append((d.id, same.id))
             continue
         # changed: its anchor check fails, or its line isn't there as it was (only the comment
         # on it changed, say), which would otherwise leave two decisions for one line
