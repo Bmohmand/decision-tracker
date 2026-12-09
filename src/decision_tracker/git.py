@@ -179,6 +179,24 @@ def current_branch(repo: Path) -> str | None:
 
 
 @contextmanager
+def worktree_at(repo: Path, rev: str) -> Iterator[Path]:
+    """A temporary checkout of `rev` (git worktree), removed afterwards. Shares the history, so
+    blame works there."""
+    base = Path(tempfile.mkdtemp(prefix="dt-at-"))
+    path = base / "tree"
+    _git(repo, "worktree", "add", "--detach", str(path), rev)
+    try:
+        yield path
+    finally:
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "remove", "--force", str(path)],
+            capture_output=True,
+            check=False,
+        )
+        shutil.rmtree(base, ignore_errors=True)
+
+
+@contextmanager
 def _scratch_index(repo: Path, start: str) -> Iterator[dict[str, str]]:
     """A throwaway index. `start` is "index" (copy the real one) or "HEAD"."""
     with tempfile.TemporaryDirectory(prefix="dt-index-") as tmp:

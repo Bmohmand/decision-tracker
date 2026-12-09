@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,15 +17,31 @@ from decision_tracker.store import Store
 
 
 def _repo_name(root: Path) -> str:
-    return f"local/{root.resolve().name}"
+    """The repo id decisions are stored under: DT_REPO_ID (`owner/name`, set by the GitHub
+    Action, read by the MCP server too), else `local/<folder>` for a checkout on your machine."""
+    return os.environ.get("DT_REPO_ID") or f"local/{root.resolve().name}"
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
     root = Path(args.path)
-    decisions = pipeline.scan(root)
     store = Store(args.db)
     repo = _repo_name(root)
-    store.append_event(repo, "scan", {"path": str(root), "found": len(decisions)})
+    # --if-empty: the first scan only. A repo that was scanned and had nothing isn't rescanned
+    # on every run either (that only appended a `scan` event each time)
+    if args.if_empty and (
+        store.list_decisions(repo) or any(e.type == "scan" for e in store.events(repo))
+    ):
+        print(f"{repo} was already scanned; not rescanning (--if-empty).")
+        return 0
+    if args.at:
+        with git.worktree_at(root, args.at) as tree:
+            return _scan(store, repo, tree, args, f"{root} at {args.at}")
+    return _scan(store, repo, root, args, str(root))
+
+
+def _scan(store: Store, repo: str, root: Path, args: argparse.Namespace, label: str) -> int:
+    decisions = pipeline.scan(root)
+    store.append_event(repo, "scan", {"path": label, "found": len(decisions)})
     store.upsert_decisions(repo, decisions)
     # LLM path (#40): propose an assumption from each recorded reason; only with
     # ANTHROPIC_API_KEY set, and every proposal is pending until a human approves it
@@ -37,7 +54,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     with_reason = sum(1 for d in decisions if d.reason)
     with_check = sum(1 for d in decisions if d.check)
     print(
-        f"Found {len(decisions)} decisions in {root} "
+        f"Found {len(decisions)} decisions in {label}, stored as {repo} "
         f"({with_reason} with a reason, {with_check} with a check)\n"
     )
     for d in decisions:
@@ -57,8 +74,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     root = Path(args.path)
     store = Store(args.db)
     known = store.list_decisions(_repo_name(root))
-    if not known:
-        print("No decisions stored for this repo yet. Run `dt scan` first.", file=sys.stderr)
+    # a PR check (--pr, the Action, which scans first) still runs with nothing stored, so the PR
+    # can be told about decisions it introduces; the CLI and the hook treat it as "not scanned"
+    if not known and args.pr is None:
+        print(
+            f"No decisions stored for {_repo_name(root)} yet. Run `dt scan` first.",
+            file=sys.stderr,
+        )
         return 2
     assumptions = [a for d in known for a in store.list_assumptions(d.id)]
     if args.staged or args.worktree:
@@ -73,7 +95,49 @@ def cmd_check(args: argparse.Namespace) -> int:
     else:
         report = pipeline.check_pr(root, known, args.base, args.head, assumptions)
         print(pipeline.render_comment(report))
+        if args.pr is not None:
+            store.record_flags(_repo_name(root), args.pr, report, pr_title=args.pr_title)
+    if args.counts:
+        counts = {
+            "undo": len(report.broken),
+            "stale": len(report.stale),
+            "new": len(report.new_decisions),
+            "in_scope": len(report.in_scope),
+        }
+        Path(args.counts).write_text(json.dumps(counts))
     return 1 if (report.broken or report.stale) and args.fail_on_break else 0
+
+
+def cmd_db_status(args: argparse.Namespace) -> int:
+    """0: the database is at this code's migration head (or SQLite, whose tables the tool
+    creates itself). 3: it is behind or ahead, so a check would fail on missing columns."""
+    from alembic.config import Config
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    from decision_tracker import db
+
+    store = Store(args.db)
+    schema = db.schema_for(store.engine.dialect)
+    if schema is None:
+        print("sqlite: tables are created by the tool, no migrations to check")
+        return 0
+    cfg = Config()
+    cfg.set_main_option("script_location", "decision_tracker:migrations")
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    with store.engine.connect() as conn:
+        current = MigrationContext.configure(
+            conn, opts={"version_table_schema": schema}
+        ).get_current_revision()
+    if current == head:
+        print(f"{schema}: at migration {head}")
+        return 0
+    print(
+        f"{schema} is at migration {current or 'none'}, this code needs {head}. "
+        f"Run `DT_SCHEMA={schema} alembic upgrade head` (on deploy, #43).",
+        file=sys.stderr,
+    )
+    return 3
 
 
 def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
@@ -204,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("scan", help="install scan: detect decisions, find reasons, build checks")
     s.add_argument("path")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--if-empty", action="store_true", help="skip if this repo was already scanned")
+    s.add_argument("--at", default=None, help="scan this commit (a temporary worktree) instead")
     s.set_defaults(func=cmd_scan)
 
     c = sub.add_parser("check", help="check a PR range against stored decisions")
@@ -220,6 +286,9 @@ def main(argv: list[str] | None = None) -> int:
         help="check what `git add -A && git commit` would record, against HEAD",
     )
     c.add_argument("--fail-on-break", action="store_true")
+    c.add_argument("--pr", type=int, default=None, help="PR number: save its flags (the Action)")
+    c.add_argument("--pr-title", default=None)
+    c.add_argument("--counts", default=None, help="write {undo, stale, new, in_scope} JSON here")
     c.set_defaults(func=cmd_check)
 
     a = sub.add_parser("assume", help="pin an assumption on a decision (human path, approved)")
@@ -236,12 +305,20 @@ def main(argv: list[str] | None = None) -> int:
     ls.add_argument("--json", action="store_true")
     ls.set_defaults(func=cmd_assumptions)
 
+    st = sub.add_parser("db-status", help="is the database at this code's migration head?")
+    st.set_defaults(func=cmd_db_status)
+
     v = sub.add_parser("serve", help="run the API + alpha web view")
     v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8000)
     v.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)
+    if args.cmd == "check":
+        if args.pr_title is not None and args.pr is None:
+            p.error("--pr-title needs --pr")
+        if args.pr is not None and (args.staged or args.worktree):
+            p.error("--pr checks a commit range; it can't be used with --staged or --worktree")
     return args.func(args)
 
 

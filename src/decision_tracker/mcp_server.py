@@ -47,7 +47,7 @@ def _root() -> Path:
 
 def _known() -> list[Decision]:
     """Decisions for this checkout, under the same repo id the CLI stores them with."""
-    return store().list_decisions(os.environ.get("DT_REPO_ID") or cli._repo_name(_root()))
+    return store().list_decisions(cli._repo_name(_root()))  # honours DT_REPO_ID
 
 
 def _brief(d: Decision) -> dict[str, Any]:
