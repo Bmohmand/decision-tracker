@@ -57,6 +57,7 @@ Resolving a stale decision is human-only: still valid / supersede / retire, each
 | `git.py` | blame / show / diff / ls-files via git CLI | never |
 | `reasons.py` | inline comment → commit msg (must mention the line) → optional LLM | only if `ANTHROPIC_API_KEY` |
 | `checks.py` | build + evaluate checks; reject a check that fails at the decision's origin commit | never |
+| `assumptions/compile.py` | reason → proposed assumption (+ check if true at the origin commit), saved pending, provenance `llm` | only if `ANTHROPIC_API_KEY` |
 | `pipeline.py` | scan, decision tree, PR check, comment writer | never (LLM wording is backlog) |
 | `store.py` | SQLAlchemy event log + projections | never |
 | `api.py` / `view.py` | REST endpoints + placeholder HTML view | never |
@@ -77,8 +78,8 @@ GitHub Action are being built as the stacked PRs listed in `HANDOFF.md` ("Next s
 assume a piece exists until the code does.
 
 ## Hard rules
-1. **LLM boundary.** Only `reasons.py` (and later the check builder for prose assumptions and the
-   comment writer) may call the LLM. Detectors, checks, tree lookup and approvals stay plain code.
+1. **LLM boundary.** Only `reasons.py` and `assumptions/compile.py` (and later the comment
+   writer) may call the LLM. Detectors, checks, tree lookup and approvals stay plain code.
    LLM output is JSON validated by a Pydantic model before it is saved.
 2. **Origin and approval come from the source** (git author, the GitHub login that clicked
    approve), never from text an agent wrote.

@@ -70,6 +70,14 @@ def blame_line(repo: Path, path: str, line: int, rev: str = "HEAD") -> BlameInfo
     )
 
 
+def commit_message(repo: Path, rev: str) -> str | None:
+    """Full message (subject + body) of one commit, or None if `rev` doesn't resolve."""
+    try:
+        return _git(repo, "show", "-s", "--format=%B", rev).strip()
+    except GitError:
+        return None
+
+
 def show_file(repo: Path, rev: str, path: str) -> str | None:
     try:
         return _git(repo, "show", f"{rev}:{path}")
