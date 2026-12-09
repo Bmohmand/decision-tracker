@@ -339,6 +339,88 @@ class Store:
             row.status = "pending"
             return True
 
+    def answer_pr_stale(self, decision_id: str, pr_number: int, login: str) -> int:
+        """ "Still valid" on a STALE flag that only an open PR raised: close that PR's STALE flags
+        on this decision, by this login. The decision on main stays as it is (spec 02)."""
+        with self.session() as s, s.begin():
+            rows = list(
+                s.scalars(
+                    select(db.Flag).where(
+                        db.Flag.decision_id == decision_id,
+                        db.Flag.pr_number == pr_number,
+                        db.Flag.kind == "stale",
+                        db.Flag.state == "open",
+                    )
+                )
+            )
+            if not rows:
+                return 0
+            s.add(
+                db.Event(
+                    repo_id=rows[0].repo_id,
+                    type="flag.answered",
+                    payload={
+                        "decision_id": decision_id,
+                        "pr_number": pr_number,
+                        "answer": "still_valid",
+                        "flags": [f.id for f in rows],
+                    },
+                    actor_login=login,
+                )
+            )
+            for f in rows:
+                f.state, f.resolved_by = "resolved", login
+            return len(rows)
+
+    def answer_still_valid(self, decision_id: str, login: str) -> Decision | None:
+        """ "Still valid" on a decision stale on main, in one transaction: the decision is
+        approved again and each approved assumption that is false now is set aside, so it
+        doesn't keep the decision stale (spec 01: "update the assumption"). Events first."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Decision, decision_id)
+            if row is None or row.status != "stale":
+                return None
+            retired = []
+            for a in s.scalars(
+                select(db.Assumption).where(db.Assumption.decision_id == decision_id)
+            ):
+                ev = _latest_eval(s, a.id)
+                if a.status == "approved" and ev is not None and ev.value == "false":
+                    retired.append(a)
+            s.add(
+                db.Event(
+                    repo_id=row.repo_id,
+                    type="decision.resolved",
+                    payload={
+                        "id": decision_id,
+                        "action": "still_valid",
+                        "superseded_by": None,
+                        "retired_assumptions": [a.id for a in retired],
+                    },
+                    actor_login=login,
+                )
+            )
+            for a in retired:
+                s.add(
+                    db.Event(
+                        repo_id=row.repo_id,
+                        type="assumption.retired_by_answer",
+                        payload={"assumption_id": a.id, "decision_id": decision_id},
+                        actor_login=login,
+                    )
+                )
+                a.status = "rejected"
+            row.status, row.approved_by = "approved", login
+            for f in s.scalars(
+                select(db.Flag).where(
+                    db.Flag.decision_id == decision_id,
+                    db.Flag.kind == "stale",
+                    db.Flag.state == "open",
+                )
+            ):
+                f.state, f.resolved_by = "resolved", login
+            return _from_row(row)
+
     def close_pr_flags(self, repo: str, pr_number: int, commit: str) -> int:
         """The PR merged: its open flags are resolved by the merge (no resolved_by)."""
         with self.session() as s, s.begin():
@@ -453,29 +535,6 @@ class Store:
             ):
                 f.state, f.resolved_by = "resolved", login
             return _from_row(row)
-
-    def retire_assumption(self, assumption_id: int, login: str, reason: str) -> bool:
-        """An approved assumption that went false is set aside by a human's answer ("still
-        valid": the decision stays, this assumption no longer holds it up). Spec 02."""
-        with self.session() as s, s.begin():
-            row = s.get(db.Assumption, assumption_id)
-            decision = s.get(db.Decision, row.decision_id) if row else None
-            if row is None or decision is None or row.status != "approved":
-                return False
-            s.add(
-                db.Event(
-                    repo_id=decision.repo_id,
-                    type="assumption.retired_by_answer",
-                    payload={
-                        "assumption_id": assumption_id,
-                        "decision_id": row.decision_id,
-                        "reason": reason,
-                    },
-                    actor_login=login,
-                )
-            )
-            row.status = "rejected"
-            return True
 
     def review_assumption(self, assumption_id: int, login: str, approve: bool) -> Assumption | None:
         """A human answers a pending (agent/LLM) assumption. Approving records who approved it;

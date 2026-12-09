@@ -16,13 +16,15 @@ permissions:
 
 jobs:
   command:
-    # cheap filter; the action also checks the commenter's association
-    if: startsWith(github.event.comment.body, '/')
+    # only owners, members and collaborators, and only on a PR or a decision:stale issue: a
+    # stranger's comment never starts a job that holds the database secret (the action checks
+    # the association again)
+    if: >-
+      startsWith(github.event.comment.body, '/') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      (github.event.issue.pull_request != null || contains(github.event.issue.labels.*.name, 'decision:stale'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    concurrency:
-      group: decision-tracker-command-${{ github.event.issue.number }}
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:

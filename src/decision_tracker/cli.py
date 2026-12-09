@@ -94,9 +94,22 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(pipeline.render_comment(report, subject="this commit"))
     else:
         report = pipeline.check_pr(root, known, args.base, args.head, assumptions)
-        print(pipeline.render_comment(report))
+        answered = 0
         if args.pr is not None:
-            store.record_flags(_repo_name(root), args.pr, report, pr_title=args.pr_title)
+            saved = store.record_flags(_repo_name(root), args.pr, report, pr_title=args.pr_title)
+            # a flag a human answered (still valid, dismissed) isn't shown again
+            done = {
+                (f.kind, f.decision.id)
+                for f in saved
+                if f.state == "dismissed" or (f.state == "resolved" and f.resolved_by)
+            }
+            before = len(report.broken) + len(report.stale)
+            report.broken = [f for f in report.broken if ("undo", f.decision.id) not in done]
+            report.stale = [f for f in report.stale if ("stale", f.decision.id) not in done]
+            answered = before - len(report.broken) - len(report.stale)
+        print(pipeline.render_comment(report))
+        if answered:
+            print(f"\n_{answered} flag(s) on this PR already answered by a person._")
     if args.counts:
         counts = {
             "undo": len(report.broken),
@@ -115,7 +128,14 @@ def cmd_command(args: argparse.Namespace) -> int:
 
     root = Path(args.path)
     reply = commands.run(
-        Store(args.db), root, _repo_name(root), args.text, args.login, args.association, args.at
+        Store(args.db),
+        root,
+        _repo_name(root),
+        args.text,
+        args.login,
+        args.association,
+        args.at,
+        args.pr,
     )
     if reply is None:
         print(json.dumps({"ok": False, "message": "", "silent": True}))
@@ -374,6 +394,7 @@ def main(argv: list[str] | None = None) -> int:
     co.add_argument("--association", required=True, help="github.event.comment.author_association")
     co.add_argument("--text", required=True, help="the comment body (first line is the command)")
     co.add_argument("--at", default=None, help="commit /assume is checked at (PR merge commit)")
+    co.add_argument("--pr", type=int, default=None, help="the PR the comment is on (the event)")
     co.set_defaults(func=cmd_command)
 
     ms = sub.add_parser("main-sync", help="a push to main: record, promote, mark stale (#36)")

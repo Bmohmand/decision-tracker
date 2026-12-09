@@ -12,6 +12,7 @@ from pathlib import Path
 import yaml
 
 from decision_tracker import git
+from decision_tracker.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,10 +25,14 @@ def _comment_step() -> dict:
 
 def test_the_workflow_checks_out_the_default_branch_only() -> None:
     wf = yaml.safe_load((ROOT / ".github/workflows/decision-tracker-commands.yml").read_text())
-    steps = wf["jobs"]["command"]["steps"]
-    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout"))
-    assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
-    assert any(s.get("uses") == "./" for s in steps)  # the action from that checkout
+    job = wf["jobs"]["command"]
+    steps = job["steps"]
+    # exactly: check out the default branch, run the action from it. Any step in between (a
+    # checkout of the PR, a script) could run PR code with the secret
+    assert [s.get("uses") for s in steps] == ["actions/checkout@v4", "./"]
+    assert steps[0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    # strangers never start the job
+    assert "author_association" in job["if"] and "COLLABORATOR" in job["if"]
 
 
 def test_the_comment_step_reads_the_pr_as_data_only() -> None:
@@ -36,21 +41,22 @@ def test_the_comment_step_reads_the_pr_as_data_only() -> None:
     for forbidden in (
         "git checkout",
         "git switch",
-        "pip install",
+        "git reset",
+        "git restore",
         "git worktree",
+        "git submodule",
+        "pip install",
         "bash ",
         "source ",
     ):
         assert forbidden not in run, forbidden
 
 
-def test_a_hostile_pr_merge_commit_runs_nothing(tmp_path: Path) -> None:
-    """Run the step's script for real against a repo whose PR merge ref carries payloads in
-    every place something might be executed from. None may write the marker."""
+def _world(tmp_path: Path, merge_ref: bool):
     marker = tmp_path / "PWNED"
     origin = tmp_path / "origin"
     subprocess.run(
-        ["bash", str(ROOT / "scripts" / "make_demo_repo.sh"), origin.as_posix()],
+        [git.bash(), (ROOT / "scripts" / "make_demo_repo.sh").as_posix(), origin.as_posix()],
         check=True,
         capture_output=True,
     )
@@ -64,43 +70,89 @@ def test_a_hostile_pr_merge_commit_runs_nothing(tmp_path: Path) -> None:
         ).stdout.strip()
 
     g("checkout", "-q", "-b", "evil", "main")
-    payload = f"#!/bin/bash\ntouch {marker.as_posix()}\n"
-    for path in ("action.yml", "setup.py", "conftest.py", "sitecustomize.py", ".envrc", "dt"):
-        (origin / path).write_text(
-            payload if not path.endswith(".py") else f"open({str(marker)!r}, 'w')\n"
-        )
+    sh = f"#!/bin/bash\ntouch {marker.as_posix()}\n"
+    py = f"open({str(marker)!r}, 'w')\n"
+    for path, text in {
+        "action.yml": sh,
+        "dt": sh,
+        ".envrc": sh,
+        "setup.py": py,
+        "conftest.py": py,
+        "sitecustomize.py": py,
+        ".gitattributes": "* filter=evil diff=evil merge=evil\n",
+        ".gitmodules": '[submodule "x"]\n\tpath = x\n\turl = ext::sh -c touch% /tmp/x\n',
+        "requirements.txt": (origin / "requirements.txt").read_text(),
+    }.items():
+        (origin / path).write_text(text)
     (origin / "dt").chmod(0o755)
     g("add", "-A")
     g("commit", "-qm", "evil")
-    g("update-ref", "refs/pull/7/merge", "evil")
+    if merge_ref:
+        g("update-ref", "refs/pull/7/merge", "evil")
     g("checkout", "-q", "main")
     ws = tmp_path / "ws"
     subprocess.run(["git", "clone", "-q", str(origin), str(ws)], check=True)
-
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "gh").write_text("#!/bin/bash\nexit 0\n")  # no GitHub here
-    (bin_dir / "gh").chmod(0o755)
-    run = re.sub(r"\$\{\{[^}]*\}\}", "", _comment_step()["run"])
+    db = f"sqlite:///{(tmp_path / 'c.db').as_posix()}"
     env = {
         **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "GITHUB_WORKSPACE": str(ws),
-        "RUNNER_TEMP": str(tmp_path / "rt"),
-        "HOME": str(tmp_path),
-        "DATABASE_URL": f"sqlite:///{(tmp_path / 'c.db').as_posix()}",
+        "DATABASE_URL": db,
         "DT_REPO_ID": "acme/payments",
-        "REPO": "acme/payments",
-        "NUMBER": "7",
-        "IS_PR": "true",
-        "COMMENT_ID": "1",
-        "BODY": "/approve 000000000000",
-        "LOGIN": "NoahSabb",
-        "ASSOCIATION": "COLLABORATOR",
-        "AUTHOR": "github-actions[bot]",
+        "HOME": str(tmp_path),
     }
-    proc = subprocess.run([git.bash(), "-c", run], cwd=ws, env=env, capture_output=True, text=True)
-    assert proc.returncode == 0, proc.stderr
+    subprocess.run(["dt", "scan", str(ws)], check=True, capture_output=True, env=env)
+    pending = next(d for d in Store(db).list_decisions() if d.status == "pending")
+    main_sha = g("rev-parse", "main")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # stand-in for GitHub: the PR's base is main; everything else succeeds quietly
+    (bin_dir / "gh").write_text(
+        "#!/bin/bash\n"
+        f'case "$*" in *"--jq .base.sha"*) echo {main_sha};; *"--jq .title"*) echo -- --t;; esac\n'
+    )
+    (bin_dir / "gh").chmod(0o755)
+    env.update(
+        {
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_WORKSPACE": str(ws),
+            "RUNNER_TEMP": str(tmp_path / "rt"),
+            "REPO": "acme/payments",
+            "NUMBER": "7",
+            "IS_PR": "true",
+            "COMMENT_ID": "1",
+            "BODY": f"/approve {pending.id}\nthanks",
+            "LOGIN": "NoahSabb",
+            "ASSOCIATION": "COLLABORATOR",
+            "AUTHOR": "github-actions[bot]",
+        }
+    )
+    return ws, env, marker, pending.id, g
+
+
+def _run_step(ws: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    run = re.sub(r"\$\{\{[^}]*\}\}", "", _comment_step()["run"])
+    return subprocess.run([git.bash(), "-c", run], cwd=ws, env=env, capture_output=True, text=True)
+
+
+def test_a_hostile_pr_merge_commit_runs_nothing(tmp_path: Path) -> None:
+    """The real step script, on its success path (the command works and the PR comment is
+    re-rendered from the merge commit), against a merge ref carrying payloads in every place
+    something might be executed or configured from. None may run, and the workspace stays on
+    the default branch, untouched."""
+    ws, env, marker, decision_id, g = _world(tmp_path, merge_ref=True)
+    head, status = g("rev-parse", "HEAD", repo=ws), g("status", "--porcelain", repo=ws)
+    proc = _run_step(ws, env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not marker.exists()
-    # the merge commit was fetched, as data
-    assert g("rev-parse", "refs/dt/pr-merge", repo=ws) == g("rev-parse", "evil")
+    assert g("rev-parse", "HEAD", repo=ws) == head
+    assert g("status", "--porcelain", repo=ws) == status
+    assert g("rev-parse", "refs/dt/pr-merge", repo=ws) == g("rev-parse", "evil")  # read as data
+    d = Store(env["DATABASE_URL"]).get(decision_id)
+    assert d is not None and d.approved_by == "NoahSabb"  # the command did run
+
+
+def test_a_merged_pr_without_a_merge_ref_still_runs_the_command(tmp_path: Path) -> None:
+    ws, env, marker, decision_id, _ = _world(tmp_path, merge_ref=False)
+    proc = _run_step(ws, env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    d = Store(env["DATABASE_URL"]).get(decision_id)
+    assert d is not None and d.approved_by == "NoahSabb"

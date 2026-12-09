@@ -20,8 +20,8 @@ def world(demo_repo: Path, tmp_path: Path):
     return store, demo_repo, pin
 
 
-def run(store, repo, text, login="NoahSabb", association="COLLABORATOR", at=None):
-    return commands.run(store, repo, REPO, text, login, association, at)
+def run(store, repo, text, login="NoahSabb", association="COLLABORATOR", at=None, pr=None):
+    return commands.run(store, repo, REPO, text, login, association, at, pr)
 
 
 def test_approve_is_an_event_with_the_commenters_login(world) -> None:
@@ -66,20 +66,97 @@ def test_retire_and_supersede_only_answer_a_decision_stale_on_main(world) -> Non
     assert d is not None and d.status == "retired"
 
 
-def test_still_valid_on_a_pr_flag_closes_it_and_keeps_main(world) -> None:
+def test_still_valid_on_a_pr_flag_closes_only_that_prs_flag(world) -> None:
     store, repo, pin = world
-    r = run(store, repo, f"/still-valid {pin.id}")
+    r = run(store, repo, f"/still-valid {pin.id}", pr=2)
     assert r is not None and not r.ok  # nothing to answer yet
     _assume(store, repo, pin)
     report = pipeline.check_pr(
         repo, store.list_decisions(REPO), "main", "deps/bump-botocore", store.list_assumptions()
     )
     store.record_flags(REPO, 2, report)
-    r = run(store, repo, f"/retire {pin.id}")
+    store.record_flags(REPO, 3, report)  # another PR raising the same STALE
+    r = run(store, repo, f"/retire {pin.id}", pr=2)
     assert r is not None and not r.ok and f"/still-valid {pin.id}" in r.message
-    r = run(store, repo, f"/still-valid {pin.id}")
+    before = store.get(pin.id)
+    r = run(store, repo, f"/still-valid {pin.id}", pr=2)
     assert r is not None and r.ok
-    assert all(f.state != "open" for f in store.list_flags(REPO) if f.kind == "stale")
+    states = {(f.pr_number, f.state) for f in store.list_flags(REPO) if f.kind == "stale"}
+    assert states == {(2, "resolved"), (3, "open")}
+    after = store.get(pin.id)
+    assert before is not None and after is not None and after.status == before.status
+
+
+def _make_stale(store, pin_id: str) -> None:
+    from decision_tracker import db
+
+    with store.session() as s, s.begin():  # stale on main, as a push sync leaves it
+        row = s.get(db.Decision, pin_id)
+        assert row is not None
+        row.status = "stale"
+
+
+def test_still_valid_on_a_decision_stale_on_main_sets_the_false_assumption_aside(world) -> None:
+    store, repo, pin = world
+    _assume(store, repo, pin)
+    [a] = store.list_assumptions(pin.id)
+    store.save_evaluation(a.id, "later", "false", "botocore declared ==1.31.0")
+    _make_stale(store, pin.id)
+    r = run(store, repo, f"/still-valid {pin.id}", login="Bmohmand")
+    assert r is not None and r.ok
+    d = store.get(pin.id)
+    assert d is not None and (d.status, d.approved_by) == ("approved", "Bmohmand")
+    assert [x.status for x in store.list_assumptions(pin.id)] == ["rejected"]
+    kinds = [e.type for e in store.events(REPO)]
+    assert kinds.index("decision.resolved") < kinds.index("assumption.retired_by_answer")
+
+
+def test_supersede_and_approve_refusals(world) -> None:
+    store, repo, pin = world
+    other = next(d for d in store.list_decisions(REPO) if d.id != pin.id)
+    _make_stale(store, pin.id)
+    r = run(store, repo, f"/approve {pin.id}")
+    assert r is not None and not r.ok and "/still-valid" in r.message  # stale isn't approvable
+    r = run(store, repo, f"/supersede {pin.id} {other.id}", login="Bmohmand")
+    assert r is not None and r.ok
+    d = store.get(pin.id)
+    assert d is not None and d.status == "superseded"
+    # assumptions: only this repo's, only pending
+    elsewhere = Store(str(store.engine.url))
+    elsewhere.upsert_decisions("someone/else", [other.model_copy(update={"id": "0" * 12})])
+    foreign = elsewhere.add_assumption(
+        "0" * 12,
+        "x",
+        check_type=None,
+        check_params=None,
+        reads=None,
+        provenance="llm",
+        status="pending",
+        actor_login=None,
+        commit=None,
+        value=None,
+        detail=None,
+    )
+    assert foreign is not None
+    r = run(store, repo, f"/approve-assumption {foreign.id}")
+    assert r is not None and not r.ok and "No assumption" in r.message
+    _assume(store, repo, other) if other.snippet == "urllib3<2" else None
+    approved = store.add_assumption(
+        other.id,
+        "y",
+        check_type=None,
+        check_params=None,
+        reads=None,
+        provenance="human",
+        status="approved",
+        actor_login="x",
+        commit=None,
+        value=None,
+        detail=None,
+    )
+    assert approved is not None
+    r = run(store, repo, f"/approve-assumption {approved.id}")
+    assert r is not None and not r.ok and "not pending" in r.message
 
 
 def _assume(store, repo, pin):
@@ -142,7 +219,7 @@ def test_pr_comment_lists_proposed_assumptions_to_approve(world) -> None:
     )
     out = pipeline.render_comment(report)
     assert "proposed assumption(s) to approve" in out
-    assert f"#{a.id} on `urllib3<2`: S3 uploads still go through botocore" in out
+    assert f"assumption {a.id} on `urllib3<2`: S3 uploads still go through botocore" in out
     assert "/approve-assumption" in out
     # once a human approved it, it waits for main and isn't listed again
     run(store, repo, f"/approve-assumption {a.id}")

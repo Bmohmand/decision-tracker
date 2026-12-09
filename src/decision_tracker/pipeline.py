@@ -297,7 +297,7 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
             d = by_id.get(a.decision_id)
             on = f" on {code_span(d.snippet)}" if d else ""
             who = {"llm": "the LLM compiler", "agent": "an agent"}.get(a.provenance, a.provenance)
-            lines.append(f"- #{a.id}{on}: {safe_text(a.statement)} _(proposed by {who})_")
+            lines.append(f"- assumption {a.id}{on}: {safe_text(a.statement)} _(proposed by {who})_")
         lines.append("")
         lines.append("_Reply `/approve-assumption <n>`. It counts once it is also true on main._")
     return "\n".join(lines).rstrip() + "\n"

@@ -47,9 +47,11 @@ def run(
     login: str,
     association: str,
     at: str | None = None,
+    pr: int | None = None,
 ) -> Reply | None:
     """Run the command on the first line of `text`. None if it isn't a command. `at` is the
-    commit `/assume` is checked at (a PR's merge commit), default HEAD of `repo`."""
+    commit `/assume` is checked at (a PR's merge commit), default HEAD of `repo`; `pr` is the
+    PR the comment is on, if any (from the event)."""
     first = (text.strip().splitlines() or [""])[0].strip()
     if not first.startswith("/"):
         return None
@@ -66,6 +68,13 @@ def run(
         if err:
             return err
         assert d is not None
+        if d.status != "pending":
+            hint = (
+                f" Answer it with `/still-valid {d.id}`, `/retire {d.id}` or `/supersede`."
+                if d.status == "stale"
+                else ""
+            )
+            return Reply(False, f"`{d.snippet}` is {d.status}, not pending.{hint}")
         store.set_approval(d.id, login, Approval.APPROVED)
         return Reply(True, f"Approved `{d.snippet}` ({d.path}:{d.line}).")
 
@@ -75,18 +84,15 @@ def run(
         ids = {d.id for d in store.list_decisions(repo_id)}
         a = next((x for x in store.list_assumptions() if x.id == int(args[0])), None)
         if a is None or a.decision_id not in ids:
-            return Reply(False, f"No assumption #{args[0]} in this repo.")
+            return Reply(False, f"No assumption {args[0]} in this repo.")
         try:
             store.review_assumption(a.id, login, approve=True)
         except ValueError as e:
             return Reply(False, str(e))
-        return Reply(True, f"Approved assumption #{a.id}; it counts once it's true on main.")
+        return Reply(True, f"Approved assumption {a.id}; it counts once it's true on main.")
 
-    if (
-        cmd in ("/still-valid", "/retire")
-        and len(args) == 1
-        or cmd == "/supersede"
-        and len(args) == 2
+    if (cmd in ("/still-valid", "/retire") and len(args) == 1) or (
+        cmd == "/supersede" and len(args) == 2
     ):
         d, err = _decision(store, repo_id, args[0])
         if err:
@@ -99,13 +105,12 @@ def run(
         ]
         if cmd == "/still-valid":
             if d.status == "stale":
-                for a in store.list_assumptions(d.id):
-                    if a.status == "approved" and a.value == "false":
-                        store.retire_assumption(a.id, login, "still valid")
-            elif not stale_flags:
-                return Reply(False, f"`{d.snippet}` isn't stale and has no STALE flag to answer.")
-            store.resolve(d.id, "still_valid", login)
-            return Reply(True, f"Recorded: `{d.snippet}` is still valid.")
+                store.answer_still_valid(d.id, login)
+                return Reply(True, f"Recorded: `{d.snippet}` is still valid.")
+            # only flagged by an open PR: answer that PR's flag, main stays as it is
+            if pr is not None and store.answer_pr_stale(d.id, pr, login):
+                return Reply(True, f"Recorded: `{d.snippet}` is still valid despite this PR.")
+            return Reply(False, f"`{d.snippet}` isn't stale and has no STALE flag here to answer.")
         # spec 01: retire and supersede only answer a decision that is stale on main
         if d.status != "stale":
             hint = (
@@ -164,7 +169,7 @@ def run(
             detail=result.detail if result else None,
         )
         assert a is not None
-        return Reply(True, f"Pinned assumption #{a.id} on `{d.snippet}`: {statement}")
+        return Reply(True, f"Pinned assumption {a.id} on `{d.snippet}`: {statement}")
 
     return Reply(
         False,
