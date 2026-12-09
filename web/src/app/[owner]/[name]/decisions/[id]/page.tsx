@@ -310,6 +310,9 @@ export default async function DecisionPage({
           <button name="approve" value="true" className={buttonClass("primary", true)}>
             Approve decision
           </button>
+          <button name="approve" value="false" className={buttonClass("plain", true)}>
+            Not a decision
+          </button>
         </form>
       )}
 

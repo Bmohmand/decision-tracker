@@ -70,3 +70,25 @@ test("a decision the merge added can be approved from its page", async ({
   await expect(page.getByTestId("approve-decision")).toHaveCount(0);
   await expect(page.getByText("approved by e2e")).toBeVisible();
 });
+
+test("a pending decision can be marked not a decision, and it is closed", async ({
+  page,
+}) => {
+  await page.goto("/acme/payments");
+  await page
+    .getByTestId("decision-row")
+    .filter({ hasText: "fastapi==0.115.0" })
+    .click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "pending",
+  );
+
+  await page.getByRole("button", { name: "Not a decision" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "retired",
+  );
+  await expect(page.getByTestId("approve-decision")).toHaveCount(0);
+  await expect(page.getByTestId("history")).toContainText(
+    "Marked not a decision",
+  );
+});

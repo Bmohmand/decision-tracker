@@ -113,6 +113,7 @@ def sync(
     lines: dict[str, int] = {}  # known decisions whose line moved (#74)
     rename_targets = set(renamed.values())
     revived: list[Decision] = []  # closed decisions back on a rename target: moved, see below
+    rejected = store.rejected_ids(repo_id)  # "not a decision": still in the code, stays closed
     for path in changed:
         text = git.show_file(repo, to, path)
         if text is None:
@@ -125,7 +126,7 @@ def sync(
                 if first and old.line != d.line:
                     lines[d.id] = d.line
                 # a revert brings back a line whose decision was superseded or retired
-                if old.status in ("superseded", "retired"):
+                if old.status in ("superseded", "retired") and d.id not in rejected:
                     if path in rename_targets:
                         # renamed back (a -> b, then b -> a): the live decision on the other
                         # path moves onto this id below, rather than this one coming back bare

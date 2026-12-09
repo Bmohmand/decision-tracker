@@ -341,6 +341,19 @@ class Store:
                 r.anchor = {**r.anchor, "line": lines[r.id]}
             return [r.id for r in rows]
 
+    def rejected_ids(self, repo: str) -> set[str]:
+        """Decisions a person marked "not a decision": retired, and the last event that closed
+        or reopened them is a rejection. Their line never left the code, so finding it there
+        is not a revert (#75)."""
+        last: dict[str, bool] = {}
+        for e in self.events(repo):
+            if e.type == "decision.approval":
+                last[e.payload["id"]] = e.payload.get("approval") == Approval.REJECTED.value
+            elif e.type in ("decision.resolved", "decision.reactivated", "decision.moved"):
+                last[e.payload["id"]] = False
+        retired = {d.id for d in self.list_decisions(repo) if d.status == "retired"}
+        return {i for i, rejected in last.items() if rejected} & retired
+
     def reactivate(self, decision_id: str, commit: str) -> bool:
         """A superseded or retired decision whose line is back on main (a revert): pending
         again, so it is checked and can be approved."""

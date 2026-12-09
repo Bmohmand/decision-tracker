@@ -193,6 +193,23 @@ def test_a_revert_brings_the_old_decision_back(world) -> None:
     assert [d.status for d in bumped] == ["retired"]  # its line is gone again
 
 
+def test_not_a_decision_survives_a_push_that_touches_its_file(world) -> None:
+    """#75: a rejected decision's line is still there, so the sync must not call it a revert."""
+    work, store, _ = world
+    [fastapi] = [d for d in store.list_decisions(REPO) if d.snippet.startswith("fastapi==")]
+    store.set_approval(fastapi.id, "NoahSabb", Approval.REJECTED)
+    _git(work, "checkout", "-q", "main")
+    req = work / "requirements.txt"
+    req.write_text(req.read_text() + "# unrelated\n")
+    _git(work, "commit", "-qam", "Unrelated edit to requirements.txt")
+
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    d = store.get(fastapi.id)
+    assert d is not None and (d.status, d.approved_by) == ("retired", "NoahSabb")
+    assert fastapi.id not in r.reactivated and fastapi.id not in r.recorded
+    assert "decision.reactivated" not in {e.type for e in store.decision_events(fastapi.id)}
+
+
 def test_editing_only_the_comment_supersedes_instead_of_duplicating(world) -> None:
     work, store, _ = world
     client = work / "payments" / "client.py"
