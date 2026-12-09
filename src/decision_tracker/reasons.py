@@ -158,8 +158,14 @@ def _llm_reason(
     text = "".join(getattr(b, "text", "") for b in msg.content)
     try:
         return LLMReason.model_validate(json.loads(text[text.find("{") : text.rfind("}") + 1]))
-    except (ValueError, ValidationError):
+    except (ValueError, ValidationError, RecursionError):  # RecursionError: nested too deep
         return None
+
+
+def _unknown(reason: str) -> bool:
+    """The model said it doesn't know: nothing, "unknown", "Unknown.", "unknown - the evidence
+    does not say". Prefer no reason to one of these (hard rule 5)."""
+    return reason.strip().lower().startswith("unknown") or not reason.strip()
 
 
 # spec 04, size caps
@@ -366,7 +372,7 @@ def _llm_thread_reason(llm: LLMReason, thread: Sequence[Passage]) -> tuple[str, 
     """The reason and its source when the model read the thread: sanitised like a thread
     passage and capped. The source is ours, built from the PR number we looked up."""
     reason, assumption = _clean(llm.reason).strip(), _clean(llm.assumption).strip()
-    if not reason or reason.lower() == "unknown":
+    if _unknown(reason):
         return None
     text = f"{reason} (assumes: {assumption})" if assumption else reason
     pr = _PR_NUMBER.search(thread[0].source)
@@ -419,7 +425,7 @@ def find_reason(
         found = _llm_thread_reason(llm, thread)
         if found:
             d.reason, d.reason_source = found
-    elif llm and llm.reason.lower() != "unknown":
+    elif llm and not _unknown(llm.reason):
         d.reason = f"{llm.reason} (assumes: {llm.assumption})"
         d.reason_source = f"llm over {d.reason_source or 'code only'}"
     return d
