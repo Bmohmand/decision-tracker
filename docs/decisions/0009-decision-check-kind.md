@@ -25,6 +25,10 @@ One new assumption check kind, `decision`. No new table, column, route or reques
   `parse_check` accepts; raw JSON params are refused for this kind.
 - **API (additive):** `AssumptionCheck` gains `"decision"`; `docs/api/openapi.json` and
   `web/src/lib/schema.d.ts` are regenerated.
+- **API (additive, slice 03-5, #83):** `GET /decisions/{id}` gains `dependents:
+  [{assumption_id, decision_id, snippet, path, status}]`: the live decisions with an approved
+  or pending `decision` assumption pointing at this one (`status` is the assumption's). It is
+  computed on each read from the assumptions and never stored.
 
 Spec 01's rules are unchanged: a human pin must be true at the pin commit (`--force`
 overrides with a warning), pending never flags, unknown never flags.

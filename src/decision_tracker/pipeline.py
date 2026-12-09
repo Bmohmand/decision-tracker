@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,51 @@ def build_tree(decisions: list[Decision]) -> dict[str, Any]:
     return root
 
 
+# --- decision-to-decision edges (spec 03) ------------------------------------
+
+ALSO_HOPS = 2
+ALSO_LIMIT = 10
+
+
+def edge_target(a: Assumption) -> str | None:
+    """The id of the decision a `decision` assumption points at; None for every other kind."""
+    if a.check_type != "decision" or not a.check_params:
+        return None
+    target = a.check_params.get("decision_id")
+    return target if isinstance(target, str) else None
+
+
+def dependents(
+    decision_id: str,
+    decisions: Mapping[str, Decision],
+    assumptions: list[Assumption],
+    statuses: Collection[str] = ("approved",),
+    hops: int = ALSO_HOPS,
+    limit: int = ALSO_LIMIT,
+) -> list[tuple[Assumption, Decision]]:
+    """Who relies on this decision: live decisions with a `decision` assumption pointing at
+    it, then at those, nearest first. Read-only context, never a flag. Each decision is
+    listed once and the start never is, so a cycle ends."""
+    seen = {decision_id}
+    frontier = [decision_id]
+    out: list[tuple[Assumption, Decision]] = []
+    for _ in range(hops):
+        reached: list[str] = []
+        for a in assumptions:
+            d = decisions.get(a.decision_id)
+            if d is None or d.id in seen or d.status in ("superseded", "retired"):
+                continue
+            if a.status not in statuses or edge_target(a) not in frontier:
+                continue
+            if len(out) == limit:
+                return out
+            seen.add(d.id)
+            reached.append(d.id)
+            out.append((a, d))
+        frontier = reached
+    return out
+
+
 # --- PR check ---------------------------------------------------------------
 
 
@@ -110,7 +156,14 @@ def stale_assumptions(
         after = ac.evaluate(kind, a.check_params, merge_tree)
         if after.value is ac.Truth.FALSE:
             out.append(
-                StaleFlag(decision=d, assumption=a, before=before.detail, after=after.detail)
+                StaleFlag(
+                    decision=d,
+                    assumption=a,
+                    before=before.detail,
+                    after=after.detail,
+                    depends_on=by_id.get(edge_target(a) or ""),
+                    dependents=[o for _, o in dependents(d.id, by_id, assumptions)],
+                )
             )
     return out
 
@@ -218,6 +271,19 @@ def safe_text(s: str | None) -> str:
     return re.sub(r"<(?=[A-Za-z/!?])", "&lt;", s).replace("@", "@\u200b")
 
 
+def decision_ref(d: Decision) -> str:
+    """A decision named in a sentence: its snippet and where it lives, both as code."""
+    return f"{code_span(d.snippet)} ({code_span(f'{d.path}:{d.line}')})"
+
+
+def also_relies(ds: list[Decision], indent: str, title: str = "also relies on this") -> list[str]:
+    """The "also relies on this" list under a flagged decision (spec 03 section 2)."""
+    if not ds:
+        return []
+    head = f"{indent}- {title} (listed for context, not flagged):"
+    return [head, *(f"{indent}    - {decision_ref(d)}" for d in ds)]
+
+
 def _why(d: Decision) -> str:
     if d.reason:
         reason = safe_text(d.reason.splitlines()[0])
@@ -266,12 +332,17 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
             )
             lines.append(f"- **STALE {_KIND_LABEL[d.kind]}** at {where}: {code_span(d.snippet)}")
             lines.append(f"    - assumed: {safe_text(a.statement)}")
-            lines.append(f"    - was: {safe_text(sf.before)}")
-            lines.append(f"    - now: {safe_text(sf.after)}")
+            if sf.depends_on:
+                target = decision_ref(sf.depends_on)
+                lines.append(f"    - depends on {target}, which {subject} changes")
+            else:
+                lines.append(f"    - was: {safe_text(sf.before)}")
+                lines.append(f"    - now: {safe_text(sf.after)}")
             lines.append(_why(d))
             if d.origin:
                 lines.append(f"    - decided by: {safe_text(d.origin)}")
             lines.append("    - the decision may no longer be needed: keep, supersede or retire it")
+            lines.extend(also_relies(sf.dependents, "    "))
         lines.append("")
 
     if report.new_decisions:
