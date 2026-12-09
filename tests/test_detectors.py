@@ -224,10 +224,29 @@ def test_folder_manifests_and_conftest_are_module_level():
     [root] = detect_text("conftest.py", conftest)
     assert root.level is Level.REPO
 
-    init = "# HACK: patch the client at import time\nX = 1\n\ndef f():\n    y = 1  # noqa: F841\n"
-    hack, noqa = detect_text("payments/__init__.py", init)
-    assert (hack.level, noqa.level, noqa.symbol) == (Level.MODULE, Level.FUNCTION, "f")
-    assert detect_text("__init__.py", init)[0].level is Level.FILE
+    # only module scope configures the folder: a function keeps function level, and a class
+    # body is not module scope either
+    init = (
+        "# HACK: patch the client at import time\nX = 1\n\ndef f():\n    y = 1  # noqa: F841\n"
+        "\nclass C:\n    z = 1  # noqa: E501\n"
+    )
+    for path, top in (
+        ("payments/__init__.py", Level.MODULE),
+        ("tests/conftest.py", Level.MODULE),
+        ("conftest.py", Level.REPO),
+        ("__init__.py", Level.FILE),
+    ):
+        hack, in_function, in_class = detect_text(path, init)
+        assert (hack.level, in_function.level, in_function.symbol, in_class.level) == (
+            top,
+            Level.FUNCTION,
+            "f",
+            Level.FILE,
+        ), path
+
+    # a leading `./` is not a folder
+    [dotted] = detect_text("./requirements.txt", "urllib3<2\n")
+    assert (dotted.path, dotted.level) == ("requirements.txt", Level.REPO)
 
 
 def test_pytestmark_skips_alone_or_in_a_list():
@@ -244,3 +263,22 @@ def test_pytestmark_skips_alone_or_in_a_list():
     one_line = "import pytest\npytestmark = [pytest.mark.slow, pytest.mark.skip(reason='x')]\n"
     assert [d.line for d in detect_text("tests/test_y.py", one_line)] == [2]
     assert detect_text("tests/test_z.py", "import pytest\npytestmark = pytest.mark.slow\n") == []
+
+
+def test_pytestmark_tracker_is_bounded():
+    from decision_tracker.detectors import detect_skipped_tests
+
+    later = "marks = [pytest.mark.skip(reason='not module-wide')]\n"
+    # a bracket in a trailing comment is not counted (raw text: what a file that doesn't
+    # tokenize falls back to)
+    commented = "pytestmark = pytest.mark.slow  # see [EP-2231\n" + later
+    assert list(detect_skipped_tests("tests/test_a.py", commented)) == []
+    # a list that never closes ends at the next statement at column 0
+    unclosed = "pytestmark = [\n    pytest.mark.skip(reason='x'),\nimport os\n" + later
+    assert [d.line for d in detect_skipped_tests("tests/test_b.py", unclosed)] == [2]
+    # ... or after 50 lines
+    long = "pytestmark = [\n" + "    pytest.mark.slow,\n" * 60 + "    pytest.mark.skip(),\n"
+    assert list(detect_skipped_tests("tests/test_c.py", long)) == []
+    # inside a triple-quoted string it is text, not a skip
+    doc = '"""Example:\n\npytestmark = pytest.mark.skip(reason="x")\n"""\nimport pytest\n'
+    assert detect_text("tests/test_d.py", doc) == []

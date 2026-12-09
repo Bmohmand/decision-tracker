@@ -127,3 +127,28 @@ def test_rescan_that_changes_a_level_writes_an_event(work: Path, tmp_path: Path)
 
     store.upsert_decisions(REPO, scanned)  # nothing changed: no event
     assert len(store.events(REPO)) == 1
+
+
+def test_rescan_events_are_small_and_stable_for_duplicate_lines(tmp_path: Path) -> None:
+    from decision_tracker.detectors import detect_text
+
+    store = Store(f"sqlite:///{(tmp_path / 'm.db').as_posix()}")
+    text = "x = 1  # noqa: E501\ny = 2\nx = 1  # noqa: E501\n"
+    twice = detect_text("a.py", text)
+    assert len({d.id for d in twice}) == 1 and [d.line for d in twice] == [1, 3]
+    for _ in range(3):  # the first of two identical lines is the stored one, every time
+        store.upsert_decisions(REPO, detect_text("a.py", text))
+    assert store.events(REPO) == [] and store.list_decisions(REPO)[0].line == 1
+
+    # a line move records the changed anchor key only, not the whole anchor twice
+    store.upsert_decisions(REPO, detect_text("a.py", "\n" + text))
+    [event] = store.events(REPO)
+    assert event.payload["changed"] == {"anchor.line": [1, 2]}
+
+    long = "X = 1  # noqa: E501 " + "y" * 400
+    [d] = detect_text("b.py", long + "\n")
+    store.upsert_decisions(REPO, [d])
+    store.upsert_decisions(REPO, [d.model_copy(update={"snippet": long + "z", "line": 2})])
+    changed = store.events(REPO)[-1].payload["changed"]
+    assert set(changed) == {"anchor.line", "anchor.snippet"}
+    assert all(len(s) <= 201 for s in changed["anchor.snippet"])
