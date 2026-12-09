@@ -77,14 +77,25 @@ class MemoryTree:
 _DEP_FILES = ("requirements*.txt", "pyproject.toml", "setup.cfg")
 
 
+def _repo_relative(path: str) -> list[str] | None:
+    """The `/`-separated parts of `path` if it stays inside the repo, else None: not empty, not
+    absolute, no drive letter, no `.` or `..` part. `\\` counts as a separator. The one "inside
+    the repo" rule, shared by the `dependency` check's `file` and the `decision` anchor path."""
+    parts = path.replace("\\", "/").split("/")
+    if not path or parts[0] == "" or ":" in parts[0] or ".." in parts or "." in parts:
+        return None
+    return parts
+
+
 def is_manifest(path: str) -> bool:
     """A dependency manifest the `dependency` check can read, in any folder: its `file` param.
-    One literal repo-relative path: no `..`, no globs, no drive letter, no padded parts."""
-    parts = path.split("/")
+    One literal repo-relative path (`_repo_relative`), and stricter still: no globs, no `\\`
+    or `:` anywhere, no empty or padded parts."""
+    parts = _repo_relative(path)
     return (
-        not path.startswith("/")
+        parts is not None
         and not re.search(r"[*?\[\\:]", path)
-        and not any(p in ("", ".", "..") or p != p.strip() for p in parts)
+        and not any(p == "" or p != p.strip() for p in parts)
         and any(matches(g, parts[-1]) for g in _DEP_FILES)
     )
 
@@ -471,8 +482,7 @@ def _anchor(params: Mapping[str, Any]) -> Check:
         anchor = Check.model_validate(params.get("anchor"))
     except ValidationError as e:
         raise ValueError("decision check's anchor is not a stored anchor check") from e
-    parts = anchor.path.replace("\\", "/").split("/")
-    if not anchor.path or parts[0] == "" or ":" in parts[0] or ".." in parts or "." in parts:
+    if _repo_relative(anchor.path) is None:
         raise ValueError(f"decision check's anchor path {anchor.path!r} is not inside the repo")
     missing = [k for k in _ANCHOR_KEYS[anchor.type] if k not in anchor.params]
     if missing:

@@ -259,16 +259,22 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
             # the whole text first, so `pkg @ https://...` keeps its own error below
             req = Requirement(rest)
         except InvalidRequirement as e:
-            rest, at, file = rest.partition("@")
-            if not at:
-                raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            req_text, at, file = rest.partition("@")
             if "@" in file:
                 raise ValueError(
                     "use one @: dependency:<requirement>@<manifest path>, e.g. "
                     "dependency:httpx<0.28@services/api/requirements.txt"
                 ) from None
+            if not at:
+                raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            if not ac.is_manifest(file.strip()):
+                # not `<requirement>@<manifest>` (e.g. a URL requirement): keep the parser's error
+                raise ValueError(
+                    f"bad requirement {rest!r}: {e} (after @ goes a repo-relative manifest path, "
+                    "e.g. services/api/requirements.txt)"
+                ) from e
             try:
-                req = Requirement(rest)
+                req = Requirement(req_text)
             except InvalidRequirement as e2:
                 raise ValueError(f"bad requirement {rest!r}: {e2}") from e2
         if not str(req.specifier):

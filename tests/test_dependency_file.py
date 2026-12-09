@@ -87,6 +87,14 @@ def test_parse_check_file_spelling() -> None:
         cli.parse_check(f"dependency:h11<0.15@{MANIFEST}@{MANIFEST}")
     with pytest.raises(ValueError, match="'h11 @ https://example.com/h11.whl' has no version"):
         cli.parse_check("dependency:h11 @ https://example.com/h11.whl")
+    # a malformed URL requirement keeps the parser's own error, not "has no version specifier"
+    with pytest.raises(ValueError, match=r"bad requirement 'h11 @ bad url': Expected"):
+        cli.parse_check("dependency:h11 @ bad url")
+    # errors quote what was typed, not the text left after splitting off `@<file>`
+    with pytest.raises(ValueError, match=rf"'h11@{MANIFEST}' has no version specifier"):
+        cli.parse_check(f"dependency:h11@{MANIFEST}")
+    with pytest.raises(ValueError, match=r"bad requirement 'h11<<0.15@"):
+        cli.parse_check(f"dependency:h11<<0.15@{MANIFEST}")
 
 
 class _Client:
