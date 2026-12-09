@@ -119,7 +119,9 @@ def reads(kind: CheckKind, params: Mapping[str, Any]) -> list[str]:
     if kind is CheckKind.PATTERN:
         return _globs(params)
     if kind is CheckKind.SEMGREP:
-        return _globs(params)
+        from decision_tracker import semgrep_check
+
+        return semgrep_check.reads(params)
     return [params["file"]]
 
 

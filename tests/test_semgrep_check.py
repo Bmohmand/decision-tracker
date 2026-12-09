@@ -39,7 +39,15 @@ PRESENT: dict[str, Any] = {
 }
 
 
-def output(*hits: tuple[str, int], errors: list[Any] | None = None, code: int = 0):
+STAGED = ("payments/api/refund.py", "payments/client.py")  # what PRESENT / ABSENT stage of TREE
+
+
+def output(
+    *hits: tuple[str, int],
+    errors: list[Any] | None = None,
+    code: int = 0,
+    scanned: tuple[str, ...] = STAGED,
+):
     """Semgrep 1.188's `--json` output, cut down to the fields it always sends."""
     results = [
         {
@@ -51,12 +59,11 @@ def output(*hits: tuple[str, int], errors: list[Any] | None = None, code: int = 
         }
         for path, line in hits
     ]
-    scanned = sorted({path for path, _ in hits})
     doc = {
         "version": "1.188.0",
         "results": results,
         "errors": errors or [],
-        "paths": {"scanned": scanned},
+        "paths": {"scanned": sorted(scanned)},
     }
     return sg.RunOutput(code, json.dumps(doc))
 
@@ -321,12 +328,15 @@ class FakePopen:
     seen: dict[str, Any] = {}
     stdout_text = ""
     hang = False
+    check: Any = None
 
     def __init__(self, cmd: list[str], **kw: Any) -> None:
         target = Path(kw["cwd"])
         staged = sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file())
         rule = json.loads(Path(cmd[3]).read_text(encoding="utf-8"))
         type(self).seen = {"cmd": cmd, "kw": kw, "target": target, "staged": staged, "rule": rule}
+        if self.check is not None:
+            self.seen["checked"] = type(self).check(target)
         self.pid, self.returncode, self.killed = 2**22 + 12345, 0, False
 
     def communicate(self, timeout: float | None = None) -> tuple[str, None]:
@@ -355,6 +365,8 @@ def test_subprocess_runner_stages_only_the_files_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch, popen: type[FakePopen]
 ) -> None:
     monkeypatch.setenv("DT_SEMGREP_BIN", "opengrep")
+    for name in ("SEMGREP_RULES", "SEMGREP_EXCLUDE", "SEMGREP_APP_TOKEN", "SEMGREP_URL"):
+        monkeypatch.setenv(name, "p/ci")
     popen.stdout_text = output(("payments/client.py", 2)).stdout
     r = sg.evaluate(PRESENT, TREE, sg.SubprocessRunner(timeout=7))
     seen = popen.seen
@@ -370,6 +382,7 @@ def test_subprocess_runner_stages_only_the_files_and_cleans_up(
         "--metrics=off",
         "--disable-version-check",
         "--max-target-bytes=0",
+        "--disable-nosem",
         ".",
     ]
     assert seen["staged"] == [".semgrepignore", "payments/api/refund.py", "payments/client.py"]
@@ -379,7 +392,11 @@ def test_subprocess_runner_stages_only_the_files_and_cleans_up(
     assert not Path(rule_file).is_relative_to(seen["target"])
     assert seen["timeout"] == 7
     assert "shell" not in seen["kw"]
-    assert seen["kw"]["env"]["SEMGREP_SEND_METRICS"] == "off"
+    env = seen["kw"]["env"]
+    assert {k: v for k, v in env.items() if k.upper().startswith("SEMGREP_")} == {
+        "SEMGREP_SEND_METRICS": "off",
+        "SEMGREP_ENABLE_VERSION_CHECK": "0",
+    }
     assert not seen["target"].exists()
 
 
@@ -404,6 +421,161 @@ def test_a_path_outside_the_target_is_never_written(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(sg.shutil, "which", lambda name: f"/opt/bin/{name}")
     with pytest.raises(sg.SemgrepUnavailable, match="unsafe path"):
         sg.SubprocessRunner().run({}, {"../escape.py": "x"})
+
+
+# ---------------------------------------------------------------- review hardening (#103)
+
+
+def test_a_file_semgrep_did_not_scan_is_unknown() -> None:
+    # e.g. language python over an extensionless script: no match there proves nothing
+    for params in (PRESENT, ABSENT):
+        r, _ = run(params, output(("payments/client.py", 2), scanned=("payments/client.py",)))
+        assert (r.value, r.detail) == (
+            Truth.UNKNOWN,
+            "semgrep did not scan 1 file(s) (payments/api/refund.py)",
+        )
+    no_paths = sg.RunOutput(0, json.dumps({"results": [], "errors": []}))
+    assert run(ABSENT, no_paths)[0].detail == "semgrep did not say which files it scanned"
+
+
+def test_a_match_in_a_file_we_did_not_stage_is_dropped() -> None:
+    out = output(("payments/CLIENT.py", 2), scanned=(*STAGED, "payments/CLIENT.py"))
+    assert run(PRESENT, out)[0].value is Truth.FALSE
+
+
+def test_repo_semgrepignore_files_are_never_staged(popen: type[FakePopen]) -> None:
+    files = {
+        "a.py": "eval(x)\n",
+        ".semgrepignore": "a.py\n",
+        "src/b.py": "eval(x)\n",
+        "src/.semgrepignore": "b.py\n",
+    }
+    params = {**PRESENT, "language": "generic", "globs": ["**"]}
+    popen.stdout_text = output(("a.py", 1), scanned=("a.py", "src/b.py")).stdout
+    popen.check = lambda target: (target / ".semgrepignore").read_text(encoding="utf-8")
+    assert sg.evaluate(params, MemoryTree(files), sg.SubprocessRunner()).value is Truth.TRUE
+    assert popen.seen["staged"] == [".semgrepignore", "a.py", "src/b.py"]
+    assert popen.seen["checked"] == ""  # ours, and empty
+    with pytest.raises(sg.SemgrepUnavailable, match="unsafe path"):
+        sg.SubprocessRunner().run({}, {"src/.semgrepignore": "b.py\n"})
+
+
+class RaisingTree(MemoryTree):
+    def __init__(self, files: dict[str, str], exc: BaseException) -> None:
+        super().__init__(files)
+        self.exc = exc
+
+    def read(self, path: str) -> str | None:
+        raise self.exc
+
+
+def test_nothing_raises_out_of_evaluate(
+    monkeypatch: pytest.MonkeyPatch, popen: type[FakePopen]
+) -> None:
+    real = sg.SubprocessRunner()
+    hit = output(("payments/client.py", 2))
+
+    def unknown(params: Any, tree: Any, using: sg.SemgrepRunner | None = None) -> str:
+        r = sg.evaluate(params, tree, using or sg.FakeRunner(hit))
+        assert r.value is Truth.UNKNOWN
+        return r.detail
+
+    # a file that is not UTF-8 (GitTree raises on it), or that can't be read at all
+    bad_bytes = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+    files = {"payments/client.py": "x"}
+    assert "payments/client.py is not readable" in unknown(ABSENT, RaisingTree(files, bad_bytes))
+    assert "RuntimeError: boom" in unknown(ABSENT, RaisingTree(files, RuntimeError("boom")))
+
+    # the tree lists a path it can't give the text of: leaving it out could hide a match
+    class Unreadable(MemoryTree):
+        def read(self, path: str) -> str | None:
+            return None
+
+    assert "not readable" in unknown(ABSENT, Unreadable(files))
+    # Python our own parser gives up on
+    for exc in (RecursionError(), MemoryError()):
+        with monkeypatch.context() as m:
+            m.setattr(sg.ast, "parse", lambda text, exc=exc: (_ for _ in ()).throw(exc))
+            assert unknown(ABSENT, TREE) == "payments/api/refund.py does not parse"
+    # staging: a file where a folder is needed, a name too long, a path that leaves the target,
+    # text that can't be written
+    assert "could not stage" in unknown(
+        ABSENT, tree(payments__a="x = 1\n", **{"payments__a.py__b": ""}), real
+    )
+    assert "could not stage" in unknown(ABSENT, tree(**{"payments__" + "a" * 300: "x = 1\n"}), real)
+    escape = MemoryTree({"payments/../../escape.py": "x = 1\n"})
+    assert "unsafe path" in unknown({**ABSENT, "language": "generic"}, escape, real)
+    lone = tree(payments__a="x = '\udcff'\n")
+    assert "UnicodeEncodeError" in unknown({**ABSENT, "language": "generic"}, lone, real)
+    # params that were never valid, or are not even an object
+    assert "semgrep check" in unknown({"file": "a.py"}, TREE)
+    assert "params must be an object" in unknown([1], TREE)
+
+    # a runner that breaks in a way nobody planned for
+    class Broken:
+        def run(self, rule: Any, files: Any) -> sg.RunOutput:
+            raise KeyError("surprise")
+
+    assert "KeyError" in unknown(ABSENT, TREE, Broken())
+
+
+def test_two_paths_that_are_one_file_here_are_unknown(
+    monkeypatch: pytest.MonkeyPatch, popen: type[FakePopen]
+) -> None:
+    # as on a case-insensitive filesystem: A.py is already there when a.py is staged
+    exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self: self.name == "a.py" or exists(self))
+    clash = tree(payments__A="eval(x)\n", payments__a="x = 1\n")
+    r = sg.evaluate(ABSENT, clash, sg.SubprocessRunner())
+    assert r.value is Truth.UNKNOWN
+    assert "clashes with another file" in r.detail
+
+
+@pytest.mark.parametrize(
+    "globs",
+    [
+        ["a" * 10_000_000],
+        ["a" * 201],
+        ["*a" * 30 + "b"],
+        ["*/*/*/*/*.py"],
+        ["/etc/*"],
+        ["../**/*.py"],
+        ["payments/../../*.py"],
+        ["C:/Users/*"],
+        ["payments\\*.py"],
+    ],
+)
+def test_slow_or_escaping_globs_are_rejected(globs: list[str]) -> None:
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="semgrep check: .*glob"):
+        ac.validate(CheckKind.SEMGREP, {**PRESENT, "globs": globs})
+    assert sg.evaluate({**PRESENT, "globs": globs}, TREE, sg.FakeRunner(output())).value is (
+        Truth.UNKNOWN
+    )
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("params", [None, [1], "semgrep", 3])
+def test_params_that_are_not_an_object_are_a_value_error(params: Any) -> None:
+    with pytest.raises(ValueError, match="params must be an object"):
+        ac.validate(CheckKind.SEMGREP, params)
+    assert ac.reads(CheckKind.SEMGREP, params) == []
+
+
+def test_reads_never_raises() -> None:
+    assert ac.reads(CheckKind.SEMGREP, {}) == []
+    assert ac.reads(CheckKind.SEMGREP, {"globs": "ab"}) == []
+    assert ac.reads(CheckKind.SEMGREP, {"globs": ["a/*.py", 3]}) == ["a/*.py"]
+
+
+def test_a_relative_binary_is_made_absolute(
+    monkeypatch: pytest.MonkeyPatch, popen: type[FakePopen]
+) -> None:
+    monkeypatch.setenv("DT_SEMGREP_BIN", "./tools/semgrep")
+    monkeypatch.setattr(sg.shutil, "which", lambda name: name)
+    popen.stdout_text = output().stdout
+    sg.evaluate(PRESENT, TREE, sg.SubprocessRunner())
+    assert popen.seen["cmd"][0] == os.path.abspath("./tools/semgrep")
 
 
 # ---------------------------------------------------------------- the real binary
@@ -493,7 +665,11 @@ def test_real_semgrep_no_clean_answer_is_unknown(real: sg.SubprocessRunner) -> N
     nowhere = {**ABSENT, "globs": ["billing/**/*.py"]}
     assert sg.evaluate(nowhere, TREE, real).value is Truth.TRUE
     # globs that match only files Semgrep does not scan for this language
-    assert sg.evaluate({**PRESENT, "globs": ["docs/*.md"]}, TREE, real).value is Truth.FALSE
+    r = sg.evaluate({**PRESENT, "globs": ["docs/*.md"]}, TREE, real)
+    assert (r.value, r.detail) == (
+        Truth.UNKNOWN,
+        "semgrep did not scan 1 file(s) (docs/readme.md)",
+    )
 
 
 @pytest.mark.semgrep
@@ -525,3 +701,70 @@ def test_real_semgrep_timeout_is_unknown_and_leaves_no_process(
             time.sleep(0.05)
         else:
             pytest.fail("semgrep processes are still running after the timeout")
+
+
+@pytest.mark.semgrep
+@real_semgrep
+def test_real_semgrep_cannot_be_told_to_look_away(
+    monkeypatch: pytest.MonkeyPatch, real: sg.SubprocessRunner
+) -> None:
+    absent = {"language": "python", "globs": ["**"], "expect": "absent", "pattern": "eval(...)"}
+
+    def check(files: dict[str, str], params: dict[str, Any] = absent) -> sg.Result:
+        return sg.evaluate(params, MemoryTree(files), real)
+
+    # nosemgrep comments
+    for text in ("eval(x)  # nosemgrep\n", "# nosemgrep: dt-assumption\neval(x)\n"):
+        assert check({"a.py": text}).detail.startswith("semgrep matched at a.py:")
+    # the repo's own ignore files, at the root or nested
+    hidden = {
+        "a.py": "eval(x)\n",
+        ".semgrepignore": "a.py\n:include .gitignore\n",
+        ".gitignore": "*.py\n",
+        "src/b.py": "eval(y)\n",
+        "src/.semgrepignore": "b.py\n",
+        "src/.gitignore": "b.py\n",
+    }
+    r = check(hidden, {**absent, "globs": ["**/*.py"]})
+    assert r.detail == "semgrep matched at a.py:1, src/b.py:1 (expect absent)"
+    # SEMGREP_* settings of whoever runs dt
+    for name, value in (
+        ("SEMGREP_EXCLUDE", "*.py"),
+        ("SEMGREP_RULES", "p/ci"),
+        ("SEMGREP_APP_TOKEN", "x"),
+        ("SEMGREP_URL", "http://127.0.0.1:9"),
+        ("SEMGREP_BASELINE_COMMIT", "HEAD"),
+    ):
+        monkeypatch.setenv(name, value)
+    assert check({"a.py": "eval(x)\n"}).value is Truth.FALSE
+
+
+@pytest.mark.semgrep
+@real_semgrep
+def test_real_semgrep_a_file_it_skips_is_unknown(real: sg.SubprocessRunner) -> None:
+    scripts = {
+        "language": "python",
+        "globs": ["scripts/*"],
+        "expect": "absent",
+        "pattern": "eval(...)",
+    }
+    for files in (
+        {"scripts/run": "eval(x)\n"},
+        {"scripts/run": "#!/usr/bin/env python3\neval(x)\n"},
+        {"scripts/a.txt": "eval(x)\n"},
+        {"scripts/ok.py": "x = 1\n", "scripts/run": "eval(x)\n"},
+    ):
+        r = sg.evaluate(scripts, MemoryTree(files), real)
+        assert (r.value, r.detail.startswith("semgrep did not scan 1 file(s)")) == (
+            Truth.UNKNOWN,
+            True,
+        )
+    # files it does scan, however plain: empty ones, and anything at all for `generic`
+    assert sg.evaluate(
+        scripts, MemoryTree({"scripts/a.py": "", "scripts/b.py": " \n"}), real
+    ).value is (Truth.TRUE)
+    generic = {**scripts, "language": "generic"}
+    r = sg.evaluate(
+        generic, MemoryTree({"scripts/run": "eval(x)\n", "scripts/.env": "A=1\n"}), real
+    )
+    assert r.detail == "semgrep matched at scripts/run:1 (expect absent)"

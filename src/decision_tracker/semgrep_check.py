@@ -33,10 +33,14 @@ from pydantic import (
     model_validator,
 )
 
-from decision_tracker.assumption_checks import Result, Tree, Truth, matches
+from decision_tracker.assumption_checks import Result, Tree, Truth
+from decision_tracker.assumption_checks import _glob_re as glob_re
 
 RULE_ID = "dt-assumption"
 MAX_PATTERN_CHARS = 400
+MAX_GLOB_CHARS = 200
+MAX_GLOB_STARS = 4
+IGNORE_FILE = ".semgrepignore"
 MAX_FILES = 300
 MAX_BYTES = 5_000_000
 DEFAULT_TIMEOUT_S = 30.0
@@ -69,7 +73,9 @@ class SemgrepParams(BaseModel):
 
     model_config = _STRICT
     language: Literal["python", "javascript", "typescript", "go", "java", "yaml", "json", "generic"]
-    globs: list[Annotated[str, StringConstraints(min_length=1)]] = Field(min_length=1, max_length=5)
+    globs: list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_GLOB_CHARS)]] = Field(
+        min_length=1, max_length=5
+    )
     expect: Literal["present", "absent"]
     pattern: Pat | None = None
     patterns: list[Clause] | None = Field(default=None, min_length=1, max_length=8)
@@ -87,13 +93,21 @@ class SemgrepParams(BaseModel):
         ):
             # Semgrep rejects such a rule, so the check would be unknown forever
             raise ValueError("patterns needs at least one pattern or pattern-inside")
-        if any(g.count("**") > 1 for g in self.globs):
-            raise ValueError("a glob may use ** at most once")
+        for g in self.globs:
+            if g.count("**") > 1:
+                raise ValueError("a glob may use ** at most once")
+            if g.count("*") > MAX_GLOB_STARS:
+                # each * can backtrack; a long run of them makes matching a path very slow
+                raise ValueError(f"a glob may use * at most {MAX_GLOB_STARS} times")
+            if g.startswith("/") or "\\" in g or ":" in g or ".." in g.split("/"):
+                raise ValueError("globs are repo-relative paths with forward slashes, no ..")
         return self
 
 
 def parse(params: Mapping[str, Any]) -> SemgrepParams:
     """The validated params, or ValueError naming the first problem."""
+    if not isinstance(params, Mapping):
+        raise ValueError("semgrep check: params must be an object")
     try:
         return SemgrepParams.model_validate(dict(params))
     except ValidationError as e:
@@ -114,16 +128,31 @@ def build_rule(p: SemgrepParams) -> dict[str, Any]:
     return {"rules": [{**rule, **body}]}
 
 
+def reads(params: Mapping[str, Any]) -> list[str]:
+    """The globs, for the staleness funnel. Never raises: params that don't validate read
+    whatever string globs they do have."""
+    globs = params.get("globs") if isinstance(params, Mapping) else None
+    return [g for g in globs if isinstance(g, str)] if isinstance(globs, list) else []
+
+
 def select_files(tree: Tree, globs: list[str]) -> dict[str, str] | None:
-    """The text files under `globs`, or None past the caps (300 files / 5 MB)."""
+    """The files under `globs`, or None past the caps (300 files / 5 MB). A matched file that
+    can't be read as text raises SemgrepUnavailable: leaving it out could hide a match.
+
+    A repo's own `.semgrepignore` files are never selected, at any level: Semgrep would obey
+    them, and a PR could then hide the code a check is about."""
+    pats = [glob_re(g) for g in globs]
     files: dict[str, str] = {}
     size = 0
     for path in sorted(tree.paths()):
-        if not any(matches(g, path) for g in globs):
+        if path.rsplit("/", 1)[-1] == IGNORE_FILE or not any(rx.match(path) for rx in pats):
             continue
-        text = tree.read(path)
+        try:
+            text = tree.read(path)
+        except UnicodeError:
+            text = None
         if text is None:
-            continue
+            raise SemgrepUnavailable(f"{path} is not readable as UTF-8 text")
         size += len(text.encode("utf-8", "replace"))
         if len(files) >= MAX_FILES or size > MAX_BYTES:
             return None
@@ -178,33 +207,46 @@ class SubprocessRunner:
             "--metrics=off",
             "--disable-version-check",
             "--max-target-bytes=0",
+            "--disable-nosem",
             ".",
         ]
 
     def run(self, rule: Mapping[str, Any], files: Mapping[str, str]) -> RunOutput:
         name = os.environ.get("DT_SEMGREP_BIN") or "semgrep"
-        binary = shutil.which(name)
-        if binary is None:
+        found = shutil.which(name)
+        if found is None:
             raise SemgrepUnavailable(
                 f"{name} is not installed (pip install 'decision-tracker[semgrep]')"
             )
+        binary = os.path.abspath(found)  # the run changes directory
         with tempfile.TemporaryDirectory(prefix="dt-semgrep-") as tmp:
             root = Path(tmp).resolve()
             target = root / "target"
             target.mkdir()
-            for path, text in files.items():
-                dest = (target / path).resolve()
-                if not dest.is_relative_to(target):
-                    raise SemgrepUnavailable(f"semgrep check skipped: unsafe path {path!r}")
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(text, encoding="utf-8", newline="")
-            ignore = target / ".semgrepignore"
-            if not ignore.exists():
-                # empty, so Semgrep's default ignore list (tests/, vendor/, ...) doesn't apply
-                ignore.write_text("", encoding="utf-8")
             rule_file = root / "rule.json"
-            rule_file.write_text(json.dumps(rule), encoding="utf-8")
-            env = {**os.environ, "SEMGREP_SEND_METRICS": "off", "SEMGREP_ENABLE_VERSION_CHECK": "0"}
+            try:
+                for path, text in files.items():
+                    dest = (target / path).resolve()
+                    if dest.name == IGNORE_FILE or not dest.is_relative_to(target):
+                        raise SemgrepUnavailable(f"semgrep check skipped: unsafe path {path!r}")
+                    if dest.exists():
+                        # e.g. A.py and a.py on a case-insensitive filesystem
+                        raise SemgrepUnavailable(
+                            f"semgrep check skipped: {path!r} clashes with another file here"
+                        )
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(text, encoding="utf-8", newline="")
+                # ours and empty, so Semgrep's default ignore list (tests/, vendor/, ...)
+                # doesn't apply
+                (target / IGNORE_FILE).write_text("", encoding="utf-8")
+                rule_file.write_text(json.dumps(rule), encoding="utf-8")
+            except OSError as e:
+                raise SemgrepUnavailable(
+                    f"could not stage the files for semgrep ({type(e).__name__})"
+                ) from e
+            # no SEMGREP_* setting of the caller's (rules, excludes, tokens, URLs) reaches the run
+            env = {k: v for k, v in os.environ.items() if not k.upper().startswith("SEMGREP_")}
+            env |= {"SEMGREP_SEND_METRICS": "off", "SEMGREP_ENABLE_VERSION_CHECK": "0"}
             try:
                 # its own session, so a timeout can stop Semgrep's worker processes too
                 proc = subprocess.Popen(
@@ -249,7 +291,11 @@ runner: SemgrepRunner = SubprocessRunner()
 # ---------------------------------------------------------------- evaluate
 
 
-def _locations(out: RunOutput, globs: list[str]) -> list[str] | str:
+def _path(raw: object) -> str:
+    return str(raw).replace("\\", "/").removeprefix("./")
+
+
+def _locations(out: RunOutput, files: Mapping[str, str]) -> list[str] | str:
     """Match locations (`path:line`), or a string saying why there is no answer."""
     try:
         data = json.loads(out.stdout)
@@ -268,10 +314,19 @@ def _locations(out: RunOutput, globs: list[str]) -> list[str] | str:
             return f"semgrep could not check every file ({what or 'error'})"
     if out.returncode != 0:
         return f"semgrep exited with {out.returncode}"
+    paths = data.get("paths")
+    scanned = paths.get("scanned") if isinstance(paths, dict) else None
+    if not isinstance(scanned, list):
+        return "semgrep did not say which files it scanned"
+    seen = {_path(s) for s in scanned}
+    missed = [f for f in files if f not in seen]
+    if missed:
+        # skipped for its extension, size or an ignore rule: no match there proves nothing
+        return f"semgrep did not scan {len(missed)} file(s) ({missed[0]})"
     found: set[tuple[str, int]] = set()
     for r in data.get("results") or []:
-        path = str(r.get("path", "")).replace("\\", "/").removeprefix("./")
-        if any(matches(g, path) for g in globs):
+        path = _path(r.get("path", ""))
+        if path in files:
             found.add((path, int((r.get("start") or {}).get("line", 0))))
     return [f"{path}:{line}" for path, line in sorted(found)]
 
@@ -284,13 +339,22 @@ def _unparsed_python(files: Mapping[str, str]) -> str | None:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     ast.parse(text)
-            except (SyntaxError, ValueError):
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
                 return path
     return None
 
 
 def evaluate(params: Mapping[str, Any], tree: Tree, using: SemgrepRunner | None = None) -> Result:
-    p = parse(params)
+    """Never raises: whatever goes wrong is `unknown`, and unknown never flags."""
+    try:
+        return _evaluate(parse(params), tree, using or runner)
+    except SemgrepUnavailable as e:
+        return Result(Truth.UNKNOWN, str(e))
+    except Exception as e:
+        return Result(Truth.UNKNOWN, f"semgrep check failed ({type(e).__name__}: {e})"[:200])
+
+
+def _evaluate(p: SemgrepParams, tree: Tree, using: SemgrepRunner) -> Result:
     files = select_files(tree, p.globs)
     if files is None:
         return Result(Truth.UNKNOWN, TOO_MANY)
@@ -300,10 +364,7 @@ def evaluate(params: Mapping[str, Any], tree: Tree, using: SemgrepRunner | None 
         # Semgrep's Python parser recovers from some syntax errors without reporting them
         found = f"{broken} does not parse"
     elif files:
-        try:
-            found = _locations((using or runner).run(build_rule(p), files), p.globs)
-        except SemgrepUnavailable as e:
-            found = str(e)
+        found = _locations(using.run(build_rule(p), files), files)
     if isinstance(found, str):
         return Result(Truth.UNKNOWN, found)
     value = Truth.TRUE if bool(found) == (p.expect == "present") else Truth.FALSE
