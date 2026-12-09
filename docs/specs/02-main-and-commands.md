@@ -129,6 +129,10 @@ Tests (scripted demo repo):
 - **the comment job never runs PR code:** a PR whose `action.yml`/`src` is replaced by a payload
   that writes a marker file; running a command on it leaves no marker.
 
+Evaluations are saved without an event of their own (an exception to hard rule 3): they are
+derived data, recomputable from git at any time, and the sync's own events (`main.synced`,
+`decision.stale`, `assumption.promoted`) record why they were computed.
+
 No new table or column: `decision.stale`, `main.synced` and the issue link live in the event
 log, which the dashboard already reads for a decision's history. Exposing the stale cause on the
 API (`stale_commit`, `stale_issue_url`) is the item left to #36 in decision 0007; it is a
