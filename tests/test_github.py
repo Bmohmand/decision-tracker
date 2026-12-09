@@ -8,6 +8,7 @@ import json
 import subprocess
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -20,9 +21,17 @@ SHA = "a" * 40
 TOKEN = "ghs_secret_token"
 
 
+@dataclass
+class Err:
+    code: int
+    headers: dict[str, str] = field(default_factory=dict)
+    body: Any = None
+
+
 class FakeOpener:
-    """Answers by URL path (after /repos/o/r/). An int answer is an HTTP error, an exception is
-    raised, anything else is the JSON body. Keeps the requests it saw."""
+    """Answers by URL path (after /repos/o/r/). An int answer is an HTTP error, an `Err` is an
+    HTTP error with headers and a body, an exception is raised, anything else is the JSON body.
+    Keeps the requests it saw."""
 
     def __init__(self, answers: dict[str, Any] | None = None, default: Any = None) -> None:
         self.answers = answers or {}
@@ -34,7 +43,13 @@ class FakeOpener:
         path = fullurl.full_url.removeprefix(f"{gh.API}/repos/o/r/").split("?")[0]
         answer = self.answers.get(path, self.default)
         if isinstance(answer, int):
-            raise urllib.error.HTTPError(fullurl.full_url, answer, "no", Message(), io.BytesIO())
+            answer = Err(answer)
+        if isinstance(answer, Err):
+            headers = Message()
+            for k, v in answer.headers.items():
+                headers[k] = v
+            body = io.BytesIO(json.dumps(answer.body).encode() if answer.body else b"")
+            raise urllib.error.HTTPError(fullurl.full_url, answer.code, "no", headers, body)
         if isinstance(answer, Exception):
             raise answer
         body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
@@ -90,11 +105,25 @@ def test_the_cap_stops_calls(capsys: pytest.CaptureFixture[str]) -> None:
     assert err.count("\n") == 1 and "DT_GITHUB_MAX reached (2 calls)" in err
 
 
-@pytest.mark.parametrize("code", [403, 429])
+RATE_LIMITS = [
+    Err(429),
+    Err(403, {"X-RateLimit-Remaining": "0"}, {"message": "API rate limit exceeded"}),
+    Err(403, {"x-ratelimit-remaining": "0"}),
+    Err(403, {"Retry-After": "60"}),
+    Err(
+        403,
+        {"x-ratelimit-remaining": "4000"},
+        {"message": "You have exceeded a secondary rate limit"},
+    ),
+]
+
+
+@pytest.mark.parametrize("err", RATE_LIMITS)
 def test_a_rate_limit_mid_run_stops_calls_without_raising(
-    code: int, capsys: pytest.CaptureFixture[str]
+    err: Err, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    opener = FakeOpener({"issues/1": {"title": "ok"}, "issues/2": code}, default=[{"n": 1}])
+    code = err.code
+    opener = FakeOpener({"issues/1": {"title": "ok"}, "issues/2": err}, default=[{"n": 1}])
     c = client(opener)
     assert c.issue(1) == {"title": "ok"}
     assert c.issue(2) is None
@@ -104,6 +133,33 @@ def test_a_rate_limit_mid_run_stops_calls_without_raising(
     assert len(opener.requests) == 2
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and f"HTTP {code}" in err and TOKEN not in err
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        Err(403),  # no headers, no body
+        Err(
+            403,
+            {"x-ratelimit-remaining": "4999"},
+            {
+                "message": "Resource not accessible by integration",
+                "documentation_url": "https://docs.github.com/rest#rate-limiting",
+            },
+        ),
+        Err(403, {"x-ratelimit-remaining": "4999"}, ["not", "a", "dict"]),
+    ],
+)
+def test_a_permission_403_answers_empty_and_the_run_goes_on(
+    err: Err, capsys: pytest.CaptureFixture[str]
+) -> None:
+    opener = FakeOpener({"issues/5": err}, default=[{"number": 7}])
+    c = client(opener)
+    assert c.issue(5) is None and c.issue(5) is None  # empty, and cached like a 404
+    assert not c.stopped and c.available
+    assert c.pulls_for_commit(SHA) == [{"number": 7}]
+    assert len(opener.requests) == 2
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize(
@@ -149,6 +205,14 @@ def test_redirects_are_not_followed() -> None:
         ("https://x-access-token:abc@github.com/o/r.git/", "o/r"),
         ("git@github.com:o/my.repo.git", "o/my.repo"),
         ("ssh://git@github.com/o/r.git\n", "o/r"),
+        ("ssh://git@github.com:22/o/r.git", "o/r"),
+        ("https://GitHub.com/o/r", "o/r"),
+        ("https://github.com:443/o/r.git", "o/r"),
+        ("org-1@github.com:o/r.git", "o/r"),
+        ("git@GITHUB.COM:o/r", "o/r"),
+        ("git@github.com:22/o/r.git", None),  # scp form has no port: "22/o" then "/r" is junk
+        ("git@github.com/o/r.git", None),  # neither scp nor ssh://
+        ("ssh://git@github.com.evil.test/o/r.git", None),
         ("https://gitlab.com/o/r.git", None),
         ("https://github.com.evil.test/o/r.git", None),
         ("https://github.com/o/r/extra", None),
@@ -169,6 +233,7 @@ def _repo(tmp_path: Path, remote: str | None) -> Path:
 def test_repo_id_from_env_then_origin(tmp_path: Path) -> None:
     repo = _repo(tmp_path, "git@github.com:o/from-remote.git")
     assert gh.repo_id(repo, {"DT_REPO_ID": "o/from-env"}) == "o/from-env"
+    assert gh.repo_id(repo, {"DT_REPO_ID": "o/from-env.git"}) == "o/from-env"
     assert gh.repo_id(repo, {"DT_REPO_ID": "local/../x y"}) is None  # set but not owner/name
     assert gh.repo_id(repo, {}) == "o/from-remote"
 
@@ -209,7 +274,18 @@ def test_the_fake_is_a_github_and_records_lookups() -> None:
     assert len(fake.issue_comments(7)) == 20
     assert fake.issue(12) == {"title": "why"} and fake.issue(13) is None
     assert isinstance(fake, gh.FakeGitHub) and fake.asked[0] == ("commit", SHA)
-    assert len(fake.asked) == 6
+    assert len(fake.asked) == 6 and fake.available
+    real: gh.GitHub = client(FakeOpener())  # the real client is a GitHub too
+    assert real.available
+
+
+def test_the_fake_can_stop_mid_run() -> None:
+    fake = gh.FakeGitHub(pulls={SHA: [{"number": 7}]}, issues={12: {"title": "why"}}, stop_after=2)
+    assert fake.pulls_for_commit(SHA) == [{"number": 7}] and fake.available
+    assert fake.issue(12) == {"title": "why"} and not fake.available
+    assert fake.pulls_for_commit(SHA) == [] and fake.issue(12) is None
+    assert fake.review_comments(7) == [] and fake.issue_comments(7) == []
+    assert len(fake.asked) == 6  # lookups after the stop are still recorded
 
 
 @pytest.mark.parametrize("code", [401, 301, 302])
