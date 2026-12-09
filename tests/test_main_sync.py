@@ -210,6 +210,36 @@ def test_not_a_decision_survives_a_push_that_touches_its_file(world) -> None:
     assert "decision.reactivated" not in {e.type for e in store.decision_events(fastapi.id)}
 
 
+def test_not_a_decision_follows_its_line_through_renames(world) -> None:
+    """A rename gives the line a new id; the rejection has to move with it, there and back."""
+    work, store, _ = world
+
+    def fastapi() -> dict[str, str]:
+        ds = store.list_decisions(REPO)
+        return {d.path: d.status for d in ds if d.snippet.startswith("fastapi==")}
+
+    [first] = [d for d in store.list_decisions(REPO) if d.snippet.startswith("fastapi==")]
+    store.set_approval(first.id, "NoahSabb", Approval.REJECTED)
+    _git(work, "checkout", "-q", "main")
+    _git(work, "mv", "requirements.txt", "requirements-prod.txt")
+    _git(work, "commit", "-qm", "Rename the requirements file")
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    assert fastapi() == {"requirements.txt": "superseded", "requirements-prod.txt": "retired"}
+    assert not r.reactivated
+
+    req = work / "requirements-prod.txt"
+    req.write_text(req.read_text() + "# unrelated\n")
+    _git(work, "commit", "-qam", "Unrelated edit")
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    assert fastapi()["requirements-prod.txt"] == "retired" and not r.reactivated
+
+    _git(work, "mv", "requirements-prod.txt", "requirements.txt")
+    _git(work, "commit", "-qm", "Rename it back")
+    r = main_sync.sync(store, work, REPO, "main", sender="Bmohmand")
+    assert fastapi() == {"requirements.txt": "retired", "requirements-prod.txt": "superseded"}
+    assert not r.reactivated and "pending" not in fastapi().values()
+
+
 def test_editing_only_the_comment_supersedes_instead_of_duplicating(world) -> None:
     work, store, _ = world
     client = work / "payments" / "client.py"

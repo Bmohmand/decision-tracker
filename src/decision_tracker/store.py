@@ -349,7 +349,10 @@ class Store:
         for e in self.events(repo):
             if e.type == "decision.approval":
                 last[e.payload["id"]] = e.payload.get("approval") == Approval.REJECTED.value
-            elif e.type in ("decision.resolved", "decision.reactivated", "decision.moved"):
+            elif e.type == "decision.moved":  # a rename carries the rejection to the new id
+                last[e.payload["superseded_by"]] = last.get(e.payload["id"], False)
+                last[e.payload["id"]] = False
+            elif e.type in ("decision.resolved", "decision.reactivated"):
                 last[e.payload["id"]] = False
         retired = {d.id for d in self.list_decisions(repo) if d.status == "retired"}
         return {i for i, rejected in last.items() if rejected} & retired
