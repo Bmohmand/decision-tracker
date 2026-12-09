@@ -18,24 +18,33 @@ function checkText(a: Assumption): string {
 const SEMGREP_CLAUSES = ["pattern", "pattern-not", "pattern-inside", "pattern-not-inside"];
 
 /** A semgrep check as lines of text: language, globs, expect, then one pattern clause per line
- *  (spec 05). Rendered as text in a code block, so React escapes whatever a pattern holds. */
-function semgrepLines(p: Record<string, unknown>): string[] {
-  const text = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
-  const list = (v: unknown) => (Array.isArray(v) ? v : []);
-  const lines = [
-    `language: ${text(p.language)}`,
-    `globs: ${list(p.globs).map(text).join(", ")}`,
-    `expect: ${text(p.expect)}`,
-  ];
-  if (typeof p.pattern === "string") lines.push(`pattern: ${p.pattern}`);
+ *  (spec 05). Rendered as text in a code block, so React escapes whatever a pattern holds.
+ *  Null for params that are not the shape the API stores: those get the generic rendering. */
+function semgrepLines(p: Record<string, unknown>): string[] | null {
+  const strings = (v: unknown): v is string[] =>
+    Array.isArray(v) && v.every((x) => typeof x === "string");
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  if (typeof p.language !== "string" || typeof p.expect !== "string") return null;
+  if (!strings(p.globs) || p.globs.length === 0) return null;
+  const clauses: string[] = [];
+  if (typeof p.pattern === "string") clauses.push(`pattern: ${p.pattern}`);
   for (const clause of list(p.patterns)) {
-    const c: Record<string, unknown> = typeof clause === "object" && clause !== null ? clause : {};
+    const c: Record<string, unknown> =
+      typeof clause === "object" && clause !== null ? { ...clause } : {};
     for (const key of SEMGREP_CLAUSES) {
-      if (typeof c[key] === "string") lines.push(`${key}: ${c[key]}`);
+      if (typeof c[key] === "string") clauses.push(`${key}: ${c[key]}`);
     }
   }
-  for (const alt of list(p["pattern-either"])) lines.push(`pattern-either: ${text(alt)}`);
-  return lines;
+  for (const alt of list(p["pattern-either"])) {
+    if (typeof alt === "string") clauses.push(`pattern-either: ${alt}`);
+  }
+  if (clauses.length === 0) return null;
+  return [
+    `language: ${p.language}`,
+    `globs: ${p.globs.join(", ")}`,
+    `expect: ${p.expect}`,
+    ...clauses,
+  ];
 }
 
 function AssumptionCard({ a, flag, back }: {
@@ -43,6 +52,7 @@ function AssumptionCard({ a, flag, back }: {
   flag: FlagRecord | undefined;
   back: string;
 }) {
+  const semgrep = a.check_type === "semgrep" ? semgrepLines(a.check_params ?? {}) : null;
   const pending = a.status === "pending";
   const broken = !pending && (flag !== undefined || a.value === "false");
   // false on main is BROKEN; false only in an open PR says which PR
@@ -80,7 +90,7 @@ function AssumptionCard({ a, flag, back }: {
         {a.check_type ? (
           <>
             check{" "}
-            {a.check_type === "semgrep" ? (
+            {semgrep ? (
               <>
                 <code>semgrep</code>
                 <pre
@@ -88,7 +98,7 @@ function AssumptionCard({ a, flag, back }: {
                   className="my-1.5 overflow-x-auto rounded-md border border-line bg-soft px-3 py-2 text-ink"
                 >
                   <code className="bg-transparent! p-0!">
-                    {semgrepLines(a.check_params ?? {}).join("\n")}
+                    {semgrep.join("\n")}
                   </code>
                 </pre>
               </>

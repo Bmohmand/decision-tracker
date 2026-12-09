@@ -226,11 +226,22 @@ def cmd_db_status(args: argparse.Namespace) -> int:
     return 3
 
 
+class NotJSON(ValueError):
+    """The `{...}` params of a check did not parse as JSON."""
+
+
 def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     """`dependency:botocore<1.31` or `<type>:{json params}`, e.g.
     `symbol:{"file": "payments/client.py", "qualname": "refund"}` or
     `semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent",
-    "pattern": "eval(...)"}` (spec 05)."""
+    "pattern": "eval(...)"}` (spec 05). Raises ValueError and nothing else, whatever the text."""
+    try:
+        return _parse_check(spec)
+    except RecursionError:
+        raise ValueError("the params are nested too deeply") from None
+
+
+def _parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     kind_s, sep, rest = spec.partition(":")
     try:
         kind = ac.CheckKind(kind_s.strip())
@@ -244,7 +255,7 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
         try:
             params = json.loads(rest)
         except json.JSONDecodeError as e:
-            raise ValueError(f"the params are not valid JSON ({e})") from e
+            raise NotJSON(f"the params are not valid JSON ({e})") from e
         if not isinstance(params, dict):
             raise ValueError("check params must be a JSON object")
     elif kind is ac.CheckKind.DEPENDENCY:
