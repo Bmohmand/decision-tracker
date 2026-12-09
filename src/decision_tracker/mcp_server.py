@@ -66,8 +66,8 @@ def _brief(d: Decision) -> dict[str, Any]:
 @mcp.tool
 def get_decisions(path: str) -> list[dict[str, Any]]:
     """Decisions that apply to a file: ones in that file, module-level ones for its folder
-    and repo-level ones. Call this
-    before editing a file so you know which choices were deliberate."""
+    and repo-level ones. Call this before editing a file so you know which choices were
+    deliberate."""
     out = []
     for d in _known():
         if pipeline.applies_to(d, path):
@@ -158,6 +158,8 @@ def propose_assumption(
             kind, params = cli.parse_check(check)
         except ValueError as e:
             return {"error": f"bad check: {e}"}
+        if kind is ac.CheckKind.DECISION:  # the store resolver comes to MCP in 03-4
+            return {"error": "decision: checks can't be proposed over MCP yet (#82); use dt assume"}
         result = ac.evaluate(kind, params, git.GitTree(root, commit))
         if result.value is not ac.Truth.TRUE:
             return {
