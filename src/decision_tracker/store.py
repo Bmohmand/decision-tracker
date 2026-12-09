@@ -358,6 +358,7 @@ class Store:
                         "from": old.scope_path,
                         "to": new.scope_path,
                         "status": old.status,
+                        "approved_by": old.approved_by,
                     },
                 )
             )

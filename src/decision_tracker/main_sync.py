@@ -64,11 +64,13 @@ def _is_ancestor(repo: Path, a: str, b: str) -> bool:
     return proc.returncode == 0
 
 
-def _same_thing(old: Decision, new: Decision) -> bool:
+def _same_thing(old: Decision, new: Decision, renamed: dict[str, str] | None = None) -> bool:
     """Is `new` the same decision changed (urllib3<2 -> urllib3==2.2.3), not a different one?
     Pins match on package, tuning constants on name, the rest on enclosing symbol; a file- or
     module-level marker has none, so a changed one is retired rather than superseded."""
-    if old.path != new.path or old.kind is not new.kind:
+    # a file renamed in the same push counts as the same file
+    same_file = old.path == new.path or (renamed or {}).get(old.path) == new.path
+    if not same_file or old.kind is not new.kind:
         return False
     if old.kind is DecisionKind.VERSION_PIN and old.check and new.check:
         return old.check.params.get("package") == new.check.params.get("package")
@@ -106,6 +108,8 @@ def sync(
     known = {d.id: d for d in store.list_decisions(repo_id)}
     new: list[Decision] = []
     seen: set[str] = set()  # ids detected at `to` on the changed paths
+    rename_targets = set(renamed.values())
+    revived: list[Decision] = []  # closed decisions back on a rename target: moved, see below
     for path in changed:
         text = git.show_file(repo, to, path)
         if text is None:
@@ -115,8 +119,13 @@ def sync(
             old = known.get(d.id)
             if old is not None:
                 # a revert brings back a line whose decision was superseded or retired
-                if old.status in ("superseded", "retired") and store.reactivate(d.id, to):
-                    result.reactivated.append(d.id)
+                if old.status in ("superseded", "retired"):
+                    if path in rename_targets:
+                        # renamed back (a -> b, then b -> a): the live decision on the other
+                        # path moves onto this id below, rather than this one coming back bare
+                        revived.append(old)
+                    elif store.reactivate(d.id, to):
+                        result.reactivated.append(d.id)
                 continue
             reasons.find_reason(repo, d, text, rev=to)
             d.check = checks.build_and_validate(repo, d)
@@ -129,6 +138,7 @@ def sync(
         result.recorded = [d.id for d in new]
     changed_set = set(changed)
     context = {"commit": to, "merged_prs": sorted(merged)}
+    moved_onto: set[str] = set()
     for d in known.values():
         if d.path not in changed_set or d.status in ("superseded", "retired"):
             continue
@@ -137,7 +147,7 @@ def sync(
         same = next(
             (
                 n
-                for n in new
+                for n in [*new, *revived]
                 if n.path == renamed.get(d.path)
                 and n.kind is d.kind
                 and n.snippet.strip() == d.snippet.strip()
@@ -146,6 +156,7 @@ def sync(
         )
         if same and store.move_decision(d.id, same.id, to):
             result.moved.append((d.id, same.id))
+            moved_onto.add(same.id)
             continue
         # changed: its anchor check fails, or its line isn't there as it was (only the comment
         # on it changed, say), which would otherwise leave two decisions for one line
@@ -156,13 +167,17 @@ def sync(
             continue
         if sender is None:
             continue  # no login to answer with: leave it for a human
-        replacement = next((n for n in new if _same_thing(d, n)), None)
+        replacement = next((n for n in new if _same_thing(d, n, renamed)), None)
         if replacement:
             store.resolve(d.id, "supersede", sender, superseded_by=replacement.id, context=context)
             result.superseded.append((d.id, replacement.id))
         elif gone:
             store.resolve(d.id, "retire", sender, context=context)
             result.retired.append(d.id)
+
+    for old in revived:
+        if old.id not in moved_onto and store.reactivate(old.id, to):
+            result.reactivated.append(old.id)
 
     # step 3: promote human-approved pending assumptions that hold on main and belong here
     heads = set(merged.values())
@@ -219,6 +234,9 @@ def stale_items(store: Store, repo_id: str) -> list[StaleItem]:
     for e in store.events(repo_id):
         if e.type == "decision.stale":
             last[e.payload["id"]] = e.payload
+        elif e.type == "decision.moved" and e.payload["id"] in last:
+            # a stale decision whose file was renamed stays stale under its new id
+            last[e.payload["superseded_by"]] = last[e.payload["id"]]
     out = []
     for d in store.list_decisions(repo_id):
         p = last.get(d.id)
