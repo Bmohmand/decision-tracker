@@ -20,6 +20,7 @@ from decision_tracker.store import Store
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "acme/payments"
 GET = "requests.get(...)"
+CLIENT = "payments/client.py"
 
 
 def check(globs: str, expect: str = "absent", language: str = "python") -> dict[str, Any]:
@@ -132,16 +133,178 @@ def test_a_failure_makes_unknown_only_the_rules_it_concerns() -> None:
 
 
 def test_a_file_only_another_language_scanned_is_not_scanned_for_this_rule() -> None:
-    checks = {1: check("bin/*"), 2: check("bin/*", language="generic")}
-    out = output(
-        {2: [("bin/deploy", 1)]}, ["bin/deploy"], seen={"python": [], "generic": ["bin/deploy"]}
-    )
+    checks = {1: check("payments/*.py"), 2: check("payments/*.py", language="generic")}
+    hit = [(CLIENT, 2)]
+    out = output({2: hit}, [CLIENT], seen={"python": [], "generic": [CLIENT]})
     fake = sg.FakeRunner(out)
     got = sg.evaluate_many(checks, MemoryTree(files()), fake)
     assert (got[1].value, got[2].value) == (Truth.UNKNOWN, Truth.FALSE)
-    assert got[1].detail == "semgrep did not scan 1 file(s) (bin/deploy)"
+    assert got[1].detail == "semgrep did not scan 1 file(s) (payments/client.py)"
     ids = [r["id"] for r in fake.calls[0][0]["rules"]]
     assert ids == ["dt-a1", "dt-a2", "dt-seen-generic", "dt-seen-python"]
+    # a match is evidence, also against a file the rule's language did not scan
+    tree = {**files(), "payments/other.py": "x = 1\n"}
+    out = output({1: hit, 2: hit}, sorted(tree), seen={"python": [CLIENT], "generic": sorted(tree)})
+    got = sg.evaluate_many(checks, MemoryTree(tree), sg.FakeRunner(out))
+    assert (got[1].value, got[1].detail) == (
+        Truth.FALSE,
+        "semgrep matched at payments/client.py:2 (expect absent; 1 file(s) not checked)",
+    )
+
+
+# ------------------------------------------- what the review of #103 gave one rule, per rule
+
+
+class Blobs(MemoryTree):
+    """A tree where `web/blob.js` is not text, like a binary file in a GitTree."""
+
+    def read(self, path: str) -> str | None:
+        return None if path == "web/blob.js" else super().read(path)
+
+
+def alone(params: dict[str, Any], tree: dict[str, str], runner: Any) -> ac.Result:
+    return sg.evaluate(params, Blobs(tree), runner)
+
+
+def test_a_match_is_evidence_for_each_rule_of_a_batch() -> None:
+    """A broken or unreadable file must not turn a rule's real match into unknown (a PR could
+    hide its own STALE flag by adding one), and must not cost any other rule its answer."""
+    tree = {
+        **files(),
+        "payments/zz_broken.py": "def f(:\n    requests.get(url)\n",
+        "billing/zz_broken.py": "def g(:\n",
+        "web/blob.js": "",
+    }
+    checks = {
+        1: check("payments/*.py"),
+        2: check("payments/*.py", "present"),
+        3: check("billing/*.py"),
+        4: check("web/*.js", language="javascript"),
+        5: check("billing/job.py"),
+    }
+    fake = Whole(sg.SemgrepUnavailable("unused"))
+    got = sg.evaluate_many(checks, Blobs(tree), fake)
+    said = "semgrep matched at payments/client.py:2 (expect {}; 1 file(s) not checked)"
+    assert (got[1].value, got[1].detail) == (Truth.FALSE, said.format("absent"))
+    assert (got[2].value, got[2].detail) == (Truth.TRUE, said.format("present"))
+    # no match, and a file of its own that was not checked: no answer
+    assert (got[3].value, got[3].detail) == (Truth.UNKNOWN, "billing/zz_broken.py does not parse")
+    assert (got[4].value, got[4].detail) == (
+        Truth.UNKNOWN,
+        "web/blob.js is not readable as UTF-8 text",
+    )
+    # the broken file under billing/ is not one of rule 5's
+    assert got[5].detail == "semgrep no match under billing/job.py (expect absent)"
+    # one run; the files that can't be checked are staged for no rule
+    [(_, staged)] = fake.calls
+    assert staged == ["billing/job.py", CLIENT, "web/app.js"]
+    # each rule's answer is the one it gets alone
+    for k, params in checks.items():
+        assert got[k] == alone(params, tree, Whole(sg.SemgrepUnavailable("unused"))), k
+
+
+def test_a_per_file_error_from_semgrep_is_a_gap_only_for_a_rule_with_no_match() -> None:
+    tree = {**files(), "payments/api.py": "x = 1\n"}
+    checks = {1: check("payments/*.py"), 2: check("payments/api.py"), 3: check("billing/*.py")}
+    warn = {"level": "warn", "type": "Syntax error", "path": "payments/api.py"}
+    scanned = ["billing/job.py", "payments/api.py", CLIENT]
+    fake = sg.FakeRunner(output({1: [(CLIENT, 2)]}, scanned, errors=[warn]))
+    got = sg.evaluate_many(checks, MemoryTree(tree), fake)
+    assert (got[1].value, got[1].detail) == (
+        Truth.FALSE,
+        "semgrep matched at payments/client.py:2 (expect absent; 1 file(s) not checked)",
+    )
+    assert got[2].value is Truth.UNKNOWN and "Syntax error payments/api.py" in got[2].detail
+    assert got[3].value is Truth.TRUE and len(fake.calls) == 1  # a gap is no reason to run again
+    # a file Semgrep did not scan works the same way
+    fake = sg.FakeRunner(output({1: [(CLIENT, 2)]}, ["billing/job.py", CLIENT]))
+    got = sg.evaluate_many(checks, MemoryTree(tree), fake)
+    assert [got[k].value for k in (1, 2, 3)] == [Truth.FALSE, Truth.UNKNOWN, Truth.TRUE]
+    assert got[2].detail == "semgrep did not scan 1 file(s) (payments/api.py)"
+    # an error for a path that is not ours can't be attributed: a gap for every rule
+    odd = {"level": "warn", "type": "Syntax error", "path": "elsewhere.py"}
+    fake = sg.FakeRunner(output({1: [(CLIENT, 2)]}, scanned, errors=[odd]))
+    got = sg.evaluate_many(checks, MemoryTree(tree), fake)
+    assert [got[k].value for k in (1, 2, 3)] == [Truth.FALSE, Truth.UNKNOWN, Truth.UNKNOWN]
+    # a match never outweighs an error exit, or an error that names the rule itself
+    bad = {"level": "error", "type": "Rule parse error", "rule_id": "dt-a1"}
+    fake = sg.FakeRunner(output({1: [(CLIENT, 2)]}, scanned, errors=[bad]))
+    assert sg.evaluate_many(checks, MemoryTree(tree), fake)[1].value is Truth.UNKNOWN
+
+
+def test_each_rule_of_a_batch_selects_by_its_own_language() -> None:
+    """`payments/**` with a README in it is not unknown forever, in a batch either; and a file
+    another rule stages is never one of this rule's."""
+    tree = {**files(), "payments/README.md": "requests.get(url)\n", "payments/run": "x\n"}
+    checks = {
+        1: check("payments/**", "present"),
+        2: check("payments/**", language="generic"),
+        3: check("payments/**", language="javascript"),
+        4: {**check("payments/**", "present"), "pattern": "requests.post(...)"},
+    }
+    everything = ["payments/README.md", CLIENT, "payments/run"]
+    # Semgrep "matches" every rule in the README: only the generic rule has that file
+    hits = {k: [("payments/README.md", 1)] for k in checks}
+    hits[1] = [*hits[1], (CLIENT, 2)]
+    fake = sg.FakeRunner(output(hits, everything, seen={"python": [CLIENT], "generic": everything}))
+    got = sg.evaluate_many(checks, MemoryTree(tree), fake)
+    assert got[1].detail == "semgrep matched at payments/client.py:2 (expect present)"
+    assert got[2].detail == "semgrep matched at payments/README.md:1 (expect absent)"
+    # nothing of its language under the globs: no rule in the run, no match
+    assert got[3].detail == "semgrep no match under payments/** (expect absent)"
+    assert got[4].detail == "semgrep no match under payments/** (expect present)"
+    [(config, staged)] = fake.calls
+    assert [r["id"] for r in config["rules"] if r["id"].startswith("dt-a")] == [
+        "dt-a1",
+        "dt-a2",
+        "dt-a4",
+    ]
+    assert sorted(staged) == everything
+
+
+def test_python_that_does_not_parse_is_never_a_python_rules_file() -> None:
+    """Semgrep's Python parser recovers from some syntax errors and would report the call
+    inside. A generic rule stages the file; a match of the Python rule there is dropped."""
+    broken = "payments/zz_broken.py"
+    tree = {**files(), broken: "def f(:\n    requests.get(url)\n"}
+    checks = {1: check("payments/*.py", "present"), 2: check("payments/*", language="generic")}
+    both = [CLIENT, broken]
+    partial = {"level": "warn", "type": "PartialParsing", "path": broken}
+    fake = sg.FakeRunner(
+        output(
+            {1: [(broken, 2)], 2: [(broken, 2)]},
+            both,
+            errors=[partial],
+            seen={"python": both, "generic": both},
+        )
+    )
+    got = sg.evaluate_many(checks, MemoryTree(tree), fake)
+    assert (got[1].value, got[1].detail) == (Truth.UNKNOWN, f"{broken} does not parse")
+    # the generic rule matched there, and its match is evidence despite the warning
+    assert (got[2].value, got[2].detail) == (
+        Truth.FALSE,
+        f"semgrep matched at {broken}:2 (expect absent; 1 file(s) not checked)",
+    )
+    assert sorted(fake.calls[0][1]) == both
+    assert got[1] == alone(checks[1], tree, sg.FakeRunner(output({}, [CLIENT])))
+
+
+def test_a_whole_failure_keeps_the_end_of_stderr_for_every_rule() -> None:
+    checks, tree_files = two()
+    fake = sg.FakeRunner(sg.RunOutput(2, "Traceback ...", stderr="fatal: rule exploded"))
+    got = sg.evaluate_many(checks, MemoryTree(tree_files), fake)
+    assert {r.detail for r in got.values()} == {
+        "semgrep gave no JSON output (exit 2); stderr: fatal: rule exploded"
+    }
+    assert len(fake.calls) == 3  # the batch, then each rule alone, which says the same
+    # a rule Semgrep rejects by name has it too
+    bad = {"level": "error", "type": "Rule parse error", "rule_id": "dt-a2"}
+    both = [CLIENT, "web/app.js", HOSTILE]
+    doc = output({}, both, errors=[bad], seen={"python": both, "javascript": both}).stdout
+    fake = sg.FakeRunner(sg.RunOutput(0, doc, stderr="Invalid pattern"))
+    got = sg.evaluate_many(checks, MemoryTree(tree_files), fake)
+    assert got[1].value is Truth.TRUE
+    assert got[2].detail.endswith("(Rule parse error); stderr: Invalid pattern")
 
 
 def test_the_file_cap_is_counted_per_rule(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -198,7 +361,11 @@ class Whole:
             self.now += self.seconds
             raise self.error
         hits = [(path, 2) for path, text in files.items() if "requests.get(" in text]
-        return output({r["id"]: hits for r in rule["rules"]}, sorted(files))
+        every = [(path, 1) for path in files]  # our per-language rules report every file
+        return output(
+            {r["id"]: every if r["id"].startswith(sg.SEEN_ID) else hits for r in rule["rules"]},
+            sorted(files),
+        )
 
 
 def two() -> tuple[dict[int, dict[str, Any]], dict[str, str]]:
@@ -232,6 +399,66 @@ def test_a_batch_that_fails_as_a_whole_is_run_again_rule_by_rule(error: Exceptio
     assert all("paths" not in rule for rules, _ in fake.calls[1:] for rule in rules.values())
     # the tree keeps the final per-rule results: no run for a second caller
     assert sg.evaluate_many(checks, tree, fake) == got and len(fake.calls) == 3
+
+
+def test_a_rule_run_alone_after_a_failed_batch_keeps_every_guarantee() -> None:
+    """The rule-by-rule runs map their result like any other run: only the rule's own files,
+    by its language; a match is evidence; no match with a file not checked is unknown."""
+    checks = {
+        1: check("payments/**"),
+        2: check("billing/**"),
+        3: check("web/*.js", language="javascript"),
+    }
+    tree_files = {
+        **files(),
+        HOSTILE: "fetch(1)\n",
+        "payments/README.md": "requests.get(url)\n",
+        "payments/zz_broken.py": "def f(:\n",
+        "billing/zz_broken.py": "def g(:\n",
+    }
+    fake = Whole(sg.SemgrepUnavailable("semgrep timed out after 30 s"))
+    got = sg.evaluate_many(checks, MemoryTree(tree_files), fake)
+    assert (got[1].value, got[1].detail) == (
+        Truth.FALSE,
+        "semgrep matched at payments/client.py:2 (expect absent; 1 file(s) not checked)",
+    )
+    assert (got[2].value, got[2].detail) == (Truth.UNKNOWN, "billing/zz_broken.py does not parse")
+    assert (got[3].value, got[3].detail) == (Truth.UNKNOWN, "semgrep timed out after 30 s")
+    assert [staged for _, staged in fake.calls] == [
+        ["billing/job.py", CLIENT, "web/app.js", HOSTILE],
+        [CLIENT],
+        ["billing/job.py"],
+        ["web/app.js", HOSTILE],
+    ]
+    for k in (1, 2):
+        assert got[k] == alone(checks[k], tree_files, Whole(sg.SemgrepUnavailable("unused"))), k
+
+
+def test_a_refused_windows_binary_is_refused_once_for_the_whole_batch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On Windows, a `semgrep` found in the current directory (a checkout) is never run: not
+    for the batch, and not rule by rule afterwards."""
+    monkeypatch.delenv("DT_SEMGREP_BIN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sg.sys, "platform", "win32")
+    looked: list[str] = []
+
+    def which(name: str) -> str:
+        looked.append(name)
+        return str(tmp_path / f"{name}.bat")
+
+    def never(*args: Any, **kw: Any) -> None:
+        raise AssertionError("semgrep was started")
+
+    monkeypatch.setattr(sg.shutil, "which", which)
+    monkeypatch.setattr(sg.subprocess, "Popen", never)
+    checks, tree_files = two()
+    got = sg.evaluate_many(checks, MemoryTree(tree_files), sg.SubprocessRunner())
+    assert {r.value for r in got.values()} == {Truth.UNKNOWN}
+    for r in got.values():
+        assert r.detail.startswith(f"refusing {tmp_path / 'semgrep.bat'}: found in the current")
+    assert looked == ["semgrep"]  # no rule-by-rule runs: they would find the same file
 
 
 def test_an_error_exit_costs_only_the_rule_it_names() -> None:
@@ -360,7 +587,6 @@ def _pin(
     return a
 
 
-CLIENT = "payments/client.py"
 CALL = '\n\ndef status() -> int:\n    return requests.get("https://api.example-pay.com/up"{}).status_code\n'
 
 
@@ -734,3 +960,51 @@ def test_real_semgrep_a_rejected_rule_or_a_file_clash_costs_only_its_own_rule(
     got = sg.evaluate_many({1: check("a/*.py"), 2: check("b/*.py")}, tree, real)
     assert (got[1].value, got[1].detail) == answer
     assert got[2].value is Truth.TRUE or "clashes with another file" in got[2].detail
+
+
+@pytest.mark.semgrep
+@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+def test_real_semgrep_a_broken_file_or_a_readme_costs_no_rule_of_a_batch_its_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The review of #103, in a batch: a file that doesn't parse next to one that matches, and
+    globs wider than the language."""
+    real = _real(monkeypatch)
+    broken = "def f(:\n    requests.get(u)\n"
+    tree_files = {
+        "a/x.py": BARE_GET,
+        "a/zz_broken.py": broken,
+        "a/README.md": "requests.get(u)\n",
+        "b/y.py": "x = 1\n",
+        "b/zz_broken.py": broken,
+        # with the words of both patterns in it, or Semgrep's prefilter skips the file unparsed
+        "c/app.js": "function f( {\n fetch(2); axios.get(1)\n",
+        "c/ok.js": "fetch(1);\n",
+    }
+    fetch = {"language": "javascript", "globs": ["c/**"], "pattern": "fetch(...)"}
+    checks = {
+        1: check("a/**"),
+        2: check("a/**", "present"),
+        3: check("b/**"),
+        4: check("a/**", language="generic"),
+        5: {**fetch, "expect": "present"},
+        6: {**fetch, "expect": "absent", "pattern": "axios.get(...)"},
+        7: check("b/y.py"),
+    }
+    got = sg.evaluate_many(checks, MemoryTree(tree_files), real)
+    assert real.runs == 1
+    said = "semgrep matched at a/x.py:2 (expect {}; 1 file(s) not checked)"
+    assert (got[1].value, got[1].detail) == (Truth.FALSE, said.format("absent"))
+    assert (got[2].value, got[2].detail) == (Truth.TRUE, said.format("present"))
+    # no match in b/, and its broken file could hold one (Semgrep alone would report it)
+    assert (got[3].value, got[3].detail) == (Truth.UNKNOWN, "b/zz_broken.py does not parse")
+    # the generic rule has every file under a/, the README and the broken one too
+    assert got[4].value is Truth.FALSE
+    assert got[4].detail.startswith("semgrep matched at a/README.md:1, a/x.py:2, a/zz_broken.py:2")
+    # JavaScript that Semgrep can't parse is its own report, per file
+    assert got[5].value is Truth.TRUE and got[5].detail.startswith("semgrep matched at c/ok.js:1")
+    assert got[6].value is Truth.UNKNOWN and "c/app.js" in got[6].detail
+    assert got[7].detail == "semgrep no match under b/y.py (expect absent)"
+    # every rule's answer is the one it gets in a run of its own
+    for k, params in checks.items():
+        assert got[k] == sg.evaluate(params, MemoryTree(tree_files), real), k

@@ -4,14 +4,17 @@ Plain code, no LLM. We build the rule from a small allowlist of params; a user's
 passed through. Semgrep runs as a subprocess behind `SemgrepRunner`, on a temporary directory
 holding only the files the globs match, never on a checkout. No registry, no network.
 
-Anything that is not a clean answer (Semgrep missing, a timeout, an error exit, a file it could
-not parse, too many files) is `unknown`, and unknown never flags.
+A match is positive evidence: if any file matches, the answer comes from the matches even when
+other files could not be checked. Otherwise anything that is not a clean answer (Semgrep
+missing, a timeout, an error exit, a file that could not be checked, too many files) is
+`unknown`, and unknown never flags.
 
 All the semgrep checks of one tree share one Semgrep run (`evaluate_many`, spec 05 §1.4): one
-rule per assumption, each failure attributed to the rules it concerns, results cached per tree.
-A run that fails as a whole (a timeout, an error exit, files that can't be staged together) is
-no answer for any rule, so its rules are then run one by one, within a time budget per tree:
-one rule or one file can't make the other checks unknown.
+rule per assumption, each with its own files, its own matches and its own unchecked files, so
+a rule's result is mapped as in a run of its own. Results are cached per tree. A run that fails as
+a whole (a timeout, an error exit, files that can't be staged together) is no answer for any
+rule, so its rules are then run one by one, within a time budget per tree: one rule or one file
+can't make the other checks unknown.
 """
 
 from __future__ import annotations
@@ -58,6 +61,17 @@ DEFAULT_TIMEOUT_S = 30.0
 # timeouts per tree; the rules not reached by then are unknown
 FALLBACK_TIMEOUTS = 4
 TOO_MANY = "too many files for a semgrep check; narrow the globs"
+STDERR_TAIL = 500
+# the extensions Semgrep (1.188) scans for each language; `generic` takes every file
+EXTENSIONS: dict[str, tuple[str, ...]] = {
+    "python": (".py", ".pyi"),
+    "javascript": (".js", ".jsx", ".mjs", ".cjs"),
+    "typescript": (".ts", ".tsx"),
+    "go": (".go",),
+    "java": (".java",),
+    "yaml": (".yaml", ".yml"),
+    "json": (".json",),
+}
 
 _STRICT = ConfigDict(extra="forbid", strict=True)
 Pat = Annotated[str, StringConstraints(min_length=1, max_length=MAX_PATTERN_CHARS)]
@@ -170,29 +184,43 @@ def reads(params: Mapping[str, Any]) -> list[str]:
     return [g for g in globs if isinstance(g, str)] if isinstance(globs, list) else []
 
 
-def select_files(tree: Tree, globs: list[str]) -> dict[str, str] | None:
-    """The files under `globs`, or None past the caps (300 files / 5 MB). A matched file that
-    can't be read as text raises SemgrepUnavailable: leaving it out could hide a match.
+@dataclass
+class Selection:
+    """The files to stage (path → text), and why each other matched file was left out."""
+
+    files: dict[str, str] = field(default_factory=dict)
+    unchecked: list[str] = field(default_factory=list)
+
+
+def select_files(tree: Tree, globs: list[str], language: str = "generic") -> Selection | None:
+    """The files under `globs` with one of `language`'s extensions (any file for `generic`), or
+    None past the caps (300 files / 5 MB). A matched file that can't be read as UTF-8 text is
+    not staged but listed in `unchecked`: no match there would prove nothing.
 
     A repo's own `.semgrepignore` files are never selected, at any level: Semgrep would obey
     them, and a PR could then hide the code a check is about."""
     pats = [glob_re(g) for g in globs]
-    files: dict[str, str] = {}
+    exts = EXTENSIONS.get(language)
+    sel = Selection()
     size = 0
     for path in sorted(tree.paths()):
-        if path.rsplit("/", 1)[-1] == IGNORE_FILE or not any(rx.match(path) for rx in pats):
+        name = path.rsplit("/", 1)[-1]
+        if name == IGNORE_FILE or not any(rx.match(path) for rx in pats):
             continue
+        if exts is not None and not name.endswith(exts):
+            continue  # Semgrep would skip it for this language, so it can't hold a match
         try:
             text = tree.read(path)
         except UnicodeError:
             text = None
         if text is None:
-            raise SemgrepUnavailable(f"{path} is not readable as UTF-8 text")
+            sel.unchecked.append(f"{path} is not readable as UTF-8 text")
+            continue
         size += len(text.encode("utf-8", "replace"))
-        if len(files) >= MAX_FILES or size > MAX_BYTES:
+        if len(sel.files) >= MAX_FILES or size > MAX_BYTES:
             return None
-        files[path] = text
-    return files
+        sel.files[path] = text
+    return sel
 
 
 # ---------------------------------------------------------------- runners
@@ -202,6 +230,7 @@ def select_files(tree: Tree, globs: list[str]) -> dict[str, str] | None:
 class RunOutput:
     returncode: int
     stdout: str
+    stderr: str = ""  # only the last STDERR_TAIL bytes are kept
 
 
 class SemgrepUnavailable(Exception):
@@ -252,13 +281,22 @@ class SubprocessRunner:
         ]
 
     def run(self, rule: Mapping[str, Any], files: Mapping[str, str]) -> RunOutput:
-        name = os.environ.get("DT_SEMGREP_BIN") or "semgrep"
+        configured = os.environ.get("DT_SEMGREP_BIN")
+        name = configured or "semgrep"
         found = shutil.which(name)
         if found is None:
             raise SemgrepMissing(
                 f"{name} is not installed (pip install 'decision-tracker[semgrep]')"
             )
         binary = os.path.abspath(found)  # the run changes directory
+        if not configured and sys.platform == "win32" and _in_cwd(binary):
+            # Windows' which() looks in the current directory before PATH: inside a checkout,
+            # a PR could add semgrep.bat at the root and have it run
+            # (SemgrepMissing: every other run here would find the same file)
+            raise SemgrepMissing(
+                f"refusing {binary}: found in the current directory, not on PATH "
+                "(set DT_SEMGREP_BIN to use it)"
+            )
         with tempfile.TemporaryDirectory(prefix="dt-semgrep-") as tmp:
             root = Path(tmp).resolve()
             target = root / "target"
@@ -295,7 +333,7 @@ class SubprocessRunner:
                     env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
@@ -304,11 +342,24 @@ class SubprocessRunner:
             except OSError as e:
                 raise SemgrepMissing(f"semgrep could not start: {e}") from e
             try:
-                stdout, _ = proc.communicate(timeout=self.timeout)
+                stdout, stderr = proc.communicate(timeout=self.timeout)
             except subprocess.TimeoutExpired as e:
                 _kill(proc)
                 raise SemgrepUnavailable(f"semgrep timed out after {self.timeout:g} s") from e
-        return RunOutput(proc.returncode, stdout)
+        return RunOutput(proc.returncode, stdout or "", _tail(stderr or ""))
+
+
+def _tail(text: str, limit: int = STDERR_TAIL) -> str:
+    """The last `limit` bytes of `text` (UTF-8), stripped."""
+    raw = text.encode("utf-8", "replace")[-limit:]
+    return raw.decode("utf-8", "ignore").strip()
+
+
+def _in_cwd(binary: str) -> bool:
+    try:
+        return Path(binary).resolve().parent == Path.cwd().resolve()
+    except OSError:
+        return True  # can't tell: refuse
 
 
 @dataclass
@@ -336,11 +387,22 @@ def _path(raw: object) -> str:
 
 
 @dataclass
+class Scan:
+    """What one run says for one rule: match locations (`path:line`), and the rule's staged
+    files the run did not check (or that it reported an error for)."""
+
+    found: list[str]
+    unchecked: list[str]
+
+
+@dataclass
 class _Job:
-    """One rule of a run: its params and the files its globs select."""
+    """One rule of a run: its params, the files of its own that are staged, and why each other
+    file its globs select was left out (not UTF-8 text, Python that does not parse)."""
 
     p: SemgrepParams
     files: dict[str, str]
+    unchecked: list[str] = field(default_factory=list)
 
 
 def _rule_of(raw: object) -> str:
@@ -348,25 +410,41 @@ def _rule_of(raw: object) -> str:
     return str(raw).rsplit(".", 1)[-1]
 
 
-def _split(
-    out: RunOutput, jobs: Mapping[str, _Job], by_language: bool
-) -> tuple[dict[str, list[str] | str], set[str]]:
-    """Per rule: its match locations (`path:line`), or a string saying why it has no answer.
-    A failure makes unknown only the rules it concerns: those whose files include the path it
-    names, or the rule it names. One that names neither concerns them all.
+def _with_stderr(detail: str, out: RunOutput) -> str:
+    """For a run that failed as a whole: the end of Semgrep's stderr says why."""
+    return f"{detail}; stderr: {out.stderr}" if out.stderr else detail
 
-    Also the rules the run as a whole failed for (no output, an error exit or an error that
-    names nothing of theirs): they have no answer from this run, but might have one alone."""
+
+def _split(
+    out: RunOutput,
+    files: Mapping[str, Mapping[str, str]],
+    languages: Mapping[str, str] | None = None,
+) -> tuple[dict[str, Scan | str], set[str]]:
+    """Per rule (`files`: rule id → its staged files): its matches and its gaps, or a string
+    saying why the run gives it no answer at all.
+
+    An error that names a file is a gap for the rules whose files include it, and for no other
+    rule; like a file the run did not scan, it only matters to a rule with no match (a match is
+    positive evidence). An error that names a rule and no file is no answer for that rule. An
+    error that names neither, an error exit or no output is no answer for any rule.
+
+    `languages` (rule id → language) is given when the run mixes languages: our per-language
+    rule then says which files each language really scanned.
+
+    Also the rules the run as a whole failed for: they have no answer from this run, but might
+    have one alone."""
     try:
         data = json.loads(out.stdout)
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        no_json = f"semgrep gave no JSON output (exit {out.returncode})"
-        return dict.fromkeys(jobs, no_json), set(jobs)
-    staged = {f for job in jobs.values() for f in job.files}
-    why: dict[str, str] = {}
-    own: set[str] = set()
+        no_json = _with_stderr(f"semgrep gave no JSON output (exit {out.returncode})", out)
+        return dict.fromkeys(files, no_json), set(files)
+    staged = {f for own_files in files.values() for f in own_files}
+    unchecked: dict[str, list[str]] = {r: [] for r in files}
+    errored: set[str] = set()  # the files of ours an error names
+    rejected: dict[str, str] = {}  # rule → the error that names it and no file
+    failed: str | None = None  # the error that names neither a file nor one of our rules
     for e in data.get("errors") or []:
         # a real run reports a (partly) unparsed target as level "warn" with its path, and a
         # rule it rejects as level "error" with its rule id; a warning that names neither says
@@ -374,61 +452,75 @@ def _split(
         err = e if isinstance(e, dict) else {"level": "error", "type": e}
         path = _path(err["path"]) if err.get("path") else None
         named = _rule_of(err.get("rule_id"))
-        if path in staged:
-            hit = [r for r, job in jobs.items() if path in job.files or r == named]
-            own.update(hit)
-        elif path is None and named in jobs:
-            hit = [named]
-            own.update(hit)
-        elif path is None and err.get("level") == "warn":
-            continue
-        else:
-            hit = list(jobs)
         kind = err.get("type")
         kind = kind[0] if isinstance(kind, list) and kind else kind
         what = " ".join(str(x) for x in (kind, err.get("path")) if x)
-        for r in hit:
-            why.setdefault(r, f"semgrep could not check every file ({what or 'error'})")
-    found: dict[str, set[tuple[str, int]]] = {r: set() for r in jobs}
+        why = f"semgrep could not check every file ({what or 'error'})"
+        if path is not None:
+            # a file of ours: a gap for the rules it belongs to (and the rule the error names).
+            # A path that is not ours can't be attributed, so it is a gap for every rule
+            hit = [r for r in files if path in files[r] or r == named or path not in staged]
+            errored.add(path)
+            for r in hit:
+                if why not in unchecked[r]:  # several rules of a batch report the same file
+                    unchecked[r].append(why)
+        elif named in files:
+            rejected.setdefault(named, why)
+        elif err.get("level") != "warn":
+            # nothing tied to one file or rule: the whole run is suspect
+            failed = failed or why
+    found: dict[str, set[tuple[str, int]]] = {r: set() for r in files}
     seen: dict[str, set[str]] = {}
     for r in data.get("results") or []:
         rule, path = _rule_of(r.get("check_id")), _path(r.get("path", ""))
         if rule.startswith(SEEN_ID):
             seen.setdefault(rule.removeprefix(SEEN_ID), set()).add(path)
-        elif rule in jobs and path in jobs[rule].files:
+        elif rule in files and path in files[rule]:
             # the post-filter: a rule's files are the ones its own globs select
             found[rule].add((path, int((r.get("start") or {}).get("line", 0))))
     paths = data.get("paths")
     scanned = paths.get("scanned") if isinstance(paths, dict) else None
     everyone = {_path(x) for x in scanned} if isinstance(scanned, list) else set()
-    result: dict[str, list[str] | str] = {}
+    if failed is None and out.returncode != 0:
+        failed = f"semgrep exited with {out.returncode}"
+    if failed is None and not isinstance(scanned, list):
+        failed = "semgrep did not say which files it scanned"
+    result: dict[str, Scan | str] = {}
     whole: set[str] = set()
-    for r, job in jobs.items():
-        # `paths.scanned` covers the whole run; with several languages in it, our per-language
-        # rule says which files this rule's language really looked at
-        mine = everyone & seen.get(job.p.language, set()) if by_language else everyone
-        missed = [f for f in job.files if f not in mine]
-        if r in own:
-            result[r] = why[r]
-        elif r in why or out.returncode != 0 or not isinstance(scanned, list):
+    for r, own_files in files.items():
+        if r in rejected:
+            result[r] = _with_stderr(rejected[r], out)
+        elif failed is not None:
             whole.add(r)
-            if r in why:
-                result[r] = why[r]
-            elif out.returncode != 0:
-                result[r] = f"semgrep exited with {out.returncode}"
-            else:
-                result[r] = "semgrep did not say which files it scanned"
-        elif missed:
-            # skipped for its extension, size or an ignore rule: no match there proves nothing
-            result[r] = f"semgrep did not scan {len(missed)} file(s) ({missed[0]})"
+            result[r] = _with_stderr(failed, out)
         else:
-            result[r] = [f"{path}:{line}" for path, line in sorted(found[r])]
+            # `paths.scanned` covers the whole run; with several languages in it, our
+            # per-language rule says which files this rule's language really looked at
+            mine = everyone & seen.get(languages[r], set()) if languages else everyone
+            # (a file with an error of its own is already a gap: Semgrep drops its results)
+            missed = [f for f in own_files if f not in mine and f not in errored]
+            if missed:
+                # skipped for its size or an ignore rule: no match there proves nothing
+                unchecked[r].append(f"semgrep did not scan {len(missed)} file(s) ({missed[0]})")
+            result[r] = Scan([f"{path}:{line}" for path, line in sorted(found[r])], unchecked[r])
     return result, whole
 
 
-def _unparsed_python(files: Mapping[str, str], known: dict[str, bool]) -> str | None:
-    """The first `.py` file that is not valid Python, if any. `known`: path → parses, shared by
-    the rules of one batch."""
+def _scan(out: RunOutput, files: Mapping[str, str]) -> Scan | str:
+    """One rule's run (`build_rule` with its default id): the matches and the gaps, or a string
+    saying why the run gives no answer at all."""
+    return _split(out, {RULE_ID: files})[0][RULE_ID]
+
+
+def _unparsed_python(files: Mapping[str, str], known: dict[str, bool] | None = None) -> list[str]:
+    """The `.py` / `.pyi` files that are not valid Python. `known`: path → parses, shared by
+    the rules of one batch.
+
+    This parses with the grammar of the Python running `dt`, not a fixed version: code that
+    uses syntax newer than the host's reads as "does not parse", so it is left out of the run
+    (unknown unless another file matches)."""
+    known = {} if known is None else known
+    broken: list[str] = []
     for path, text in files.items():
         if path.endswith((".py", ".pyi")):
             if path not in known:
@@ -440,20 +532,29 @@ def _unparsed_python(files: Mapping[str, str], known: dict[str, bool]) -> str | 
                 except (SyntaxError, ValueError, RecursionError, MemoryError):
                     known[path] = False
             if not known[path]:
-                return path
-    return None
+                broken.append(path)
+    return broken
 
 
-def _result(p: SemgrepParams, found: list[str] | str) -> Result:
-    if isinstance(found, str):
-        return Result(Truth.UNKNOWN, found)
+def _result(p: SemgrepParams, scan: Scan | str, left_out: list[str]) -> Result:
+    """One rule's answer. `left_out`: the files of its own that were never staged."""
+    if isinstance(scan, str):
+        return Result(Truth.UNKNOWN, scan)
+    found = scan.found
+    unchecked = left_out + scan.unchecked
+    if not found and unchecked:
+        # no match, but not every file was checked: that proves nothing. (No stderr here:
+        # a run that worked writes only its progress report there.)
+        more = f" and {len(unchecked) - 1} more" if len(unchecked) > 1 else ""
+        return Result(Truth.UNKNOWN, unchecked[0] + more)
     value = Truth.TRUE if bool(found) == (p.expect == "present") else Truth.FALSE
     if found:
         more = f" and {len(found) - 3} more" if len(found) > 3 else ""
         where = f"matched at {', '.join(found[:3])}{more}"
     else:
         where = f"no match under {', '.join(p.globs)}"
-    return Result(value, f"semgrep {where} (expect {p.expect})")
+    skipped = f"; {len(unchecked)} file(s) not checked" if unchecked else ""
+    return Result(value, f"semgrep {where} (expect {p.expect}{skipped})")
 
 
 def _failed(e: Exception) -> str:
@@ -490,13 +591,16 @@ def _memo(tree: Tree, using: SemgrepRunner) -> _Held:
 def _run(
     using: SemgrepRunner,
     config: Mapping[str, Any],
-    files: Mapping[str, str],
     jobs: Mapping[str, _Job],
     by_language: bool,
-) -> tuple[dict[str, list[str] | str], set[str]]:
-    """One Semgrep run, split per rule, and the rules it failed for as a whole. Never raises."""
+) -> tuple[dict[str, Scan | str], set[str]]:
+    """One Semgrep run over the files of `jobs`, split per rule, and the rules it failed for as
+    a whole. Never raises."""
     try:
-        return _split(using.run(config, files), jobs, by_language)
+        union = {path: text for job in jobs.values() for path, text in job.files.items()}
+        languages = {r: job.p.language for r, job in jobs.items()} if by_language else None
+        own = {r: job.files for r, job in jobs.items()}
+        return _split(using.run(config, union), own, languages)
     except SemgrepMissing as e:
         return dict.fromkeys(jobs, _failed(e)), set()
     except Exception as e:
@@ -506,7 +610,7 @@ def _run(
 def _one_by_one(
     again: list[str],
     jobs: Mapping[str, _Job],
-    found: dict[str, list[str] | str],
+    found: dict[str, Scan | str],
     held: _Held,
 ) -> None:
     """After a batch run that failed as a whole: each of its rules on its own (only its own
@@ -524,7 +628,7 @@ def _one_by_one(
             continue
         job = jobs[rule]
         start = clock()
-        alone, _ = _run(held.using, build_rule(job.p, rule), job.files, {rule: job}, False)
+        alone, _ = _run(held.using, build_rule(job.p, rule), {rule: job}, False)
         held.fallback_s += clock() - start
         found[rule] = alone[rule]
 
@@ -555,17 +659,21 @@ def _batch(
             continue
         try:
             p = parse(params)
-            files = select_files(tree, p.globs)
-            broken = _unparsed_python(files, parsed) if files and p.language == "python" else None
-            if files is None:
+            sel = select_files(tree, p.globs, p.language)
+            if sel is None:
                 out[rule] = Result(Truth.UNKNOWN, TOO_MANY)
-            elif broken:
-                # Semgrep's Python parser recovers from some syntax errors without reporting them
-                out[rule] = Result(Truth.UNKNOWN, f"{broken} does not parse")
-            elif not files:
-                out[rule] = _result(p, [])
+                continue
+            job = _Job(p, sel.files, list(sel.unchecked))
+            if p.language == "python":
+                # Semgrep's Python parser recovers from some syntax errors without reporting
+                # them, so we leave such files out of the run rather than trust a partial parse
+                broken = _unparsed_python(job.files, parsed)
+                job.unchecked += [f"{path} does not parse" for path in broken]
+                job.files = {k: v for k, v in job.files.items() if k not in broken}
+            if job.files:
+                jobs[rule] = job
             else:
-                jobs[rule] = _Job(p, files)
+                out[rule] = _result(p, Scan([], []), job.unchecked)
         except Exception as e:
             out[rule] = Result(Truth.UNKNOWN, _failed(e))
     if jobs:
@@ -586,12 +694,11 @@ def _batch(
                 }
                 for lang in languages
             ]
-        union = {path: text for job in jobs.values() for path, text in job.files.items()}
-        found, whole = _run(using, config, union, jobs, by_language)
+        found, whole = _run(using, config, jobs, by_language)
         if len(jobs) > 1 and whole:
             _one_by_one([r for r in jobs if r in whole], jobs, found, held)
         for rule, job in jobs.items():
-            out[rule] = _result(job.p, found[rule])
+            out[rule] = _result(job.p, found[rule], job.unchecked)
     for rule, key in keys.items():
         if key is not None:
             memo[key] = out[rule]
@@ -610,7 +717,8 @@ def evaluate_many(
     """Assumption id → result, from one Semgrep run for the whole tree (rule ids
     `dt-a<assumption id>`). Each rule is limited to its own files, capped on its own, and made
     unknown only by a failure that concerns it: if the run fails as a whole, the rules are run
-    one by one (`_one_by_one`). Results are kept for as long as the `tree`
-    object lives, so a second caller at the same tree starts no second run. Never raises."""
+    one by one (`_one_by_one`). A match is positive evidence per rule, as in a run of its own.
+    Results are kept for as long as the `tree` object lives, so a second caller at the same
+    tree starts no second run. Never raises."""
     out = _batch({rule_id(i): params for i, params in checks.items()}, tree, using or runner)
     return {i: out[rule_id(i)] for i in checks}

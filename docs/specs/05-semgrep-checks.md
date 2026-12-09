@@ -74,9 +74,20 @@ small `SemgrepRunner` Protocol so tests can fake it):
    - with no network: no registry, no login. The exact flags are pinned and tested in slice
      05-1 against the version we pin.
 3. Map the result:
-   - matches → `true` or `false` per `expect`, and the detail names up to 3 match locations;
-   - Semgrep missing, a timeout, a non-zero exit with errors, or a parse error in a target
-     file → **`unknown`**.
+   - **a match is positive evidence:** any match → `true` (`present`) or `false` (`absent`),
+     and the detail names up to 3 match locations. That holds even if other files could not be
+     checked. Those are files that don't parse, aren't UTF-8 text, or that Semgrep skipped or
+     reported a per-file error for. Files that parse are still staged and run, so one broken
+     file can't hide a match in another (review of #103);
+   - no match, and every staged file was checked → `false` (`present`) or `true` (`absent`);
+   - no match, and some file was not checked → **`unknown`**;
+   - Semgrep missing, a timeout, a non-zero exit, no JSON, or an error that names no file
+     (e.g. a rule Semgrep rejects) → **`unknown`**, with the last ~500 bytes of Semgrep's
+     stderr in the detail.
+
+   Only files with one of the language's extensions are selected (`generic` takes every
+   file). A glob wider than the language, like `payments/**`, therefore doesn't make the check
+   unknown forever.
 
    Unknown never flags (spec 01), so a machine without Semgrep never gets a wrong flag, only
    no flag.
@@ -88,7 +99,7 @@ small `SemgrepRunner` Protocol so tests can fake it):
      gets its own `paths.include` from its globs, and matches are also post-filtered with
      `ac.matches`, so a rule never sees another rule's files.
    - **Per-rule failure.** A parse error is attributed by path: only rules whose globs cover the
-     failing file become unknown. The file cap is counted per rule too, so one rule with broad
+     failing file can become unknown, and then only if they have no match (step 3). The file cap is counted per rule too, so one rule with broad
      globs can't make every other rule unknown.
    - **A run that fails as a whole falls back to one run per rule.** A timeout, an error exit
      that doesn't name the rule, no output, or files that can't be staged together are no
@@ -175,7 +186,8 @@ A `semgrep` job in `.github/workflows/ci.yml`:
      `dangerouslySetInnerHTML` in `web/`.
 
    Each rule has a positive and a negative test file under `.semgrep/tests/`, run by
-   `semgrep --test`.
+   `bash .semgrep/test.sh` (it calls `semgrep --test` once per file;
+   `semgrep --test .semgrep/` tests nothing, because Semgrep skips rule files in a dot folder).
 
 ## Events
 None new. Pins, evaluations and flags use spec 01's existing events. `check_type:
@@ -197,7 +209,7 @@ None new. Pins, evaluations and flags use spec 01's existing events. `check_type
 - **Funnel:** one Semgrep process per tree, whatever the number of semgrep assumptions.
 - **LLM compiler:** a recorded fake proposes a semgrep check. It is kept if true at the origin
   and dropped to prose if false there.
-- **CI rules:** `semgrep --test .semgrep/`.
+- **CI rules:** `bash .semgrep/test.sh` (not `semgrep --test .semgrep/`, which finds no tests).
 
 ## Slices
 | # | Slice | Depends on |
