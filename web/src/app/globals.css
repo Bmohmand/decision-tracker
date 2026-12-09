@@ -1,0 +1,45 @@
+@import "tailwindcss";
+
+/* Colours from the prototype (docs/design/prototype/v2.html). Red is kept for STALE only. */
+@theme {
+  --color-bg: #f6f7f9;
+  --color-card: #ffffff;
+  --color-ink: #1c2330;
+  --color-muted: #667085;
+  --color-line: #e3e6ec;
+  --color-soft: #fafbfc;
+  --color-ok: #1f7a4d;
+  --color-okbg: #e6f4ec;
+  --color-stale: #b42318;
+  --color-stalebg: #fdecea;
+  --color-staleline: #f3b8b2;
+  --color-undo: #b54708;
+  --color-undobg: #fdf0e1;
+  --color-unk: #475467;
+  --color-unkbg: #eef0f3;
+  --color-accent: #2f5bd8;
+  --font-sans: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, Menlo, monospace;
+}
+
+/* in the base layer so utility classes (text-white on a button link) still win */
+@layer base {
+  body {
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  a {
+    color: var(--color-accent);
+  }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    background: var(--color-unkbg);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+}
