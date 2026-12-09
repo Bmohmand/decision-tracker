@@ -25,10 +25,11 @@ export default async function RepoLayout({
             Overview
           </Link>
           <Link href={`/${repo}/inbox`} className="text-muted">
-            Stale inbox
+            Inbox
             {stale > 0 && (
               <span
                 data-testid="inbox-count"
+                title={`${stale} open STALE ${stale === 1 ? "flag" : "flags"}`}
                 className="ml-1 rounded-full bg-stale px-1.5 text-xs font-bold text-white"
               >
                 {stale}

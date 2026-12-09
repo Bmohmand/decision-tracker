@@ -7,11 +7,23 @@ import { decisionHref, firstLine, kindLabel, openFlags, plural } from "@/lib/for
 
 type Open = ReturnType<typeof openFlags>;
 
+// Stale on main is the decision's status. An open PR only raises a STALE flag, and the
+// decision keeps its status on main until that PR merges (spec 01).
 function StatusBadge({ d, open }: { d: DecisionSummary; open: Open }) {
-  if (d.status === "stale" || open.stale.has(d.id)) return <Badge tone="stale">STALE</Badge>;
+  if (d.status === "stale") return <Badge tone="stale">STALE</Badge>;
+  const status = <Badge tone={d.status === "approved" ? "ok" : "unk"}>{d.status}</Badge>;
+  const stale = open.stale.get(d.id);
+  if (stale) {
+    return (
+      <>
+        <Badge tone="stale">STALE in PR #{stale.pr_number}</Badge>
+        {status}
+      </>
+    );
+  }
   const undo = open.undo.get(d.id);
   if (undo) return <Badge tone="undo">PR #{undo.pr_number} changes it</Badge>;
-  return <Badge tone={d.status === "approved" ? "ok" : "unk"}>{d.status}</Badge>;
+  return status;
 }
 
 function DecisionRow({ d, repo, open, depth }: {
@@ -44,9 +56,9 @@ function DecisionRow({ d, repo, open, depth }: {
   );
 }
 
-function staleCount(node: TreeNode, open: Open): number {
-  const here = node.decisions.filter((d) => d.status === "stale" || open.stale.has(d.id)).length;
-  return Object.values(node.children).reduce((n, c) => n + staleCount(c, open), here);
+function flagCount(node: TreeNode, open: Open): number {
+  const here = node.decisions.filter((d) => open.stale.has(d.id)).length;
+  return Object.values(node.children).reduce((n, c) => n + flagCount(c, open), here);
 }
 
 function Node({ node, repo, open, depth }: {
@@ -56,7 +68,11 @@ function Node({ node, repo, open, depth }: {
   depth: number;
 }) {
   const isDir = Object.keys(node.children).length > 0;
-  const stale = staleCount(node, open);
+  const flagged = flagCount(node, open);
+  const marks = [
+    node.stale > 0 && `${node.stale} stale`,
+    flagged > 0 && plural(flagged, "STALE flag"),
+  ].filter(Boolean);
   return (
     <>
       <div
@@ -68,10 +84,10 @@ function Node({ node, repo, open, depth }: {
         {node.name}
         {isDir ? "/" : ""}
         <span className="ml-auto flex items-center gap-2 font-normal text-muted">
-          {stale > 0 && (
+          {marks.length > 0 && (
             <>
               <span className="inline-block size-2 rounded-full bg-stale" />
-              <span>{stale} stale ·</span>
+              <span>{marks.join(" · ")} ·</span>
             </>
           )}
           <span>{plural(node.count, "decision")}</span>
@@ -98,30 +114,43 @@ function Bar({ parts }: { parts: [number, string][] }) {
   );
 }
 
-function Banner({ repo, staleIds, first }: {
+/** Stale on main comes first: it is already true. Otherwise say what an open PR would do. */
+function Banner({ repo, onMain, flags }: {
   repo: string;
-  staleIds: string[];
-  first: FlagRecord | undefined;
+  onMain: DecisionSummary[];
+  flags: FlagRecord[];
 }) {
-  const n = staleIds.length;
+  const review = (id: string) => (
+    <Link href={decisionHref(repo, id)} className={buttonClass("danger")}>
+      Review it
+    </Link>
+  );
+  if (onMain.length > 0) {
+    const d = onMain[0];
+    return (
+      <StaleBanner
+        title={
+          onMain.length === 1 ? "1 decision is stale on main" : `${onMain.length} decisions are stale on main`
+        }
+        actions={review(d.id)}
+      >
+        Something the {kindLabel(d.kind)} <code>{d.snippet}</code> relied on is no longer true, so
+        it may no longer be needed.
+      </StaleBanner>
+    );
+  }
+  const first = flags[0];
+  const prs = new Set(flags.map((f) => f.pr_number));
+  const who = prs.size === 1 ? `PR #${first.pr_number}` : `${prs.size} open PRs`;
+  const n = new Set(flags.map((f) => f.decision.id)).size;
   return (
     <StaleBanner
-      title={n === 1 ? "1 decision is stale" : `${n} decisions are stale`}
-      actions={
-        <Link href={decisionHref(repo, staleIds[0])} className={buttonClass("danger")}>
-          Review it
-        </Link>
-      }
+      title={`${who} would make ${plural(n, "decision")} stale`}
+      actions={review(first.decision.id)}
     >
-      {first?.assumption ? (
-        <>
-          The {kindLabel(first.decision.kind)} <code>{first.decision.snippet}</code> relied on
-          &quot;{first.assumption.statement}&quot;. PR #{first.pr_number} makes that false, so it
-          may no longer be needed.
-        </>
-      ) : (
-        <>Something a decision relied on is no longer true on main.</>
-      )}
+      The {kindLabel(first.decision.kind)} <code>{first.decision.snippet}</code> relies on &quot;
+      {first.assumption?.statement}&quot;. PR #{first.pr_number} (open) makes that false, so if
+      it merges the {kindLabel(first.decision.kind)} may no longer be needed.
     </StaleBanner>
   );
 }
@@ -142,7 +171,9 @@ export default async function Overview({
     Object.values(n.children).forEach(walk);
   };
   walk(tree);
-  const staleIds = all.filter((d) => d.status === "stale" || open.stale.has(d.id)).map((d) => d.id);
+  const onMain = all.filter((d) => d.status === "stale");
+  const staleFlags = flags.filter((f) => f.state === "open" && f.kind === "stale");
+  const alert = onMain.length > 0 || staleFlags.length > 0;
   const a = stats.assumptions;
   const tracked = a.holding + a.broken + a.unknown;
   const noReason = stats.decisions - stats.with_reason;
@@ -150,25 +181,20 @@ export default async function Overview({
 
   return (
     <>
-      {staleIds.length > 0 && (
-        <Banner repo={repo} staleIds={staleIds} first={open.stale.get(staleIds[0])} />
-      )}
+      {alert && <Banner repo={repo} onMain={onMain} flags={staleFlags} />}
 
       <div className="grid grid-cols-4 gap-3">
-        <Card className={staleIds.length ? "border-staleline! bg-stalebg!" : ""}>
+        <Card className={alert ? "border-staleline! bg-stalebg!" : ""}>
           <div
             data-testid="stale-count"
-            className={`text-[26px] leading-tight font-semibold ${staleIds.length ? "text-stale" : ""}`}
+            className={`text-[26px] leading-tight font-semibold ${alert ? "text-stale" : ""}`}
           >
-            {staleIds.length}
+            {staleFlags.length}
           </div>
-          <div className="text-muted">stale {staleIds.length === 1 ? "decision" : "decisions"}</div>
+          <div className="text-muted">open STALE {staleFlags.length === 1 ? "flag" : "flags"}</div>
           <div className="text-xs text-muted">
-            {stats.open_flags.undo === 0
-              ? "no open PR undoes a decision"
-              : `${plural(stats.open_flags.undo, "PR change")} ${
-                  stats.open_flags.undo === 1 ? "undoes" : "undo"
-                } a decision`}
+            {plural(stats.open_flags.undo, "open UNDO flag")} ·{" "}
+            {plural(onMain.length, "decision")} stale on main
           </div>
         </Card>
         <Card>
@@ -191,11 +217,11 @@ export default async function Overview({
         </Card>
         <Card>
           <div className="text-[26px] leading-tight font-semibold">{tracked}</div>
-          <div className="text-muted">{tracked === 1 ? "assumption" : "assumptions"} on main</div>
+          <div className="text-muted">{tracked === 1 ? "assumption" : "assumptions"}, on main</div>
           <Bar parts={[[a.holding, "bg-ok"], [a.broken, "bg-stale"], [a.unknown, "bg-[#b6bdc9]"]]} />
           <div className="text-xs text-muted">
             {a.holding} holding · {a.broken} broken · {a.unknown} unknown
-            {a.pending > 0 && ` · ${a.pending} waiting for approval`}
+            {a.pending > 0 && ` · ${plural(a.pending, "pending proposal")}`}
           </div>
         </Card>
       </div>

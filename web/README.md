@@ -1,7 +1,7 @@
 # Dashboard (`web/`)
 
 Three screens on top of the decision-tracker API: the repo overview, one decision, and the
-stale inbox. Next.js (App Router), TypeScript and Tailwind. The design comes from the prototype
+inbox of open flags. Next.js (App Router), TypeScript and Tailwind. The design comes from the prototype
 in `docs/design/` (#38).
 
 ## Run it locally
@@ -58,7 +58,9 @@ It needs `python` and `dt` on the PATH.
 
 ## What the API does not give yet
 
-- A decision only gets the status `stale` once the change is on main. While the PR is open, the
-  STALE badge and the red banner come from the open flags.
+- A decision only gets the status `stale` once the change is on main (spec 01). While the PR is
+  open the dashboard shows "STALE in PR #N" next to the decision's status on main, and that
+  comes from the open flags. The inbox has a "Stale on main" group for the other case. It stays
+  empty until #36 marks decisions stale on a push to main.
 - There is no "last scanned commit", so the header shows the repo name only.
 - The inbox cannot say "looks like an intended version bump" (#29).

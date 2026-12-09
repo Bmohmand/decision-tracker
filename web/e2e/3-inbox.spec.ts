@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("inbox: flags grouped by PR, STALE with before and after", async ({ page }) => {
   await page.goto("/acme/payments/inbox");
+  await expect(page.getByTestId("stale-on-main")).toContainText("None right now");
   await expect(page.getByTestId("pr-group")).toHaveCount(2);
   await expect(page.getByTestId("pr-group").first()).toContainText(
     "PR #2 · Upgrade botocore to 1.31.0",

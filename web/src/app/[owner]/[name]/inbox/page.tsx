@@ -2,9 +2,9 @@ import Link from "next/link";
 
 import { dismissFlag } from "@/app/actions";
 import { Badge, buttonClass, ErrorNote, Ticks } from "@/components/ui";
-import { getFlags } from "@/lib/api";
+import { getFlags, listDecisions } from "@/lib/api";
 import type { FlagRecord } from "@/lib/api";
-import { decisionHref, detailText, evidence, firstLine, kindLabel, shortSha, when } from "@/lib/format";
+import { decisionHref, detailText, evidence, firstLine, kindLabel, when } from "@/lib/format";
 
 const TABS = [
   ["open", "All open", (f: FlagRecord) => f.state === "open"],
@@ -85,7 +85,7 @@ function Flag({ flag, repo, back }: { flag: FlagRecord; repo: string; back: stri
           View decision
         </Link>
         {flag.state === "open" && stale && (
-          <Link href={decisionHref(repo, d.id)} className={buttonClass("danger", true)}>
+          <Link href={decisionHref(repo, d.id)} className={buttonClass("primary", true)}>
             Resolve
           </Link>
         )}
@@ -112,7 +112,7 @@ export default async function Inbox({
   const { show, error } = await searchParams;
   const repo = `${owner}/${name}`;
   const back = `/${repo}/inbox`;
-  const flags = await getFlags(repo);
+  const [flags, onMain] = await Promise.all([getFlags(repo), listDecisions(repo, "stale")]);
   const tab = TABS.find((t) => t[0] === show) ?? TABS[0];
   const shown = flags.filter(tab[2]);
 
@@ -122,9 +122,9 @@ export default async function Inbox({
 
   return (
     <>
-      <h1 className="mb-1 text-xl font-semibold">Stale inbox</h1>
+      <h1 className="mb-1 text-xl font-semibold">Inbox</h1>
       <p className="mb-4 text-muted">
-        Flags from PR checks, newest first. STALE: something a decision relied on changed. UNDO:
+        Open flags, newest first. STALE: something a decision relied on changed. UNDO:
         the decision&apos;s own line changed.
       </p>
       <ErrorNote message={error} />
@@ -141,10 +141,44 @@ export default async function Inbox({
           </Link>
         ))}
       </div>
-      {shown.length === 0 && <p className="text-muted">Nothing here.</p>}
+      {(tab[0] === "open" || tab[0] === "stale") && (
+        <section className="mb-4" data-testid="stale-on-main">
+          <div className="mb-2 flex items-baseline gap-2.5">
+            <b className="text-[15px]">Stale on main</b>
+            <span className="text-muted">decisions whose assumption broke in a merged change</span>
+          </div>
+          {onMain.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-line px-3.5 py-2.5 text-muted">
+              None right now. When a change that breaks an assumption merges, the decision is
+              marked stale on main and shows up here.
+            </p>
+          ) : (
+            onMain.map((d) => (
+              <div
+                key={d.id}
+                className="mb-2 flex items-center gap-3.5 rounded-lg border border-l-[5px] border-staleline border-l-stale bg-card px-3.5 py-3"
+              >
+                <Badge tone="stale">STALE</Badge>
+                <div className="min-w-0 flex-1">
+                  <span className="font-semibold">
+                    The {kindLabel(d.kind)} <code>{d.snippet}</code> may no longer be needed
+                  </span>
+                  <span className="text-muted">
+                    {" "}
+                    · {d.path}:{d.line}
+                  </span>
+                </div>
+                <Link href={decisionHref(repo, d.id)} className={buttonClass("primary", true)}>
+                  Resolve
+                </Link>
+              </div>
+            ))
+          )}
+        </section>
+      )}
+      {shown.length === 0 && tab[0] !== "stale" && <p className="text-muted">Nothing here.</p>}
       {[...prs].map(([number, group]) => {
         const title = detailText(group[0], "pr_title");
-        const head = detailText(group[0], "head");
         return (
           <section key={number} className="mb-4" data-testid="pr-group">
             <div className="mb-2 flex items-baseline gap-2.5">
@@ -152,9 +186,7 @@ export default async function Inbox({
                 PR #{number}
                 {title && ` · ${title}`}
               </b>
-              <span className="text-muted">
-                {head && `${shortSha(head)} · `}flagged {when(group[0].created_at)}
-              </span>
+              <span className="text-muted">flagged {when(group[0].created_at)}</span>
               <a
                 href={`https://github.com/${repo}/pull/${number}`}
                 className="ml-auto text-[12.5px]"

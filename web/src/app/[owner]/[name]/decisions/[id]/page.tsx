@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { resolveDecision, reviewAssumption } from "@/app/actions";
-import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner } from "@/components/ui";
+import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner, Ticks } from "@/components/ui";
 import { getDecision, getFlags, listDecisions } from "@/lib/api";
 import type { Assumption, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
 import { evidence, detailText, kindLabel, shortSha, when } from "@/lib/format";
@@ -22,15 +22,18 @@ function AssumptionCard({ a, flag, back }: {
 }) {
   const pending = a.status === "pending";
   const broken = !pending && (flag !== undefined || a.value === "false");
+  // false on main is BROKEN; false only in an open PR says which PR
   const [tone, label] = pending
     ? (["unk", "PENDING"] as const)
     : a.status === "rejected"
       ? (["unk", "REJECTED"] as const)
-      : broken
+      : a.value === "false"
         ? (["stale", "BROKEN"] as const)
-        : a.value === "true"
-          ? (["ok", "HOLDS"] as const)
-          : (["unk", "UNKNOWN"] as const);
+        : flag
+          ? (["stale", `FALSE IN PR #${flag.pr_number}`] as const)
+          : a.value === "true"
+            ? (["ok", "HOLDS"] as const)
+            : (["unk", "UNKNOWN"] as const);
   const who =
     a.provenance === "human"
       ? `pinned by ${a.approved_by ?? "a person"}`
@@ -109,7 +112,7 @@ function AssumptionCard({ a, flag, back }: {
                   Reject
                 </button>
               </form>
-              Pending: it flags nothing until a person approves it and it is true on main.
+              Counts only once a person approves it and it is true on main after the merge.
             </>
           )}
         </div>
@@ -151,8 +154,8 @@ function describe(e: EventRecord, id: string): { text: string; tone?: "bad" | "g
       if (mine.length === 0) return null;
       const stale = mine.some((f) => f[0] === "stale");
       return {
-        text: `${stale ? "STALE" : "UNDO"} flag in PR #${p.pr_number}${
-          typeof p.pr_title === "string" ? `: ${p.pr_title}` : ""
+        text: `Flagged ${stale ? "STALE" : "UNDO"} by PR #${p.pr_number}${
+          typeof p.pr_title === "string" ? ` (${p.pr_title})` : ""
         }`,
         tone: stale ? "bad" : undefined,
       };
@@ -215,8 +218,8 @@ export default async function DecisionPage({
 
   const mine = flags.filter((f) => f.decision.id === id && f.state === "open");
   const staleFlags = mine.filter((f) => f.kind === "stale");
-  const undoFlag = mine.find((f) => f.kind === "undo");
-  const stale = d.status === "stale" || staleFlags.length > 0;
+  // stale on main is the decision's status; an open PR only raises a STALE flag (spec 01)
+  const onMain = d.status === "stale";
   const first = staleFlags[0];
   const kind = kindLabel(d.kind);
   const replacements = others.filter((o) => o.id !== id);
@@ -229,11 +232,17 @@ export default async function DecisionPage({
       <h1 className="mb-1 flex items-center gap-2 text-xl font-semibold">
         <span className="first-letter:uppercase">{kind}</span>
         <code className="text-[17px]!">{d.snippet}</code>
-        {stale ? (
+        {onMain ? (
           <Badge tone="stale">STALE</Badge>
         ) : (
           <Badge tone={d.status === "approved" ? "ok" : "unk"}>{d.status}</Badge>
         )}
+        {!onMain &&
+          staleFlags.map((f) => (
+            <Badge key={f.id} tone="stale">
+              STALE in PR #{f.pr_number}
+            </Badge>
+          ))}
       </h1>
       <p className="mb-4 text-muted">
         {kind} · {d.level} level
@@ -242,9 +251,13 @@ export default async function DecisionPage({
       </p>
       <ErrorNote message={error} />
 
-      {stale && (
+      {(onMain || first) && (
         <StaleBanner
-          title={`This ${kind} may no longer be needed`}
+          title={
+            onMain
+              ? `This ${kind} may no longer be needed`
+              : `If PR #${first.pr_number} merges, this ${kind} may no longer be needed`
+          }
           actions={
             <form action={resolveDecision} className="flex flex-none items-center gap-2">
               <input type="hidden" name="id" value={id} />
@@ -273,27 +286,24 @@ export default async function DecisionPage({
                   </div>
                 </details>
               )}
-              <button name="action" value="retire" className={buttonClass("danger")}>
-                Retire it
+              <button name="action" value="retire" className={buttonClass()}>
+                Retire
               </button>
             </form>
           }
         >
-          {first?.assumption ? (
-            <>
-              It relied on &quot;{first.assumption.statement}&quot;.{" "}
-              <Link href={`/${repo}/inbox`}>PR #{first.pr_number}</Link> makes that false. The
-              decision&apos;s own line is untouched, which is why no one would have noticed.
-            </>
+          {onMain ? (
+            <>Something it relied on is no longer true on main. Record what you decide here.</>
           ) : (
-            <>Something it relied on is no longer true on main.</>
+            <>
+              It relies on &quot;{first.assumption?.statement}&quot;.{" "}
+              <Link href={`/${repo}/inbox`}>PR #{first.pr_number}</Link> (open) makes that false,
+              so the reason may be gone. The decision&apos;s own line is untouched, which is why
+              no one would have noticed. Removing it belongs in that PR. Here you record the
+              answer.
+            </>
           )}
         </StaleBanner>
-      )}
-      {undoFlag && (
-        <p className="mb-4 rounded-md border border-line bg-undobg px-3 py-2 text-undo">
-          <Link href={`/${repo}/inbox`}>PR #{undoFlag.pr_number}</Link> changes this line.
-        </p>
       )}
 
       <div className="grid grid-cols-[1.6fr_1fr] items-start gap-4">
@@ -348,6 +358,26 @@ export default async function DecisionPage({
                 <>
                   <dt className="text-muted">Undo check</dt>
                   <dd>{d.check.description}</dd>
+                </>
+              )}
+              {mine.length > 0 && (
+                <>
+                  <dt className="text-muted">Open flags</dt>
+                  <dd data-testid="open-flags">
+                    {mine.map((f) => (
+                      <div key={f.id}>
+                        <Link href={`/${repo}/inbox`}>PR #{f.pr_number}</Link>{" "}
+                        <Badge tone={f.kind === "stale" ? "stale" : "undo"}>
+                          {f.kind.toUpperCase()}
+                        </Badge>{" "}
+                        {f.kind === "stale" ? (
+                          <>breaks &quot;{f.assumption?.statement}&quot;</>
+                        ) : (
+                          <Ticks text={detailText(f, "detail") ?? "changes this line"} />
+                        )}
+                      </div>
+                    ))}
+                  </dd>
                 </>
               )}
               <dt className="text-muted">Id</dt>

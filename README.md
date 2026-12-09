@@ -34,7 +34,7 @@ python scripts/seed_dashboard.py && dt --db sqlite:///.dt-run/dashboard.db serve
 cd web && npm install && npm run dev      # second terminal, then open http://localhost:3000
 ```
 
-![The decision page for a stale pin](docs/dashboard/decision.png)
+![The decision page for a pin that an open PR would make stale](docs/dashboard/decision.png)
 
 Settings, tests and known gaps are in [web/README.md](web/README.md).
 

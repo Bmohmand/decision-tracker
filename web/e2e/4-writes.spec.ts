@@ -12,7 +12,7 @@ test("dismissing an UNDO flag moves it to Resolved", async ({ page }) => {
 test("retiring the stale decision clears the banner and the inbox count", async ({ page }) => {
   await page.goto("/acme/payments");
   await page.getByRole("link", { name: "Review it" }).click();
-  await page.getByRole("button", { name: "Retire it" }).click();
+  await page.getByRole("button", { name: "Retire", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("retired");
   await expect(page.getByTestId("stale-banner")).toHaveCount(0);
   await expect(page.getByTestId("inbox-count")).toHaveCount(0);

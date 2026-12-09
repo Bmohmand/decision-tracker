@@ -25,6 +25,7 @@
 /* in the base layer so utility classes (text-white on a button link) still win */
 @layer base {
   body {
+    min-width: 1024px;
     background: var(--color-bg);
     color: var(--color-ink);
     font-size: 14px;

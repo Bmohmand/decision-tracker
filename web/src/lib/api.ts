@@ -61,7 +61,8 @@ const q = encodeURIComponent;
 export const listRepos = () => get<RepoSummary[]>("/repos");
 export const getStats = (repo: string) => get<RepoStats>(`/repos/${repo}/stats`);
 export const getTree = (repo: string) => get<TreeNode>(`/repos/${repo}/tree`);
-export const listDecisions = (repo: string) => get<Decision[]>(`/decisions?repo=${q(repo)}`);
+export const listDecisions = (repo: string, status?: Decision["status"]) =>
+  get<Decision[]>(`/decisions?repo=${q(repo)}${status ? `&status=${status}` : ""}`);
 export const getFlags = (repo: string) => get<FlagRecord[]>(`/flags?repo=${q(repo)}`);
 
 export async function getDecision(id: string): Promise<DecisionDetail | null> {
