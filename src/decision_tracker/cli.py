@@ -121,6 +121,7 @@ def cmd_command(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "message": "", "silent": True}))
         return 0
     print(json.dumps({"ok": reply.ok, "message": reply.message, "silent": reply.silent}))
+    return 0
 
 
 def cmd_main_sync(args: argparse.Namespace) -> int:
