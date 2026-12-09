@@ -1,5 +1,7 @@
-"""The four spec 01 check types (`dependency`, `pattern`, `config_value`, `symbol`) as pure
-functions over a file tree at one commit. Plain code, no LLM, no git, no database.
+"""The four spec 01 check types (`dependency`, `pattern`, `config_value`, `symbol`) and spec
+03's `decision` ("decision B is still in place") as pure functions over a file tree at one
+commit. Plain code, no LLM, no git, no database. The sixth, `semgrep` (spec 05), lives in
+`semgrep_check.py`; its subprocess is behind a runner Protocol.
 
 A check evaluates to true / false / unknown. Unknown never flags. Each check's `reads` (the
 paths it looks at) is derived from its type + params, never typed by hand; the staleness funnel
@@ -23,6 +25,10 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
+from pydantic import ValidationError
+
+from decision_tracker import checks
+from decision_tracker.models import Check, CheckType
 
 
 class CheckKind(StrEnum):
@@ -30,6 +36,8 @@ class CheckKind(StrEnum):
     PATTERN = "pattern"
     CONFIG_VALUE = "config_value"
     SYMBOL = "symbol"
+    DECISION = "decision"
+    SEMGREP = "semgrep"
 
 
 class Truth(StrEnum):
@@ -97,8 +105,19 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
             raise ValueError(f"bad regex: {e}") from e
     elif kind is CheckKind.CONFIG_VALUE:
         need("file", "name", "value")
-    else:
+    elif kind is CheckKind.SYMBOL:
         need("file", "qualname")
+    elif kind is CheckKind.DECISION:
+        need("decision_id", "anchor")
+        if not isinstance(params["decision_id"], str):
+            raise ValueError("decision check's decision_id must be a string")
+        _anchor(params)
+    elif kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        semgrep_check.parse(params)
+    else:
+        raise ValueError(f"no validation for check type {kind!r}")
 
 
 def _globs(params: Mapping[str, Any]) -> list[str]:
@@ -112,7 +131,20 @@ def reads(kind: CheckKind, params: Mapping[str, Any]) -> list[str]:
         return list(_DEP_FILES)
     if kind is CheckKind.PATTERN:
         return _globs(params)
-    return [params["file"]]
+    if kind in (CheckKind.CONFIG_VALUE, CheckKind.SYMBOL):
+        return [params["file"]]
+    if kind is CheckKind.DECISION:
+        # the other decision's file: the path lives in the anchor snapshot, not stored twice
+        # (malformed params read nothing, so a bad row can't break the funnel for its repo)
+        try:
+            return [_anchor(params).path]
+        except ValueError:
+            return []
+    if kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        return semgrep_check.reads(params)
+    raise ValueError(f"no reads for check type {kind!r}")
 
 
 def _glob_re(glob: str) -> re.Pattern[str]:
@@ -152,7 +184,15 @@ def evaluate(kind: CheckKind, params: Mapping[str, Any], tree: Tree) -> Result:
         return _pattern(params["regex"], _globs(params), params.get("expect", "present"), tree)
     if kind is CheckKind.CONFIG_VALUE:
         return _config_value(params["file"], params["name"], str(params["value"]), tree)
-    return _symbol(params["file"], params["qualname"], tree)
+    if kind is CheckKind.SYMBOL:
+        return _symbol(params["file"], params["qualname"], tree)
+    if kind is CheckKind.DECISION:
+        return _decision(params, tree)
+    if kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        return semgrep_check.evaluate(params, tree)
+    raise ValueError(f"no evaluation for check type {kind!r}")
 
 
 # dependency ------------------------------------------------------------------
@@ -386,3 +426,47 @@ def _symbol(file: str, qualname: str, tree: Tree) -> Result:
             return Result(Truth.FALSE, f"{qualname} not found in {file}")
         body = node.body
     return Result(Truth.TRUE, f"{qualname} defined in {file}")
+
+
+# decision --------------------------------------------------------------------
+
+
+# what `checks.evaluate` reads from an anchor check's params, per type
+_ANCHOR_KEYS = {
+    CheckType.VERSION_CONSTRAINT: ("package", "specifier"),
+    CheckType.CONFIG_VALUE: ("name", "value"),
+    CheckType.PATTERN_PRESENT: ("line",),
+}
+
+
+def _anchor(params: Mapping[str, Any]) -> Check:
+    """The anchor snapshot of a `decision` check, or ValueError if `checks.evaluate` couldn't
+    run it: not a `Check`, a path outside the repo, or its own params missing or malformed."""
+    try:
+        anchor = Check.model_validate(params.get("anchor"))
+    except ValidationError as e:
+        raise ValueError("decision check's anchor is not a stored anchor check") from e
+    parts = anchor.path.replace("\\", "/").split("/")
+    if not anchor.path or parts[0] == "" or ":" in parts[0] or ".." in parts or "." in parts:
+        raise ValueError(f"decision check's anchor path {anchor.path!r} is not inside the repo")
+    missing = [k for k in _ANCHOR_KEYS[anchor.type] if k not in anchor.params]
+    if missing:
+        raise ValueError(f"decision check's anchor needs {', '.join(missing)}")
+    if anchor.type is CheckType.VERSION_CONSTRAINT:
+        try:
+            SpecifierSet(anchor.params["specifier"])
+        except InvalidSpecifier as e:
+            raise ValueError(f"decision check's anchor has a bad specifier: {e}") from e
+    return anchor
+
+
+def _decision(params: Mapping[str, Any], tree: Tree) -> Result:
+    """Decision B is still in place: B's anchor check, as snapshotted when the edge was pinned,
+    against B's file at this commit. No store lookup, so it means what an UNDO on B means and
+    gives the same answer for the same tree. Params that can't be evaluated are unknown."""
+    try:
+        anchor = _anchor(params)
+    except ValueError as e:
+        return Result(Truth.UNKNOWN, str(e))
+    found = checks.evaluate(anchor, tree.read(anchor.path))
+    return Result(Truth.TRUE if found.passed else Truth.FALSE, found.detail)

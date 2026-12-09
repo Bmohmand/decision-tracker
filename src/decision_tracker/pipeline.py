@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import checks, git, reasons
-from decision_tracker.detectors import detect_repo, detect_text
+from decision_tracker.detectors import detect_repo, detect_text, norm_path
 from decision_tracker.models import (
     Assumption,
     Decision,
@@ -37,22 +38,35 @@ def scan(repo: Path) -> list[Decision]:
 # --- decision tree ----------------------------------------------------------
 
 
+def query_path(path: str) -> str:
+    """A file path as a caller (API, MCP agent) spelled it, in the form the scan stores:
+    `./a/b.py` and `a\\b.py` (Windows) both become `a/b.py`. Scanned paths come from git and
+    never need the backslash step, so this is for lookups only."""
+    return norm_path(path.replace("\\", "/"))
+
+
+def applies_to(d: Decision, path: str) -> bool:
+    """Does `d` apply to the file at `path`? Its own file always; repo-level ones everywhere;
+    module-level ones anywhere under their folder, `dirname(d.path)` (spec 03 section 5).
+    The one rule behind `in_scope`, `GET /decisions?path=` and MCP `get_decisions`.
+    `path` goes through `query_path` first, so `./x` or `a\\b` can't drop module-level pins."""
+    path = query_path(path)
+    if d.level is Level.REPO or d.path == path:
+        return True
+    return d.level is Level.MODULE and path.startswith(posixpath.dirname(d.path) + "/")
+
+
 def in_scope(decisions: list[Decision], changed: list[str]) -> list[Decision]:
     """Decisions on the changed files plus the levels above them.
 
     Repo-level decisions (dependency pins) are always in scope. Module-level ones apply
     when the changed file is inside that module's directory.
     """
-    changed_set = set(changed)
     picked: list[Decision] = []
     for d in decisions:
         if d.status in ("superseded", "retired"):
             continue  # answered: its line may be gone or replaced, so it can't be undone
-        if d.level is Level.REPO or d.path in changed_set:
-            picked.append(d)
-        elif d.level is Level.MODULE and any(
-            c.startswith(d.path.rstrip("/") + "/") for c in changed
-        ):
+        if any(applies_to(d, c) for c in changed):
             picked.append(d)
     return picked
 
