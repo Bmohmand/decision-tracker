@@ -57,6 +57,11 @@ class GitHub(Protocol):
     """What the reason finder needs from GitHub. Every method answers empty (or None) when the
     lookup can't be made."""
 
+    @property
+    def repo(self) -> str:
+        """`owner/name`, so a closing reference to another repo can be told apart."""
+        ...
+
     def pulls_for_commit(self, sha: str) -> list[Json]:
         """GET /commits/{sha}/pulls: the PRs that list the commit (title, body, user, ...)."""
         ...
@@ -254,6 +259,7 @@ class FakeGitHub:
     comments: dict[int, list[Json]] = field(default_factory=dict)  # by PR or issue number
     issues: dict[int, Json] = field(default_factory=dict)  # by issue number
     asked: list[tuple[str, str | int]] = field(default_factory=list)
+    repo: str = "o/r"
 
     def pulls_for_commit(self, sha: str) -> list[Json]:
         self.asked.append(("commit", sha))
