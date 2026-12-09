@@ -4,13 +4,13 @@ Spec: `docs/specs/05-semgrep-checks.md` section 5. This is the CI side only. The
 check kind of the product is a separate thing and never uses registry rules.
 
 The `semgrep` job in `.github/workflows/ci.yml` runs three steps. To run them locally, install
-Semgrep (`pip install "semgrep>=1.100,<2"`, in its own venv, it is not a project dependency):
+Semgrep (`pip install "semgrep==1.188.0"`, in its own venv, it is not a project dependency; it
+is pinned because the triage and `test.sh` were checked on that version only):
 
 ```
 bash .semgrep/test.sh
 semgrep scan --config .semgrep/rules.yml --error --metrics=off src scripts web/src
-semgrep scan --config p/python --config p/github-actions --severity ERROR --error --metrics=off \
-  --exclude .semgrep/tests --exclude src/decision_tracker/migrations/env.py .
+bash .semgrep/registry.sh
 ```
 
 ## Our rules (`rules.yml`)
@@ -51,7 +51,10 @@ code. Nothing imports or runs them, and ruff, pyright and pytest do not look in 
 here: Semgrep's test runner skips rule files in a folder whose name starts with a dot, prints
 "No unit tests found" and exits 0 (seen on 1.188.0). The script also fails if a rule has no
 test file, if a negative file has no `# ok:` line, or if Semgrep ran no test for a positive
-file.
+file. A rule can have several files per kind, one per extension (`.tsx` and `.ts`). For a
+positive file the script also runs a real `semgrep scan` and requires one finding per
+`ruleid:` line, because `semgrep --test` ignores a rule's `paths:`: a `.ts` positive file
+passes `--test` even when the rule's `paths.include` would make the CI scan skip it.
 
 ## Allow-list
 
@@ -65,10 +68,15 @@ Nothing in our own rules is allow-listed. For the registry rulesets:
 We use command-line exclusions, not `nosemgrep` comments: our own tool reads a suppression
 comment as a decision, and these are CI plumbing.
 
-The registry step is separate from our own rules and comes after them. Error-severity findings
-(Semgrep exit code 1) fail the job. Any other failure, such as the registry being unreachable
-(exit code 7 when a ruleset cannot be loaded, seen locally), only prints a warning, so an
-outage cannot block a PR and cannot hide a failure of our own rules.
+The registry step (`registry.sh`) is separate from our own rules and comes after them.
+Error-severity findings (Semgrep exit code 1) fail the job. An unreachable registry has been
+seen to exit with both 2 (semgrep.dev blocked by a proxy) and 7 (a ruleset could not be
+loaded). Exit 2 or 7 is only a warning when the log shows a network error
+(`ConnectionError`, `ProxyError`, `HTTPSConnectionPool` or `Failed to download`), so an outage
+cannot block a PR. Any other non-zero exit fails, including 2 or 7 without a network error:
+exit 2 is also Semgrep's general fatal error (a crash, a flag an upgrade broke, a ruleset that
+does not parse). `tests/test_semgrep_ci.py` runs the script against a stub `semgrep` for each
+case.
 
 Warnings do not fail the job. The ones seen at the first triage (2026-12-09, `docs/qa-log.md`
 row 17: 20 findings, 1 error and 19 warnings) are 18 `github-actions-mutable-action-tag` (actions pinned by tag, not by commit SHA)

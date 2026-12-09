@@ -20,3 +20,10 @@ def no_shell(ref: str) -> None:
     os.path.exists(ref)
     # ok: dt-no-subprocess-shell-true
     asyncio.create_subprocess_exec("git", "show", ref)
+
+
+def falsy_shell(ref: str) -> None:
+    # ok: dt-no-subprocess-shell-true
+    subprocess.run(["git", "show", ref], shell=0)
+    # ok: dt-no-subprocess-shell-true
+    subprocess.run(["git", "show", ref], shell=None)

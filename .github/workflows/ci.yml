@@ -69,23 +69,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "semgrep>=1.100,<2"
-      - name: Rule tests (semgrep --test, one positive and one negative file per rule)
+      - run: pip install "semgrep==1.188.0"
+      - name: Rule tests (semgrep --test, positive and negative files per rule)
         run: bash .semgrep/test.sh
       - name: Our own rules (.semgrep/rules.yml), any finding fails
         run: semgrep scan --config .semgrep/rules.yml --error --metrics=off src scripts web/src
-      # Its own step, after our rules, so nothing here can hide a failure of ours. Exit 1 is
-      # "findings" and fails the job (spec 05 section 5). Any other failure (the registry is
-      # down, a ruleset does not load) is a warning: an outage must not block every PR.
+      # Its own step, after our rules, so nothing here can hide a failure of ours. Findings fail
+      # the job (spec 05 section 5). Exit 2 or 7 with a network error in the log (registry
+      # unreachable) is a warning, so an outage does not block every PR; any other failure
+      # fails. Exit-code handling and its tests: .semgrep/registry.sh, tests/test_semgrep_ci.py
       - name: Registry rulesets (Python, GitHub Actions), error severity fails
-        run: |
-          code=0
-          semgrep scan --config p/python --config p/github-actions \
-            --severity ERROR --error --metrics=off \
-            --exclude .semgrep/tests \
-            --exclude src/decision_tracker/migrations/env.py \
-            . || code=$?
-          if [ "$code" -eq 1 ]; then exit 1; fi
-          if [ "$code" -ne 0 ]; then
-            echo "::warning::Semgrep registry scan did not run (exit $code); our own rules still ran"
-          fi
+        run: bash .semgrep/registry.sh

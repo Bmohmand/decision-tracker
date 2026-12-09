@@ -31,3 +31,12 @@ def other_shells(cmd: str) -> None:
     subprocess.getstatusoutput(cmd)
     # ruleid: dt-no-subprocess-shell-true
     asyncio.create_subprocess_shell(cmd)
+
+
+def truthy_shell(cmd: str, use_shell: bool) -> None:
+    # ruleid: dt-no-subprocess-shell-true
+    subprocess.Popen(cmd, shell=1)
+    # ruleid: dt-no-subprocess-shell-true
+    subprocess.call(cmd, shell="yes")
+    # ruleid: dt-no-subprocess-shell-true
+    subprocess.run(cmd, shell=use_shell)

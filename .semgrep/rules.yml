@@ -1,5 +1,6 @@
-# Our own rules for our own repo (spec 05 section 5). Tested by `semgrep --test .semgrep/`;
-# the test files live in .semgrep/tests/. See .semgrep/README.md.
+# Our own rules for our own repo (spec 05 section 5). Tested by `bash .semgrep/test.sh`
+# (not `semgrep --test .semgrep/`, which tests nothing here); the test files live in
+# .semgrep/tests/. See .semgrep/README.md.
 rules:
   - id: dt-llm-boundary-anthropic-import
     languages: [python]
@@ -53,12 +54,18 @@ rules:
     languages: [python]
     severity: ERROR
     message: >-
-      No command run through a shell (`subprocess` with `shell=True`, `os.system`, `os.popen`,
+      No command run through a shell (`subprocess` with a true `shell=`, `os.system`, `os.popen`,
       `subprocess.getoutput`, `asyncio.create_subprocess_shell`): paths, branch names and
       commit messages reach our git calls, and a shell would interpret them. Pass the command
       as a list to `subprocess.run`.
     pattern-either:
-      - pattern: subprocess.$FUNC(..., shell=True, ...)
+      # any `shell=` but a literal False / 0 / None: catches `shell=1`, `shell="yes"` and a
+      # variable that could be true at run time
+      - patterns:
+          - pattern: subprocess.$FUNC(..., shell=$SHELL, ...)
+          - pattern-not: subprocess.$FUNC(..., shell=False, ...)
+          - pattern-not: subprocess.$FUNC(..., shell=0, ...)
+          - pattern-not: subprocess.$FUNC(..., shell=None, ...)
       - pattern: subprocess.getoutput(...)
       - pattern: subprocess.getstatusoutput(...)
       - pattern: os.system(...)
@@ -101,6 +108,8 @@ rules:
       include:
         - "*.tsx"
         - "*.jsx"
+        - "*.ts"
+        - "*.js"
     pattern-either:
       - pattern: <$EL ... dangerouslySetInnerHTML={...} ... />
       - pattern: "{..., dangerouslySetInnerHTML: $V, ...}"

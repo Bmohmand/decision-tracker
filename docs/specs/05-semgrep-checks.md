@@ -170,7 +170,8 @@ A `semgrep` job in `.github/workflows/ci.yml`:
      `dangerouslySetInnerHTML` in `web/`.
 
    Each rule has a positive and a negative test file under `.semgrep/tests/`, run by
-   `semgrep --test`.
+   `bash .semgrep/test.sh` (it calls `semgrep --test` once per file;
+   `semgrep --test .semgrep/` tests nothing, because Semgrep skips rule files in a dot folder).
 
 ## Events
 None new. Pins, evaluations and flags use spec 01's existing events. `check_type:
@@ -192,7 +193,7 @@ None new. Pins, evaluations and flags use spec 01's existing events. `check_type
 - **Funnel:** one Semgrep process per tree, whatever the number of semgrep assumptions.
 - **LLM compiler:** a recorded fake proposes a semgrep check. It is kept if true at the origin
   and dropped to prose if false there.
-- **CI rules:** `semgrep --test .semgrep/`.
+- **CI rules:** `bash .semgrep/test.sh` (not `semgrep --test .semgrep/`, which finds no tests).
 
 ## Slices
 | # | Slice | Depends on |
