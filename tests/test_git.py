@@ -40,9 +40,10 @@ def test_merge_tree_is_the_merged_result_or_head_on_conflict(tmp_path: Path) -> 
         ("clash", "a.txt", "branch\n"),
         ("main", "a.txt", "main\n"),
     ]:
-        _run(repo, "checkout", "-q", branch) if branch == "main" else _run(
-            repo, "checkout", "-q", "-b", branch, "main"
-        )
+        if branch == "main":
+            _run(repo, "checkout", "-q", "main")
+        else:
+            _run(repo, "checkout", "-q", "-b", branch, "main")
         (repo / file).write_text(text)
         _run(repo, "commit", "-qam", f"{branch} edits {file}")
 

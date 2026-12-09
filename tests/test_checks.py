@@ -53,7 +53,6 @@ def test_other_kinds_check_that_the_line_is_still_there() -> None:
         _d(DecisionKind.MARKER_COMMENT, "    time.sleep(2)  # HACK: rate limit", "a.py")
     )
     assert check is not None and check.type is CheckType.PATTERN_PRESENT
-    assert evaluate(
-        check, "def f():\n        time.sleep(2)  # HACK: rate limit\n"
-    ).passed  # indent ok
+    reindented = evaluate(check, "def f():\n        time.sleep(2)  # HACK: rate limit\n")
+    assert reindented.passed  # a change of indent alone is not an undo
     assert not evaluate(check, "def f():\n    pass\n").passed

@@ -34,6 +34,7 @@ def test_writes_to_a_missing_decision_leave_no_event(tmp_path: Path) -> None:
     store = Store(f"sqlite:///{(tmp_path / 's.db').as_posix()}")
     store.upsert_decisions("demo", [_decision()])
     assert store.set_approval("nope", "NoahSabb", Approval.APPROVED) is None
+    before = len(store.events("demo"))
     pinned = store.add_assumption(
         "nope",
         "botocore is below 1.31",
@@ -48,7 +49,7 @@ def test_writes_to_a_missing_decision_leave_no_event(tmp_path: Path) -> None:
         detail=None,
     )
     assert pinned is None
-    assert store.events("demo") == [] and store.list_assumptions() == []
+    assert len(store.events("demo")) == before and store.list_assumptions() == []
 
 
 def test_assumption_event_carries_what_the_projection_shows(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""Edge cases of the assumption checks, found while filling coverage (#37)."""
+"""Edge cases of the assumption checks, written to fill coverage (#37); none found a bug."""
 
 import pytest
 
