@@ -154,8 +154,6 @@ function describe(
       };
     case "flag.dismissed":
       return { text: "UNDO flag dismissed" };
-    case "assumption.retired_by_answer":
-      return { text: "Assumption set aside (answered still valid)" };
     case "flag.answered":
       return { text: `Reviewed: still valid despite PR #${p.pr_number}`, tone: "good" };
     case "pr.flags": {
