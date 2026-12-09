@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import git
-from decision_tracker.models import Assumption, Decision
+from decision_tracker.models import Assumption, Decision, Level
 from decision_tracker.store import Store
 
 DEFAULT_MAX = 20
@@ -239,6 +239,14 @@ def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcom
         else:
             proposed = True
             candidate = ac.CheckKind(got.check_type)
+            if (
+                candidate is ac.CheckKind.DEPENDENCY
+                and d.level is Level.MODULE
+                and ac.is_manifest(d.path)
+            ):
+                # a pin in a subfolder manifest: its dependencies are declared there, not at
+                # the root (spec 03 section 5). Set in code, never taken from the model.
+                candidate_params["file"] = d.path
             if not d.commit:
                 note = "prose only: no origin commit to validate the check at"
             else:

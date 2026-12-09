@@ -1,0 +1,113 @@
+"""Spec 03 test 6b: a `dependency` assumption on a subfolder manifest (`file`)."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from decision_tracker import cli, pipeline
+from decision_tracker.assumption_checks import CheckKind
+from decision_tracker.assumptions.compile import compile_all
+from decision_tracker.models import Level
+from decision_tracker.store import Store
+
+MANIFEST = "services/api/requirements.txt"
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture
+def work(demo_repo: Path, tmp_path: Path) -> Path:
+    """The demo repo plus a scratch commit: an api service with its own manifest, and a branch
+    that bumps a package there."""
+    repo = tmp_path / "repo"
+    shutil.copytree(demo_repo, repo)
+    _git(repo, "checkout", "-q", "main")
+    (repo / "services/api").mkdir(parents=True)
+    (repo / MANIFEST).write_text("httpx<0.28\nh11==0.14.0\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "Pin httpx<0.28: h11 0.14 can't parse its new headers")
+    _git(repo, "checkout", "-q", "-b", "deps/bump-h11")
+    (repo / MANIFEST).write_text("httpx<0.28\nh11==0.16.0\n")
+    _git(repo, "commit", "-q", "-am", "Bump h11")
+    _git(repo, "checkout", "-q", "main")
+    return repo
+
+
+def _scanned(work: Path, tmp_path: Path) -> tuple[Store, str, str]:
+    url = f"sqlite:///{(tmp_path / 'f.db').as_posix()}"
+    store = Store(url)
+    store.upsert_decisions(cli._repo_name(work), pipeline.scan(work))
+    [pin] = [d for d in store.list_decisions() if d.snippet == "httpx<0.28"]
+    assert pin.level is Level.MODULE
+    return store, url, pin.id
+
+
+def test_a_bump_in_the_subfolder_manifest_flags_stale(work: Path, tmp_path: Path) -> None:
+    store, url, pin = _scanned(work, tmp_path)
+    argv = ["--db", url, "assume", pin, "h11 is below 0.15", "--repo", str(work), "--check"]
+    # h11 isn't in the root manifests, so without `file` the check is unknown and refused
+    assert cli.main([*argv, "dependency:h11<0.15"]) != 0
+    assert cli.main([*argv, f"dependency:h11<0.15@{MANIFEST}"]) == 0
+    [a] = store.list_assumptions(pin)
+    assert a.check_params == {"package": "h11", "specifier": "<0.15", "file": MANIFEST}
+    assert (a.reads, a.value) == ([MANIFEST], "true")
+
+    known = store.list_decisions()
+    report = pipeline.check_pr(work, known, "main", "deps/bump-h11", store.list_assumptions())
+    [flag] = report.stale
+    assert flag.decision.id == pin and flag.assumption.id == a.id
+    assert "==0.14.0" in flag.before and "==0.16.0" in flag.after and MANIFEST in flag.after
+    # a change elsewhere doesn't touch it
+    elsewhere = pipeline.check_pr(
+        work, known, "main", "agent/dependency-cleanup", store.list_assumptions()
+    )
+    assert elsewhere.stale == []
+
+
+def test_parse_check_file_spelling() -> None:
+    assert cli.parse_check(f"dependency:h11<0.15@{MANIFEST}") == (
+        CheckKind.DEPENDENCY,
+        {"package": "h11", "specifier": "<0.15", "file": MANIFEST},
+    )
+    for bad in (
+        "dependency:h11<0.15@",
+        "dependency:h11<0.15@../requirements.txt",
+        "dependency:h11<0.15@services/api/main.py",
+        f"dependency:h11@{MANIFEST}",
+    ):
+        with pytest.raises(ValueError):
+            cli.parse_check(bad)
+
+
+class _Client:
+    """A recorded model answer: no network."""
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        self.answer = answer
+        self.messages = self
+
+    def create(self, **kwargs: Any) -> Any:
+        block = type("Block", (), {"text": json.dumps(self.answer)})()
+        return type("Msg", (), {"content": [block]})()
+
+
+def test_llm_check_for_a_module_level_pin_reads_its_manifest(work: Path, tmp_path: Path) -> None:
+    store, _, pin_id = _scanned(work, tmp_path)
+    pin = store.get(pin_id)
+    assert pin is not None
+    answer = {
+        "statement": "h11 is below 0.15",
+        "check_type": "dependency",
+        "params": {"package": "h11", "specifier": "<0.15"},
+        "confidence": 0.9,
+    }
+    [out] = compile_all(store, work, [pin], cli._repo_name(work), client=_Client(answer))
+    assert out.status == "check" and out.assumption is not None
+    assert out.assumption.check_params == {"package": "h11", "specifier": "<0.15", "file": MANIFEST}
+    assert out.assumption.reads == [MANIFEST] and out.assumption.status == "pending"

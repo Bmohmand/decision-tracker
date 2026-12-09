@@ -228,7 +228,9 @@ def cmd_db_status(args: argparse.Namespace) -> int:
 
 def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     """`dependency:botocore<1.31` or `<type>:{json params}`, e.g.
-    `symbol:{"file": "payments/client.py", "qualname": "refund"}`."""
+    `symbol:{"file": "payments/client.py", "qualname": "refund"}`. A dependency declared in a
+    subfolder manifest names it after an `@`: `dependency:httpx<0.28@services/api/requirements.txt`
+    (the `file` param; without it the check reads the root manifests)."""
     kind_s, sep, rest = spec.partition(":")
     try:
         kind = ac.CheckKind(kind_s.strip())
@@ -243,6 +245,7 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
         if not isinstance(params, dict):
             raise ValueError("check params must be a JSON object")
     elif kind is ac.CheckKind.DEPENDENCY:
+        rest, at, file = rest.partition("@")
         try:
             req = Requirement(rest)
         except InvalidRequirement as e:
@@ -250,6 +253,8 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
         if not str(req.specifier):
             raise ValueError(f"{rest!r} has no version specifier")
         params = {"package": req.name, "specifier": str(req.specifier)}
+        if at:
+            params["file"] = file.strip()
     else:
         raise ValueError(f"{kind} checks take JSON params: {kind}:{{...}}")
     ac.validate(kind, params)
@@ -380,7 +385,12 @@ def main(argv: list[str] | None = None) -> int:
     a = sub.add_parser("assume", help="pin an assumption on a decision (human path, approved)")
     a.add_argument("decision", help="decision id")
     a.add_argument("statement", help='e.g. "botocore is below 1.31"')
-    a.add_argument("--check", help="e.g. dependency:botocore<1.31, or <type>:{json params}")
+    a.add_argument(
+        "--check",
+        help="e.g. dependency:botocore<1.31 (root manifests), "
+        "dependency:httpx<0.28@services/api/requirements.txt (that manifest), "
+        "or <type>:{json params}",
+    )
     a.add_argument("--repo", default=".", help="checkout to evaluate at HEAD (default: .)")
     a.add_argument("--force", action="store_true", help="pin even if the check isn't true")
     a.set_defaults(func=cmd_assume)
