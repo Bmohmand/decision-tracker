@@ -8,8 +8,11 @@ The reason finder talks to the `GitHub` Protocol; tests and the demo use `FakeGi
 - One cache per client (one client per run), keyed by commit sha, PR number and issue number. A
   cache hit costs nothing.
 - DT_GITHUB_MAX caps the calls per run (default 300). A 403 or 429, or GitHub being unreachable,
-  stops further calls for the run. Nothing raises: a lookup that can't be made answers empty, so
-  the decision keeps the reason it has.
+  stops further calls for the run. So do three answers in a row that are a 5xx or too large.
+  Nothing raises: a lookup that can't be made answers empty, so the decision keeps the reason
+  it has.
+- `unanswered` counts the lookups that got no real answer (a 2xx, or a 404 / 422 meaning "no
+  such thing"). A caller compares it before and after to tell "nothing there" from "not reached".
 - The token is sent only to api.github.com: redirects are not followed, and it is never printed.
 
 What comes back is untrusted text written by anyone who can open a PR or comment. Callers treat
@@ -41,6 +44,8 @@ REVIEW_COMMENTS = 100
 TIMEOUT_SECONDS = 10.0
 # a larger answer is dropped unread: nothing we want from a thread is this big
 MAX_BODY = 2_000_000
+# this many 5xx or oversized answers in a row end the run's lookups: each can take the timeout
+MAX_TROUBLE = 3
 
 Json = dict[str, Any]
 
@@ -66,6 +71,13 @@ class GitHub(Protocol):
     def stopped(self) -> str | None:
         """Why a lookup was refused this run (budget, rate limit, GitHub down), else None. Once
         set, an empty answer means "not looked up", not "nothing there"."""
+        ...
+
+    @property
+    def unanswered(self) -> int:
+        """How many lookups so far got no real answer from GitHub (a 5xx, an oversized body,
+        unreachable, refused, over budget). It only grows: if it is the same before and after
+        some lookups, each of them was answered, and empty means "nothing there"."""
         ...
 
     def pulls_for_commit(self, sha: str) -> list[Json]:
@@ -142,6 +154,8 @@ class RestClient:
         self.max_calls = max_calls
         self.calls = 0
         self.stopped: str | None = None  # why no more calls are made this run
+        self.unanswered = 0  # lookups that got no real answer from GitHub
+        self._trouble = 0  # 5xx or oversized answers in a row
         self._token = token
         self._opener = opener or urllib.request.build_opener(_NoRedirect)
         self._cache: dict[tuple[str, str | int], Any] = {}
@@ -178,10 +192,18 @@ class RestClient:
         self.stopped = why
         print(f"github: {why}; no more lookups this run", file=sys.stderr)
 
+    def _trouble_again(self, what: str) -> None:
+        """A 5xx or an oversized body: not an answer. Three in a row stop the run."""
+        self._trouble += 1
+        if self._trouble >= MAX_TROUBLE:
+            self._stop(f"GitHub keeps failing ({self._trouble} answers in a row, last: {what})")
+
     def _get(self, key: tuple[str, str | int], path: str) -> Any:
-        """The decoded JSON for `path`, or None. Only an answer from GitHub is cached."""
+        """The decoded JSON for `path`, or None. Only an answer from GitHub is cached; anything
+        else adds one to `unanswered`."""
         if key in self._cache:
             return self._cache[key]
+        self.unanswered += 1  # taken back below, once GitHub has answered
         if self.stopped:
             return None
         if self.calls >= self.max_calls:
@@ -202,6 +224,7 @@ class RestClient:
             with self._opener.open(req, timeout=TIMEOUT_SECONDS) as resp:
                 raw = resp.read(MAX_BODY + 1)
             if len(raw) > MAX_BODY:
+                self._trouble_again("too large")
                 return None
             data = json.loads(raw.decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
@@ -216,12 +239,15 @@ class RestClient:
                 self._stop(f"the repo has moved (HTTP {e.code}, redirect not followed)")
                 return None
             if e.code >= 500:
+                self._trouble_again(f"HTTP {e.code}")
                 return None  # GitHub's trouble, not an answer: don't cache it
             # 404 / 422 (no such commit, PR or issue): an answer, and it is empty
         except (OSError, ValueError, http.client.HTTPException, RecursionError) as e:
             # unreachable, timed out, cut off mid-answer, or not JSON we can decode
             self._stop(f"GitHub is unavailable ({type(e).__name__})")
             return None
+        self.unanswered -= 1
+        self._trouble = 0
         self._cache[key] = data
         return data
 
@@ -262,7 +288,9 @@ def client_from_env(
 @dataclass
 class FakeGitHub:
     """Recorded answers for tests and the demo, keyed like the real cache. `asked` records every
-    lookup in order. With `max_calls`, lookups past it are refused, as the real budget does."""
+    lookup in order. With `max_calls`, lookups past it are refused, as the real budget does.
+    A lookup in `failing` (or every lookup, with `down`) gets no answer, as on a 5xx: it counts
+    in `unanswered`, and MAX_TROUBLE of them in a row stop the run, as in the real client."""
 
     pulls: dict[str, list[Json]] = field(default_factory=dict)  # by commit sha
     reviews: dict[int, list[Json]] = field(default_factory=dict)  # by PR number
@@ -272,14 +300,27 @@ class FakeGitHub:
     repo: str = "o/r"
     max_calls: int | None = None
     stopped: str | None = None
+    failing: set[tuple[str, str | int]] = field(default_factory=set)
+    down: bool = False
+    unanswered: int = 0
+    trouble: int = 0  # failed lookups in a row
 
     def _ask(self, kind: str, key: str | int) -> bool:
         if self.stopped is None and self.max_calls is not None:
             if len(self.asked) >= self.max_calls:
                 self.stopped = f"budget of {self.max_calls} reached"
-        if self.stopped is None:
-            self.asked.append((kind, key))
-        return self.stopped is None
+        if self.stopped is not None:
+            self.unanswered += 1
+            return False
+        self.asked.append((kind, key))
+        if self.down or (kind, key) in self.failing:
+            self.unanswered += 1
+            self.trouble += 1
+            if self.trouble >= MAX_TROUBLE:
+                self.stopped = f"GitHub keeps failing ({self.trouble} answers in a row)"
+            return False
+        self.trouble = 0
+        return True
 
     def pulls_for_commit(self, sha: str) -> list[Json]:
         return _dicts(self.pulls.get(sha, [])) if self._ask("commit", sha) else []

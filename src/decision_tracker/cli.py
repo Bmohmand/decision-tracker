@@ -208,7 +208,11 @@ def cmd_main_sync(args: argparse.Namespace) -> int:
 
 def cmd_reasons(args: argparse.Namespace) -> int:
     """`dt reasons --refresh`: look for reasons again, now with the PR and issue threads
-    (spec 04). Without a GitHub client there is nothing new to read, so nothing changes."""
+    (spec 04). Without a GitHub client there is nothing new to read, so nothing changes.
+
+    `--only-unknown` skips a decision an earlier run already looked up: the `reasons.looked_up`
+    event is keyed by decision id, not by what the thread said. So a PR comment added later is
+    only picked up by a full `--refresh` without `--only-unknown`."""
     from decision_tracker import reasons
 
     if not args.refresh:
@@ -447,11 +451,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     ms.set_defaults(func=cmd_main_sync)
 
-    rs = sub.add_parser("reasons", help="find reasons again for stored decisions (spec 04)")
+    rs = sub.add_parser(
+        "reasons",
+        help="find reasons again for stored decisions (spec 04)",
+        description="Find reasons again for stored decisions, now with the PR and issue threads "
+        "(spec 04). --only-unknown remembers which decisions it looked up (the "
+        "reasons.looked_up event, keyed by decision id) and does not ask about them again, so "
+        "a PR comment added later is only picked up by a full --refresh without --only-unknown.",
+    )
     rs.add_argument("path", nargs="?", default=".")
     rs.add_argument("--refresh", action="store_true", help="re-run the reason finder")
     rs.add_argument(
-        "--only-unknown", action="store_true", help="only decisions that have no reason yet"
+        "--only-unknown",
+        action="store_true",
+        help="only decisions whose reason is unknown or a bare version bump, and that an "
+        "earlier run has not looked up yet",
     )
     rs.set_defaults(func=cmd_reasons)
 
