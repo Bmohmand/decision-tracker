@@ -128,7 +128,7 @@ def _fake_for(repo: Path, **kwargs):
     }
     issue = {
         "title": "Docs build fails",
-        "body": "fastapi 0.116 changes the OpenAPI output, so it stays on 0.115 for now.",
+        "body": "fastapi 0.116 breaks the OpenAPI output, so it stays on 0.115 for now.",
         "user": {"login": "bob"},
     }
     return FakeGitHub(pulls={sha: [pr]}, issues={3: issue}, **kwargs)
@@ -154,7 +154,7 @@ def test_replay_with_github_reports_before_and_after(
     assert got["pins"] == plain["pins"]
     [row] = got["thread_reason_list"]
     assert (row["pin"], row["source"]) == ("fastapi==0.115.0", "issue #3 via PR #7")
-    assert row["reason"].startswith("fastapi 0.116 changes the OpenAPI output")
+    assert row["reason"].startswith("fastapi 0.116 breaks the OpenAPI output")
     assert got["reason_sources"]["issue"] == 1
     assert got["pins_with_real_reason"] == plain["pins_with_real_reason"] + 1
     # only the pin with no reason asked GitHub: a commit message that says why keeps priority

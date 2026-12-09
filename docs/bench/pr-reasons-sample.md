@@ -1,8 +1,10 @@
-# Appendix: the 30-sample check of PR-sourced reasons (2026-12-09)
+# Appendix: the sample checks of PR-sourced reasons (2026-12-09)
 
 Belongs to "Reasons from PR threads" in [results.md](results.md). **Checked by Claude, not yet
 by a person.** Issue #91 asks for a human hand check, and that is still open: these verdicts are
 an AI reviewer's reading, written down row by row so a person can redo them.
+
+## Run 1 (before tightening)
 
 - **Pool:** every pin whose reason came from a PR, a PR review or an issue in the three
   `--github` runs: 42 pins (httpx 15, requests 3, fastapi 24). No reason came from an issue.
@@ -49,3 +51,32 @@ an AI reviewer's reading, written down row by row so a person can redo them.
 | 28 | fastapi | `2a446f71` | `PyJWT==2.9.0` | PR #13960 review | '''suggestion… | **no** | A review suggestion block that contains only the pin. |
 | 29 | fastapi | `8c102814` | `"types-ujson ==0.1.1",` | PR #3350 | 1. Update 'mypy' dependency to 0.901 from 0.812… | **yes** | Same passage as row 9: the types-* packages exist because of modular typeshed. |
 | 30 | fastapi | `60343161` | `pre-commit >=2.17.0,<4.0.0` | PR #9251 | 📝 Docs preview for commit 91bae191f37e6f981d1dd6a970f0d2df0da10d85 at: https://649482840559fb515507e8d9--fasta… | **no** | An automated docs-preview comment; it matched on the word 'commit' in pre-commit. |
+
+## Run 2 (after tightening)
+
+The same repos and commits, after the stricter passage rules (`_thread_says_why`). Those rules
+were written after reading run 1's rows above, so this is an in-sample check: it shows the
+rules remove what they were written to remove, not that they work on other repos.
+
+- **Pool:** 11 pins (httpx 4, requests 2, fastapi 5); two reasons now come from an issue.
+- **Draw:** `--sample 30 --seed 912` on run 2's JSON. The pool is smaller than 30, so the
+  sample is all 11, in the order the seed gives.
+- **Not a fresh read for most rows:** 7 of the 11 carry the same text as a row of run 1, which
+  the same reviewer had already judged (noted per row). Only 4 texts are new: 2 yes, 1 partly,
+  1 no.
+
+**Result: 8 yes, 2 partly, 1 no (9% no).** Checked by Claude, not yet by a person.
+
+| # | Repo | Commit | Pin | Source | Reason text (start) | Verdict | Why |
+|---|---|---|---|---|---|---|---|
+| 1 | fastapi | `ad263df5` | `"ruff >=0.14.14,<0.16.0",` | PR #16285 review | Ruff 0.16.0 starts linting code inside markdown files.… | **yes** | Seen in run 1 (row 2). Says ruff 0.16.0 starts linting markdown and the cap holds until that is decided. |
+| 2 | fastapi | `11d0a08a` | `"starlette ==0.15.0",` | PR #3372 | Thanks for all the work @graingert! :clap: :cake:… | **yes** | New text. Says Starlette is pinned to the lowest version that supports AnyIO, so others can migrate step by step. |
+| 3 | httpx | `f11eff45` | `"httpcore>=0.15.0,<0.17.0",` | issue #2443 via PR #2442 | Now the problem is, that 'httpx' requires 'httpcore', which since version '0.16.0' allows for 'h11==0.14.0', b… | **yes** | New text, from the issue. Says the old httpcore range blocks h11 0.14, which httpcore 0.16 allows; hence the wider range. |
+| 4 | fastapi | `8c102814` | `"types-orjson ==3.6.0",` | PR #3350 | 1. Update 'mypy' dependency to 0.901 from 0.812… | **yes** | Seen in run 1 (row 9). The types-* packages were added because mypy moved to modular typeshed. |
+| 5 | fastapi | `5c9c088a` | `"starlette >=0.9.11,<=0.10.1",` | issue #10 via PR #17 | [starlette 0.9.11](https://pypi.org/project/starlette/0.9.11/) breaks fastapi routing… | **partly** | New text, from the issue. Says starlette 0.9.11 broke routing, which is why the PR touched the pin; it does not explain the new range or its cap. |
+| 6 | httpx | `7cff5f79` | `uvicorn==0.38.0` | PR #3836 | Fixes the Python 3.14 stalling issue from #3832 by upgrading Uvicorn. | **yes** | Seen in run 1 (row 25). The upgrade fixes the Python 3.14 stalling issue. |
+| 7 | requests | `3eed0512` | `Flask>1.0,<2.0` | PR #6069 | Fix for build issue in #6068. The release of 'markupsafe==2.1' broke older versions of Jinja2 (specifically <3… | **yes** | Seen in run 1 (row 15). Flask stays below 2.0 because the test suite broke on 2.0. |
+| 8 | httpx | `b351a44f` | `twine==5.1.1` | PR #3246 | Update 'twine' to resolve build failures. | **partly** | Seen in run 1 (row 3). Gives a cause (build failures) but not what failed or why this version. |
+| 9 | httpx | `1c33a285` | `types-chardet==4.0.4` | PR #2165 | ent-Type… | **no** | New text. A slice of documentation about character set detection that names chardet; nothing about the types-chardet pin. |
+| 10 | requests | `3eed0512` | `markupsafe<2.1` | PR #6069 | Fix for build issue in #6068. The release of 'markupsafe==2.1' broke older versions of Jinja2 (specifically <3… | **yes** | Seen in run 1 (row 16). markupsafe 2.1 broke Jinja2 below 3.0, hence the cap. |
+| 11 | fastapi | `8c102814` | `"types-ujson ==0.1.1",` | PR #3350 | 1. Update 'mypy' dependency to 0.901 from 0.812… | **yes** | Seen in run 1 (row 29). Same passage as row 4. |

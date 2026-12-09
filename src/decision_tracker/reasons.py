@@ -105,7 +105,7 @@ class Passage(NamedTuple):
 
     source: str  # what `reason_source` becomes
     text: str
-    matched: bool  # says why, by `_says_why`
+    matched: bool  # says why, by `_thread_says_why`
 
 
 _LLM_TASK = (
@@ -217,6 +217,117 @@ def _says_why(snippet: str, text: str) -> bool:
     """The commit message's `_mentions_snippet` test, and stricter: at least three words and
     not just a bump line or a version table."""
     return len(text.split()) >= 3 and _mentions_snippet(snippet, text) and not _noise(text)
+
+
+# --- what a thread passage needs on top of `_says_why` -------------------------------------
+# Written after the benchmark's first sample check (docs/bench/results.md): two thirds of the
+# thread reasons named the package and did not say why. These rules only take passages away.
+
+_FENCE = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[ \t]*$|\Z)", re.S | re.M)
+_URL = re.compile(r"https?://\S+")
+# a line of installer or CI output, of a diff, or quoted from somewhere else
+_PASTED_LINE = re.compile(
+    r"^[ \t]*(?:>|@@ |\+\+\+ |--- |diff --git |index [0-9a-f]+\.\.|[+-](?![\s\d+-])"
+    r"|\$ |##\[|Traceback |File \"|\d{4}-\d\d-\d\dT\d|(?:E|ERROR|WARNING|FAILED|PASSED)[ :]"
+    r"|(?:Collecting|Downloading|Using cached|Requirement already satisfied|Building wheel"
+    r"|Installing collected packages|Successfully (?:installed|built)|Attempting uninstall"
+    r"|Found existing installation|Uninstalling) ).*$",
+    re.M,
+)
+_LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?")
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+_CLAUSE_WORDS = 6
+# words that say one thing is there on account of another
+_CUE = re.compile(
+    r"\b(?:because|since|until|so that|due to|breaks?|broke|broken|breaking|fails?|failed"
+    r"|failing|failures?|workaround|incompatib\w+|regressions?|fix|fixes|fixed|requires?"
+    r"|required|pin(?:ned)?\b.{0,40}?\bto)\b",
+    re.I,
+)
+_COMPOUND = re.compile(r"[A-Za-z0-9_]+(?:[-.][A-Za-z0-9_]+)+")
+# package names that are also everyday words in a PR thread ("build backends", "coverage
+# data", "pull requests"). Short and hand-written; such a name counts only where it is written
+# as code. Parts of a longer name (`commit` in pre-commit) are treated the same way.
+_ORDINARY = {
+    "black",
+    "build",
+    "click",
+    "commit",
+    "coverage",
+    "docs",
+    "mock",
+    "python",
+    "requests",
+    "test",
+    "tests",
+    "types",
+    "typing",
+    "wheel",
+}
+_SPEC_AFTER = r"\s*(?:\[[^\]]*\]\s*)?(?:[=~!<>]=|[<>])\s*\d"
+
+
+def _prose(text: str) -> str:
+    """The passage without what was pasted into it: fenced blocks (code, `suggestion`), log,
+    diff and quoted lines, links."""
+    return _PASTED_LINE.sub("", _URL.sub(" ", _FENCE.sub("", text)))
+
+
+def _names_it(snippet: str, prose: str) -> bool:
+    """Something on the line is named on word boundaries: `commit` inside "pre-commit" or
+    "committed" is not a mention. A whole name counts as it is written. An everyday word, or
+    one part of a hyphenated or dotted name, counts only as code: in backticks or quotes, or
+    followed by a version specifier."""
+    code = snippet.split("#", 1)[0].lower()
+    low = prose.lower()
+    in_compound: set[str] = set()
+    for name in _COMPOUND.findall(code):
+        in_compound.update(re.split(r"[-.]", name))
+        spelled = r"[-_.]".join(re.escape(part) for part in re.split(r"[-_.]", name))
+        if re.search(rf"(?<![\w-]){spelled}(?![\w-])", low):
+            return True
+    for token in _tokens(snippet):
+        t = re.escape(token)
+        if token not in in_compound and token not in _ORDINARY:
+            if re.search(rf"(?<![\w-]){t}(?![\w-])", low):
+                return True
+        elif re.search(rf"(?<![\w-])(?:(?<=[`'\"]){t}(?=[`'\"])|{t}(?={_SPEC_AFTER}))", low):
+            return True
+    return False
+
+
+def _clauses(prose: str) -> Iterator[str]:
+    """Sentences of the running text; each list item is read on its own."""
+    running: list[str] = []
+    for line in [*prose.splitlines(), ""]:
+        item = _LIST_ITEM.match(line)
+        if running and (item or not line.strip()):
+            yield from _SENTENCE_END.split(" ".join(running))
+            running = []
+        if item:
+            yield from _SENTENCE_END.split(line[item.end() :].strip())
+        elif line.strip():
+            running.append(line.strip())
+
+
+def _gives_a_cause(prose: str) -> bool:
+    """One clause of six words or more that has a causal cue and is not a question. A list of
+    names or pins, a title and "see also" have none."""
+    for clause in _clauses(prose):
+        question = clause.rstrip(" .…").endswith("?")
+        if len(clause.split()) >= _CLAUSE_WORDS and _CUE.search(clause) and not question:
+            return True
+    return False
+
+
+def _thread_says_why(snippet: str, text: str) -> bool:
+    """`_says_why`, and stricter, for PR and issue text only (inline comments and commit
+    messages are not judged by this): once pasted material is taken out, the passage still
+    names the line (`_names_it`) and has a clause that gives a cause."""
+    if not _says_why(snippet, text):
+        return False
+    prose = _prose(text)
+    return _names_it(snippet, prose) and _gives_a_cause(prose)
 
 
 def _bump_message(snippet: str, author: str, summary: str, body: str) -> bool:
@@ -352,7 +463,7 @@ def thread_passages(github: GitHub, d: Decision, commit: str) -> Iterator[Passag
     total = 0
     for source, raw in _candidates(github, d, commit):
         text = raw.strip()
-        matched = _says_why(d.snippet, text)
+        matched = _thread_says_why(d.snippet, text)
         if not text or (total + len(text) > DECISION_BYTES and not matched):
             continue
         total += len(text)
