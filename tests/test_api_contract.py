@@ -122,10 +122,13 @@ def test_decision_detail_and_resolve_still_valid(seeded):
     assert d["assumptions"][0]["value"] == "true"
     assert {"assumption.pinned", "pr.flags"} <= {e["type"] for e in d["events"]}
 
+    # not stale on main and no pr: nothing to answer (the #68 bug closed every PR's flags)
     r = c.post(f"/decisions/{pin.id}/resolve", json={"login": "Bmohmand", "action": "still_valid"})
-    assert r.status_code == 200 and r.json()["status"] == "approved"
-    assert c.get("/flags", params={"repo": REPO, "state": "open"}).json()[0]["kind"] == "undo"
-    assert c.get(f"/decisions/{pin.id}").json()["events"][-1]["actor_login"] == "Bmohmand"
+    assert r.status_code == 409
+    assert c.get(f"/decisions/{pin.id}").json()["status"] == "pending"
+    assert "stale" in {
+        f["kind"] for f in c.get("/flags", params={"repo": REPO, "state": "open"}).json()
+    }
 
 
 def test_still_valid_with_pr_answers_only_that_prs_flag(seeded, demo_repo: Path):
@@ -140,6 +143,8 @@ def test_still_valid_with_pr_answers_only_that_prs_flag(seeded, demo_repo: Path)
     )
     store.record_flags(REPO, 7, report, pr_title="Another botocore bump")
     body = {"login": "NoahSabb", "action": "still_valid", "pr": 2}
+    before = store.get(pin.id)
+    assert before is not None and before.status == "pending"
     r = c.post(f"/decisions/{pin.id}/resolve", json=body)
     assert r.status_code == 200 and r.json()["status"] == "pending"  # main is untouched
     stale = [
@@ -216,7 +221,7 @@ def test_dismiss_only_undo(seeded):
 def test_writes_need_the_token_when_set(seeded, monkeypatch: pytest.MonkeyPatch):
     c, _, pin, _, _ = seeded
     monkeypatch.setenv("DT_API_TOKEN", "t0ken")
-    body = {"login": "x", "action": "still_valid"}
+    body = {"login": "x", "action": "still_valid", "pr": 2}
     assert c.post(f"/decisions/{pin.id}/resolve", json=body).status_code == 401
     wrong = {"Authorization": "Bearer nope"}
     assert c.post(f"/decisions/{pin.id}/resolve", json=body, headers=wrong).status_code == 401
@@ -234,7 +239,9 @@ def test_flags_filter_by_decision(seeded):
 
 def test_a_humans_answer_survives_a_rerun_of_the_pr_check(seeded, demo_repo: Path):
     c, store, pin, _, _ = seeded
-    c.post(f"/decisions/{pin.id}/resolve", json={"login": "Bmohmand", "action": "still_valid"})
+    c.post(
+        f"/decisions/{pin.id}/resolve", json={"login": "Bmohmand", "action": "still_valid", "pr": 2}
+    )
     # the PR gets a new push and its check runs again with the same STALE flag
     report = pipeline.check_pr(
         demo_repo,

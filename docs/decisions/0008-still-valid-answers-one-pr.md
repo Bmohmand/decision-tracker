@@ -19,7 +19,9 @@ still-valid answer on a PR-only flag closes that PR's flags and leaves main as i
   aside), whether or not `pr` is sent;
 - otherwise, with `pr`: `answer_pr_stale` closes that PR's STALE flags on the decision. Main is
   untouched. `409` if that PR has no open STALE flag on it;
-- otherwise, without `pr`: unchanged, so existing clients keep working.
+- otherwise, without `pr`: `409`. There is nothing on main to answer, and the old behaviour
+  (closing every PR's STALE flags) is the bug #68 was opened for. The dashboard always sends
+  `pr` in that case, and never sends it for a decision stale on main, where it would be ignored.
 
 `pr` with `supersede` or `retire` is a `400`. The dashboard sends the PR of the flag its banner
 shows. With flags from two PRs, answering one leaves the other in the banner.

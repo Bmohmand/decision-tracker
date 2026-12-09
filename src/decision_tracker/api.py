@@ -293,11 +293,15 @@ def resolve(decision_id: str, req: ResolveRequest) -> Decision:
         if not current:
             raise HTTPException(404, "no such decision")
         if current.status == "stale":
-            return s.answer_still_valid(decision_id, req.login) or current
-        if req.pr is not None:
-            if not s.answer_pr_stale(decision_id, req.pr, req.login):
-                raise HTTPException(409, f"no open STALE flag on PR #{req.pr} for this decision")
-            return current
+            answered = s.answer_still_valid(decision_id, req.login)
+            if answered is None:  # answered in between
+                raise HTTPException(409, "decision is no longer stale")
+            return answered
+        if req.pr is None:
+            raise HTTPException(409, "not stale on main; pass pr to answer a PR's STALE flag")
+        if not s.answer_pr_stale(decision_id, req.pr, req.login):
+            raise HTTPException(409, f"no open STALE flag on PR #{req.pr} for this decision")
+        return current
     try:
         d = s.resolve(decision_id, req.action, req.login, req.superseded_by)
     except ValueError as e:
