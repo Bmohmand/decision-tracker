@@ -168,6 +168,9 @@ def cmd_main_sync(args: argparse.Namespace) -> int:
         for e in store.events(repo):
             if e.type == "decision.resolved":
                 answered[e.payload["id"]] = f"{e.payload['action']} by {e.actor_login}"
+            elif e.type == "decision.moved":
+                # its file was renamed: the issue for the new id takes over
+                answered[e.payload["id"]] = f"moved to {e.payload['superseded_by']} (file renamed)"
         stale_now = {d.id for d in store.list_decisions(repo) if d.status == "stale"}
         Path(args.out).write_text(
             json.dumps(

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from decision_tracker import cli, git, main_sync, pipeline
+from decision_tracker.models import Approval
 from decision_tracker.store import Store
 
 REPO = "acme/payments"
@@ -225,6 +226,112 @@ def test_a_first_push_on_an_empty_store_records_everything(
     assert cli.main(["--db", url, "main-sync", str(work), "--to", "main", "--start", start]) == 0
     full = {d.snippet for d in pipeline.scan(work)}
     assert full <= {d.snippet for d in Store(url).list_decisions(REPO)}
+
+
+def test_a_renamed_file_keeps_its_decisions_approval_and_assumptions(world) -> None:
+    """#70: `git mv` used to leave the old decisions live with no anchor, next to pending copies."""
+    work, store, pin = world
+    store.set_approval(pin.id, "Bmohmand", Approval.APPROVED)
+    _git(work, "checkout", "-q", "main")
+    _git(work, "mv", "requirements.txt", "requirements-prod.txt")
+    _git(work, "commit", "-q", "-m", "Rename the requirements file")
+    r = main_sync.sync(store, work, REPO, git.resolve(work, "main"))  # no sender needed
+
+    assert len(r.moved) == 3 and not r.retired and not r.superseded
+    live = [d for d in store.list_decisions(REPO) if d.status not in ("superseded", "retired")]
+    assert not [d for d in live if d.path == "requirements.txt"]
+    [moved] = [d for d in live if d.snippet == "urllib3<2"]
+    assert (moved.path, moved.status, moved.approved_by) == (
+        "requirements-prod.txt",
+        "approved",
+        "Bmohmand",
+    )
+    assert {d.status for d in store.list_decisions(REPO) if d.id == pin.id} == {"superseded"}
+    [a] = [a for a in store.list_assumptions() if a.statement == "botocore is below 1.31"]
+    assert a.decision_id == moved.id and a.status == "approved"
+    # PR #2's open STALE flag follows the decision
+    assert {f.decision.id for f in store.list_flags(REPO, "open") if f.kind == "stale"} == {
+        moved.id
+    }
+    assert "decision.moved" in {e.type for e in store.decision_events(moved.id)}
+
+    # the done-when: a later botocore bump on the renamed file still makes the pin stale
+    p = work / "requirements-prod.txt"
+    p.write_text(p.read_text().replace("botocore==1.29.0", "botocore==1.31.0"))
+    _git(work, "commit", "-qam", "Bump botocore")
+    r = main_sync.sync(store, work, REPO, git.resolve(work, "main"), sender="Bmohmand")
+    assert [s.decision.id for s in r.stale] == [moved.id]
+
+
+def _live_pin(store: Store):
+    [d] = [
+        d
+        for d in store.list_decisions(REPO)
+        if d.snippet.startswith("urllib3") and d.status not in ("superseded", "retired")
+    ]
+    return d
+
+
+def test_renaming_a_file_back_keeps_the_decision_whole(world) -> None:
+    work, store, pin = world
+    store.set_approval(pin.id, "Bmohmand", Approval.APPROVED)
+    _git(work, "checkout", "-q", "main")
+    for a, b in (
+        ("requirements.txt", "requirements-prod.txt"),
+        ("requirements-prod.txt", "requirements.txt"),
+    ):
+        _git(work, "mv", a, b)
+        _git(work, "commit", "-q", "-m", f"Rename {a}")
+        r = main_sync.sync(store, work, REPO, git.resolve(work, "main"), sender="Bmohmand")
+        assert r.moved and not r.retired and not r.reactivated
+    live = _live_pin(store)
+    assert (live.id, live.path, live.status, live.approved_by) == (
+        pin.id,
+        "requirements.txt",
+        "approved",
+        "Bmohmand",
+    )
+    [a] = [a for a in store.list_assumptions() if a.statement == "botocore is below 1.31"]
+    assert a.decision_id == pin.id
+
+
+def test_a_rename_that_also_changes_the_pin_supersedes_it(world) -> None:
+    work, store, pin = world
+    _git(work, "checkout", "-q", "main")
+    _git(work, "mv", "requirements.txt", "requirements-prod.txt")
+    p = work / "requirements-prod.txt"
+    p.write_text(p.read_text().replace("urllib3<2", "urllib3<2.1"))
+    _git(work, "commit", "-qam", "Rename and loosen the pin")
+    r = main_sync.sync(store, work, REPO, git.resolve(work, "main"), sender="Bmohmand")
+    new = _live_pin(store)
+    assert (pin.id, new.id) in r.superseded and pin.id not in r.retired
+    assert new.path == "requirements-prod.txt"
+
+
+def test_a_stale_decision_keeps_its_issue_when_its_file_is_renamed(world) -> None:
+    work, store, pin = world
+    _git(work, "checkout", "-q", "main")
+    (work / "requirements.txt").write_text(
+        (work / "requirements.txt").read_text().replace("botocore==1.29.0", "botocore==1.31.0")
+    )
+    _git(work, "commit", "-qam", "Bump botocore")
+    r = main_sync.sync(store, work, REPO, git.resolve(work, "main"), sender="Bmohmand")
+    assert [s.decision.id for s in r.stale] == [pin.id]
+    _git(work, "mv", "requirements.txt", "requirements-prod.txt")
+    _git(work, "commit", "-q", "-m", "Rename")
+    main_sync.sync(store, work, REPO, git.resolve(work, "main"), sender="Bmohmand")
+    moved = _live_pin(store)
+    assert moved.status == "stale"
+    assert [i.decision.id for i in main_sync.stale_items(store, REPO)] == [moved.id]
+
+
+def test_a_deleted_file_retires_its_decisions(world) -> None:
+    work, store, pin = world
+    _git(work, "checkout", "-q", "main")
+    _git(work, "rm", "-q", "requirements.txt")
+    _git(work, "commit", "-q", "-m", "Drop requirements.txt")
+    r = main_sync.sync(store, work, REPO, git.resolve(work, "main"), sender="Bmohmand")
+    assert pin.id in r.retired and not r.moved
 
 
 def test_lines_added_above_the_pins_move_their_line_numbers(world) -> None:

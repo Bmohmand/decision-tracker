@@ -283,17 +283,41 @@ class ResolveRequest(BaseModel):
     login: str
     action: Literal["still_valid", "supersede", "retire"]
     superseded_by: str | None = Field(default=None, description="required for supersede")
+    pr: int | None = Field(
+        default=None,
+        description="still_valid only: answer this PR's STALE flag and leave main as it is",
+    )
 
 
 @app.post("/decisions/{decision_id}/resolve", dependencies=[Depends(require_token)])
 def resolve(decision_id: str, req: ResolveRequest) -> Decision:
-    """Answer a stale decision (spec 01). Closes its open STALE flags. Retire and supersede
-    only answer a decision that is stale on main (spec 02): otherwise 409."""
-    current = store().get(decision_id)
-    if current and req.action != "still_valid" and current.status != "stale":
-        raise HTTPException(409, f"decision is {current.status}, not stale")
+    """Answer a stale decision (spec 01). "Still valid" works like the `/still-valid` comment
+    command (spec 02, decision 0008): on a decision stale on main it approves it again and sets
+    the broken assumption aside; with `pr`, it answers only that PR's STALE flag. Retire and
+    supersede only answer a decision that is stale on main: otherwise 409."""
+    s = store()
+    if req.pr is not None and req.action != "still_valid":
+        raise HTTPException(400, "pr only applies to still_valid")
+    if req.action == "still_valid":
+        current = s.get(decision_id)
+        if not current:
+            raise HTTPException(404, "no such decision")
+        if current.status == "stale":
+            answered = s.answer_still_valid(decision_id, req.login)
+            if answered is None:  # answered in between
+                raise HTTPException(409, "decision is no longer stale")
+            return answered
+        if req.pr is None:
+            raise HTTPException(409, "not stale on main; pass pr to answer a PR's STALE flag")
+        if not s.answer_pr_stale(decision_id, req.pr, req.login):
+            raise HTTPException(409, f"no open STALE flag on PR #{req.pr} for this decision")
+        return current
+    # retire and supersede only answer a decision that is stale on main (spec 02, #74)
+    target = s.get(decision_id)
+    if target and target.status != "stale":
+        raise HTTPException(409, f"decision is {target.status}, not stale")
     try:
-        d = store().resolve(decision_id, req.action, req.login, req.superseded_by)
+        d = s.resolve(decision_id, req.action, req.login, req.superseded_by)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     if not d:
