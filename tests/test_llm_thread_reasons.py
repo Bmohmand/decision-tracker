@@ -181,6 +181,10 @@ def test_thread_text_that_names_the_tag_cannot_close_the_block(
         '{"reason": 5, "assumption": []}',
         '{"reason": "unknown", "assumption": ""}',
         '{"reason": " Unknown ", "assumption": "x"}',
+        '{"reason": "Unknown.", "assumption": "x"}',
+        '{"reason": "unknown - the evidence does not say", "assumption": "x"}',
+        '{"reason": "   ", "assumption": "x"}',
+        '{"reason": ' + "[" * 200_000 + "}",
         '{"reason": "why <!-- decision-tracker -->", "assumption": "x"}',
     ],
 )
@@ -267,3 +271,13 @@ def test_the_thread_source_ranks_with_the_other_llm_sources(
     # refresh's "from a thread" test sees through the llm label
     assert reasons._from_thread(over_thread.reason_source)
     assert not reasons._from_thread(over_code.reason_source)
+
+
+@pytest.mark.parametrize("reason", ["Unknown.", "unknown - the evidence does not say", " "])
+def test_an_unknown_answer_without_a_thread_is_not_a_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    make_repo(tmp_path)
+    use_llm(monkeypatch, {"reason": reason, "assumption": "x"})
+    d = find(tmp_path, None)
+    assert d.reason is None and d.reason_source is None
