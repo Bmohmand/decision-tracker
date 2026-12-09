@@ -512,6 +512,34 @@ class Store:
                 out.append(_assumption(row, _latest_eval(s, row.id)))
             return out
 
+    def dependents_of(self, decision_id: str) -> list[tuple[Assumption, Decision]]:
+        """Who relies on this decision (spec 03): approved and pending `decision` assumptions
+        pointing at it, each with the live decision it is pinned on. Only that decision's own
+        repo is looked at. One query, and no evaluations are loaded: the assumptions come
+        back without their latest value."""
+        with self.session() as s:
+            own_repo = (
+                select(db.Decision.repo_id).where(db.Decision.id == decision_id).scalar_subquery()
+            )
+            q = (
+                select(db.Assumption, db.Decision)
+                .join(db.Decision, db.Assumption.decision_id == db.Decision.id)
+                .where(
+                    db.Decision.repo_id == own_repo,
+                    db.Decision.id != decision_id,
+                    db.Decision.status.not_in(("superseded", "retired")),
+                    db.Assumption.check_type == "decision",
+                    db.Assumption.status.in_(("pending", "approved")),
+                )
+                .order_by(db.Assumption.id)
+            )
+            # the target id sits in a JSON column: matched here, so SQLite and Postgres agree
+            return [
+                (_assumption(a, None), _from_row(d))
+                for a, d in s.execute(q)
+                if (a.check_params or {}).get("decision_id") == decision_id
+            ]
+
     def list_repos(self) -> list[str]:
         with self.session() as s:
             return list(s.scalars(select(db.Repo.full_name).order_by(db.Repo.full_name)))

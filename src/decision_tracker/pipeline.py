@@ -258,7 +258,9 @@ _KIND_LABEL = {
 
 
 def code_span(s: str) -> str:
-    """An inline code span that survives backticks in repo text (a fence one longer)."""
+    """An inline code span that survives backticks in repo text (a fence one longer). Line
+    breaks become spaces, so repo text can never start a line of the comment."""
+    s = re.sub(r"\s*[\r\n]+\s*", " ", s)
     fence = "`" * (max((len(r) for r in re.findall(r"`+", s)), default=0) + 1)
     pad = " " if s.startswith("`") or s.endswith("`") else ""
     return f"{fence}{pad}{s}{pad}{fence}"

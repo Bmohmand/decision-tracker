@@ -251,11 +251,6 @@ def get_decision(decision_id: str) -> DecisionDetail:
     d = store().get(decision_id)
     if not d:
         raise HTTPException(404, "no such decision")
-    others = {o.id: o for o in store().list_decisions()}
-    edges = store().list_assumptions()
-    relying = pipeline.dependents(
-        decision_id, others, edges, statuses=("approved", "pending"), hops=1, limit=len(edges)
-    )
     return DecisionDetail(
         **d.model_dump(),
         assumptions=store().list_assumptions(decision_id),
@@ -268,7 +263,7 @@ def get_decision(decision_id: str) -> DecisionDetail:
                 path=o.path,
                 status=a.status,
             )
-            for a, o in relying
+            for a, o in store().dependents_of(decision_id)
         ],
     )
 
