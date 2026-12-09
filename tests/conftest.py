@@ -1,24 +1,15 @@
-import os
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from decision_tracker import git
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _bash() -> str:
-    """On Windows, `bash` on PATH is often WSL's (C:\\Windows\\System32\\bash.exe), which can't
-    read Windows paths. Use the bash that ships with Git for Windows instead."""
-    if os.name == "nt":
-        git = shutil.which("git")
-        if git:
-            for parent in Path(git).resolve().parents:
-                candidate = parent / "bin" / "bash.exe"
-                if candidate.exists():
-                    return str(candidate)
-    return "bash"
+    return git.bash()
 
 
 @pytest.fixture(scope="session")

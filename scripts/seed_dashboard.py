@@ -29,9 +29,11 @@ PRS = [
 ]
 
 
-def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str = "bash") -> Store:
+def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str | None = None) -> Store:
     script = (ROOT / "scripts" / "make_demo_repo.sh").as_posix()
-    proc = subprocess.run([bash, script, demo.as_posix()], capture_output=True, text=True)
+    proc = subprocess.run(
+        [bash or git.bash(), script, demo.as_posix()], capture_output=True, text=True
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"make_demo_repo.sh failed:\n{proc.stderr}")
     store = Store(db_url)

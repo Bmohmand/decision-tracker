@@ -13,7 +13,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from decision_tracker import pipeline
+from decision_tracker import git, pipeline
 from decision_tracker.assumptions.compile import compile_all
 from decision_tracker.store import Store
 
@@ -24,17 +24,24 @@ def main() -> int:
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("ANTHROPIC_API_KEY is not set: nothing to evaluate.", file=sys.stderr)
         return 2
-    with tempfile.TemporaryDirectory() as tmp:
+    # ignore_cleanup_errors: on Windows a file still held open would crash the run after the
+    # model calls were made, before the report printed
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         repo = Path(tmp) / "demo"
-        subprocess.run(
-            ["bash", (ROOT / "scripts" / "make_demo_repo.sh").as_posix(), repo.as_posix()],
-            check=True,
+        # Git for Windows' bash, not WSL's (which can't read E:/ paths)
+        proc = subprocess.run(
+            [git.bash(), (ROOT / "scripts" / "make_demo_repo.sh").as_posix(), repo.as_posix()],
             capture_output=True,
+            text=True,
         )
+        if proc.returncode != 0:
+            print(f"make_demo_repo.sh failed:\n{proc.stderr}", file=sys.stderr)
+            return 1
         store = Store(f"sqlite:///{(Path(tmp) / 'eval.db').as_posix()}")
         decisions = pipeline.scan(repo)
         store.upsert_decisions("demo", decisions)
         outcomes = compile_all(store, repo, decisions, "demo", max_calls=len(decisions))
+        store.engine.dispose()  # release eval.db so the temp folder can go (Windows)
     sent = [o for o in outcomes if o.status != "skipped"]
     by = Counter(o.status for o in sent)
     proposed = [o for o in sent if o.proposed_check]
