@@ -33,4 +33,4 @@ def test_seed_tells_the_demo_story(tmp_path: Path):
     ]
     [stale] = [f for f in flags if f.kind == "stale"]
     assert stale.decision.id == pin.id and stale.assumption and stale.assumption.id == held.id
-    assert stale.detail["pr_title"] == "Upgrade botocore to 1.31.0"
+    assert stale.detail.pr_title == "Upgrade botocore to 1.31.0"

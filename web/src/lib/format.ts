@@ -24,12 +24,6 @@ export function when(iso: string): string {
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-/** A flag's `detail` is free-form JSON in the contract; read a text field from it safely. */
-export function detailText(flag: FlagRecord, key: string): string | null {
-  const v = flag.detail?.[key];
-  return typeof v === "string" && v ? v : null;
-}
-
 /** Shorter evidence: "botocore declared ==1.31.0 in requirements.txt; assumption <1.31"
  * keeps the part before the semicolon. */
 export const evidence = (text: string | null) => (text ? text.split(";")[0] : null);

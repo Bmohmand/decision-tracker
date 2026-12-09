@@ -537,6 +537,22 @@
               ],
               "title": "State"
             }
+          },
+          {
+            "name": "decision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Decision Id"
+            }
           }
         ],
         "responses": {
@@ -669,7 +685,13 @@
           "check_type": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "dependency",
+                  "pattern",
+                  "config_value",
+                  "symbol"
+                ]
               },
               {
                 "type": "null"
@@ -1279,6 +1301,90 @@
         ],
         "title": "FlagCounts"
       },
+      "FlagDetail": {
+        "properties": {
+          "pr_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Title"
+          },
+          "base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head"
+          },
+          "merge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          }
+        },
+        "type": "object",
+        "title": "FlagDetail",
+        "description": "What a PR check recorded with a flag (`flags.detail`, written by Store.record_flags)."
+      },
       "FlagRecord": {
         "properties": {
           "id": {
@@ -1340,9 +1446,7 @@
             ]
           },
           "detail": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Detail"
+            "$ref": "#/components/schemas/FlagDetail"
           }
         },
         "type": "object",

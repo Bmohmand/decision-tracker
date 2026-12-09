@@ -240,7 +240,7 @@ export interface components {
             /** Statement */
             statement: string;
             /** Check Type */
-            check_type?: string | null;
+            check_type?: ("dependency" | "pattern" | "config_value" | "symbol") | null;
             /** Check Params */
             check_params?: {
                 [key: string]: unknown;
@@ -429,6 +429,26 @@ export interface components {
             stale: number;
         };
         /**
+         * FlagDetail
+         * @description What a PR check recorded with a flag (`flags.detail`, written by Store.record_flags).
+         */
+        FlagDetail: {
+            /** Pr Title */
+            pr_title?: string | null;
+            /** Base */
+            base?: string | null;
+            /** Head */
+            head?: string | null;
+            /** Merge */
+            merge?: string | null;
+            /** Detail */
+            detail?: string | null;
+            /** Before */
+            before?: string | null;
+            /** After */
+            after?: string | null;
+        };
+        /**
          * FlagRecord
          * @description A stored flag (spec 01 `flags`), what the dashboard inbox lists.
          */
@@ -458,10 +478,7 @@ export interface components {
             created_at: string;
             decision: components["schemas"]["Decision"];
             assumption?: components["schemas"]["Assumption"] | null;
-            /** Detail */
-            detail?: {
-                [key: string]: unknown;
-            };
+            detail?: components["schemas"]["FlagDetail"];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -865,6 +882,7 @@ export interface operations {
             query?: {
                 repo?: string | null;
                 state?: ("open" | "dismissed" | "resolved") | null;
+                decision_id?: string | null;
             };
             header?: never;
             path?: never;

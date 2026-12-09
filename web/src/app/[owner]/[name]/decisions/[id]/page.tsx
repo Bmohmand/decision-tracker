@@ -5,7 +5,7 @@ import { resolveDecision, reviewAssumption } from "@/app/actions";
 import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner, Ticks } from "@/components/ui";
 import { getDecision, getFlags, listDecisions } from "@/lib/api";
 import type { Assumption, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
-import { evidence, detailText, kindLabel, shortSha, when } from "@/lib/format";
+import { evidence, kindLabel, shortSha, when } from "@/lib/format";
 
 function checkText(a: Assumption): string {
   const p = a.check_params ?? {};
@@ -40,7 +40,7 @@ function AssumptionCard({ a, flag, back }: {
       : a.provenance === "agent"
         ? `proposed by an agent${a.branch ? ` on ${a.branch}` : ""}`
         : "proposed from the recorded reason";
-  const after = flag ? evidence(detailText(flag, "after")) : null;
+  const after = flag ? evidence(flag.detail?.after ?? null) : null;
   return (
     <div
       data-testid="assumption"
@@ -387,7 +387,7 @@ export default async function DecisionPage({
                         {f.kind === "stale" ? (
                           <>breaks &quot;{f.assumption?.statement}&quot;</>
                         ) : (
-                          <Ticks text={detailText(f, "detail") ?? "changes this line"} />
+                          <Ticks text={f.detail?.detail ?? "changes this line"} />
                         )}
                       </div>
                     ))}

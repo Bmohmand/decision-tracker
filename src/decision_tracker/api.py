@@ -310,9 +310,13 @@ def review_assumption(assumption_id: int, req: ApproveRequest) -> Assumption:
 
 
 @app.get("/flags")
-def list_flags(repo: str | None = None, state: FlagState | None = None) -> list[FlagRecord]:
+def list_flags(
+    repo: str | None = None,
+    state: FlagState | None = None,
+    decision_id: str | None = None,
+) -> list[FlagRecord]:
     """Newest first. Written by the PR check (Store.record_flags, wired up in #34)."""
-    return store().list_flags(repo, state)
+    return store().list_flags(repo, state, decision_id=decision_id)
 
 
 class LoginRequest(BaseModel):
