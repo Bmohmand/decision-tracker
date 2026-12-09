@@ -4,6 +4,7 @@ from pathlib import Path
 
 from sqlalchemy import inspect
 
+from decision_tracker import db
 from decision_tracker.models import Approval, Check, CheckType, Decision, DecisionKind, Level
 from decision_tracker.store import Store
 
@@ -49,3 +50,17 @@ def test_approval_survives_rescan_and_rejected_round_trips(tmp_path: Path) -> No
     assert (d.approval, d.approved_by) == (Approval.REJECTED, "Bmohmand")
     [event] = store.events("demo")
     assert (event.type, event.actor_login) == ("decision.approval", "Bmohmand")
+
+
+def test_rescan_keeps_a_status_the_alpha_model_cannot_express(tmp_path: Path) -> None:
+    store = Store(f"sqlite:///{(tmp_path / 's.db').as_posix()}")
+    store.upsert_decisions("demo", [_decision()])
+    with store.session() as s, s.begin():
+        row = s.get(db.Decision, "abc123")
+        assert row is not None
+        row.status, row.approved_by = "stale", "Bmohmand"
+    store.upsert_decisions("demo", [_decision()])  # rescan
+    with store.session() as s:
+        row = s.get(db.Decision, "abc123")
+        assert row is not None
+        assert (row.status, row.approved_by) == ("stale", "Bmohmand")

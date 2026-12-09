@@ -13,13 +13,34 @@ snippet, undo check) goes in `anchor`.
 from __future__ import annotations
 
 import os
-from typing import Any
+from collections import Counter
+from typing import Any, cast
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from decision_tracker import db
-from decision_tracker.models import Approval, Assumption, Check, Decision, DecisionKind, Level
+from decision_tracker.models import (
+    Approval,
+    Assumption,
+    Check,
+    Decision,
+    DecisionKind,
+    EventRecord,
+    FlagRecord,
+    Level,
+    PRReport,
+)
+
+
+def _db(value: str) -> Any:
+    """A value from a CHECK-constrained column; the API models' Literal types list the same
+    values (pydantic still validates them at runtime)."""
+    return cast(Any, value)
+
+
+# spec 01: resolving a stale decision (human only) -> the decision's new status
+RESOLUTIONS = {"still_valid": "approved", "supersede": "superseded", "retire": "retired"}
 
 # alpha approval <-> spec 01 decision status. A rejected decision is one a human removed
 # ("retire" in spec 01); stale/superseded don't exist yet in the alpha flow.
@@ -73,6 +94,7 @@ def _from_row(row: db.Decision) -> Decision:
         origin=row.origin_login,
         check=Check.model_validate(check) if check else None,
         approval=_APPROVAL.get(row.status, Approval.PENDING),
+        status=_db(row.status),
         approved_by=row.approved_by,
     )
 
@@ -120,10 +142,13 @@ class Store:
             for d in decisions:
                 existing = s.get(db.Decision, d.id)
                 if existing:
-                    # keep human approval across rescans
-                    old = _from_row(existing)
-                    d.approval, d.approved_by = old.approval, old.approved_by
+                    # keep what humans decided across rescans. Carry the stored status, not
+                    # the alpha Approval, so a stale/superseded row isn't reset to pending.
+                    status, approved_by = existing.status, existing.approved_by
                     _fill(existing, d)
+                    existing.status, existing.approved_by = status, approved_by
+                    d.approval = _APPROVAL.get(status, Approval.PENDING)
+                    d.approved_by = approved_by
                 else:
                     s.add(_to_row(d, repo_id))
 
@@ -156,6 +181,7 @@ class Store:
             d = _from_row(row)
             d.approval, d.approved_by = approval, login
             _fill(row, d)
+            d.status = _db(row.status)
             return d
 
     # --- assumptions ---
@@ -226,13 +252,223 @@ class Store:
                 q = q.where(db.Assumption.decision_id == decision_id)
             out = []
             for row in s.scalars(q):
-                ev = s.scalars(
-                    select(db.Evaluation)
-                    .where(db.Evaluation.assumption_id == row.id)
-                    .order_by(db.Evaluation.evaluated_at.desc())
-                ).first()
-                out.append(_assumption(row, ev))
+                out.append(_assumption(row, _latest_eval(s, row.id)))
             return out
+
+    def list_repos(self) -> list[str]:
+        with self.session() as s:
+            return list(s.scalars(select(db.Repo.full_name).order_by(db.Repo.full_name)))
+
+    def decision_events(self, decision_id: str) -> list[EventRecord]:
+        """Events about one decision, oldest first. Small tables, so filtered in Python."""
+        with self.session() as s:
+            row = s.get(db.Decision, decision_id)
+            if not row:
+                return []
+            q = select(db.Event).where(db.Event.repo_id == row.repo_id).order_by(db.Event.id)
+            return [
+                EventRecord(
+                    id=e.id,
+                    type=e.type,
+                    actor_login=e.actor_login,
+                    received_at=e.received_at,
+                    payload=e.payload,
+                )
+                for e in s.scalars(q)
+                if decision_id
+                in (
+                    e.payload.get("id"),
+                    e.payload.get("decision_id"),
+                    e.payload.get("superseded_by"),
+                )
+                or decision_id in e.payload.get("decision_ids", [])
+            ]
+
+    def resolve(
+        self, decision_id: str, action: str, login: str, superseded_by: str | None = None
+    ) -> Decision | None:
+        """Still valid / supersede / retire (spec 01). Also closes the decision's open STALE
+        flags. Raises ValueError for a bad action or a missing/unknown replacement."""
+        if action not in RESOLUTIONS:
+            raise ValueError(f"action must be one of {sorted(RESOLUTIONS)}")
+        if (action == "supersede") != (superseded_by is not None):
+            raise ValueError("superseded_by is required for supersede, and only for supersede")
+        with self.session() as s, s.begin():
+            row = s.get(db.Decision, decision_id)
+            if not row:
+                return None
+            if superseded_by is not None and (
+                superseded_by == decision_id or not s.get(db.Decision, superseded_by)
+            ):
+                raise ValueError(f"no other decision {superseded_by} to supersede with")
+            s.add(
+                db.Event(
+                    repo_id=row.repo_id,
+                    type="decision.resolved",
+                    payload={"id": decision_id, "action": action, "superseded_by": superseded_by},
+                    actor_login=login,
+                )
+            )
+            row.status = RESOLUTIONS[action]
+            row.approved_by = login if action == "still_valid" else row.approved_by
+            for f in s.scalars(
+                select(db.Flag).where(
+                    db.Flag.decision_id == decision_id,
+                    db.Flag.kind == "stale",
+                    db.Flag.state == "open",
+                )
+            ):
+                f.state, f.resolved_by = "resolved", login
+            return _from_row(row)
+
+    def review_assumption(self, assumption_id: int, login: str, approve: bool) -> Assumption | None:
+        """A human answers a pending (agent/LLM) assumption. Approving records who approved it;
+        it stays pending, and so never flags, until a push to main finds it true there and
+        promotes it (spec 01). Rejecting ends it. Raises ValueError if it isn't pending."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Assumption, assumption_id)
+            if not row:
+                return None
+            if row.status != "pending":
+                raise ValueError(f"assumption #{assumption_id} is {row.status}, not pending")
+            decision = s.get(db.Decision, row.decision_id)
+            assert decision is not None  # foreign key
+            s.add(
+                db.Event(
+                    repo_id=decision.repo_id,
+                    type="assumption.reviewed",
+                    payload={
+                        "assumption_id": assumption_id,
+                        "decision_id": row.decision_id,
+                        "approve": approve,
+                    },
+                    actor_login=login,
+                )
+            )
+            if approve:
+                row.approved_by = login
+            else:
+                row.status, row.approved_by = "rejected", None
+            return _assumption(row, _latest_eval(s, row.id))
+
+    # --- flags ---
+    def record_flags(
+        self, repo: str, pr_number: int, report: PRReport, pr_title: str | None = None
+    ) -> list[FlagRecord]:
+        """Save one PR check's UNDO/STALE flags. Re-running on the same PR updates the rows:
+        a flag the PR no longer raises is marked resolved (resolved_by stays empty), and a
+        dismissed one stays dismissed."""
+        common = {"pr_title": pr_title, "base": report.base, "head": report.head}
+        common["merge"] = report.merge
+        found: dict[tuple[str, str, int | None], dict[str, Any]] = {}
+        for f in report.broken:
+            found[("undo", f.decision.id, None)] = {**common, "detail": f.result.detail}
+        for st in report.stale:
+            found[("stale", st.decision.id, st.assumption.id)] = {
+                **common,
+                "before": st.before,
+                "after": st.after,
+            }
+        with self.session() as s, s.begin():
+            repo_id = self._repo_id(s, repo)
+            s.add(
+                db.Event(
+                    repo_id=repo_id,
+                    type="pr.flags",
+                    payload={
+                        "pr_number": pr_number,
+                        **common,
+                        "decision_ids": sorted({k[1] for k in found}),
+                        "flags": [[k[0], k[1], k[2]] for k in found],
+                    },
+                )
+            )
+            existing = s.scalars(
+                select(db.Flag).where(db.Flag.repo_id == repo_id, db.Flag.pr_number == pr_number)
+            )
+            seen = set()
+            for row in existing:
+                key = (row.kind, row.decision_id, row.assumption_id)
+                if key in found:
+                    row.detail, seen = found[key], seen | {key}
+                    if row.state == "resolved":
+                        row.state, row.resolved_by = "open", None
+                elif row.state == "open":
+                    row.state = "resolved"
+            for key, detail in found.items():
+                if key not in seen:
+                    s.add(
+                        db.Flag(
+                            repo_id=repo_id,
+                            pr_number=pr_number,
+                            kind=key[0],
+                            decision_id=key[1],
+                            assumption_id=key[2],
+                            detail=detail,
+                        )
+                    )
+        return self.list_flags(repo, pr_number=pr_number)
+
+    def list_flags(
+        self, repo: str | None = None, state: str | None = None, pr_number: int | None = None
+    ) -> list[FlagRecord]:
+        """Newest first."""
+        with self.session() as s:
+            q = select(db.Flag, db.Repo.full_name).join(db.Repo)
+            if repo:
+                q = q.where(db.Repo.full_name == repo)
+            if state:
+                q = q.where(db.Flag.state == state)
+            if pr_number is not None:
+                q = q.where(db.Flag.pr_number == pr_number)
+            q = q.order_by(db.Flag.created_at.desc(), db.Flag.id.desc())
+            return [_flag(s, f, name) for f, name in s.execute(q)]
+
+    def dismiss_flag(self, flag_id: int, login: str) -> FlagRecord | None:
+        """Dismiss an open UNDO flag (an intended change). A STALE flag is answered by resolving
+        its decision instead. Raises ValueError otherwise."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Flag, flag_id)
+            if not row:
+                return None
+            if row.kind != "undo" or row.state != "open":
+                raise ValueError("only an open UNDO flag can be dismissed; resolve STALE ones")
+            s.add(
+                db.Event(
+                    repo_id=row.repo_id,
+                    type="flag.dismissed",
+                    payload={"flag_id": flag_id, "decision_id": row.decision_id},
+                    actor_login=login,
+                )
+            )
+            row.state, row.resolved_by = "dismissed", login
+            repo = s.get(db.Repo, row.repo_id)
+            assert repo is not None
+            return _flag(s, row, repo.full_name)
+
+    def stats(self, repo: str) -> dict[str, Any]:
+        ds = self.list_decisions(repo)
+        ids = {d.id for d in ds}
+        assumptions = [a for a in self.list_assumptions() if a.decision_id in ids]
+        approved = [a for a in assumptions if a.status == "approved"]
+        values = Counter(a.value or "unknown" for a in approved)
+        flags = self.list_flags(repo, state="open")
+        return {
+            "decisions": len(ds),
+            "with_reason": sum(1 for d in ds if d.reason),
+            "by_kind": dict(Counter(d.kind.value for d in ds)),
+            "by_status": dict(Counter(d.status for d in ds)),
+            "assumptions": {
+                "holding": values["true"],
+                "broken": values["false"],
+                "unknown": values["unknown"],
+                "pending": sum(1 for a in assumptions if a.status == "pending"),
+            },
+            "open_flags": {
+                "undo": sum(1 for f in flags if f.kind == "undo"),
+                "stale": sum(1 for f in flags if f.kind == "stale"),
+            },
+        }
 
 
 def _assumption(row: db.Assumption, ev: db.Evaluation | None) -> Assumption:
@@ -243,10 +479,37 @@ def _assumption(row: db.Assumption, ev: db.Evaluation | None) -> Assumption:
         check_type=row.check_type,
         check_params=row.check_params,
         reads=row.reads,
-        provenance=row.provenance,
-        status=row.status,
+        provenance=_db(row.provenance),
+        status=_db(row.status),
+        branch=row.branch,
         approved_by=row.approved_by,
         commit=ev.commit if ev else None,
-        value=ev.value if ev else None,
+        value=_db(ev.value) if ev else None,
         detail=ev.detail if ev else None,
+    )
+
+
+def _latest_eval(s: Session, assumption_id: int) -> db.Evaluation | None:
+    return s.scalars(
+        select(db.Evaluation)
+        .where(db.Evaluation.assumption_id == assumption_id)
+        .order_by(db.Evaluation.evaluated_at.desc())
+    ).first()
+
+
+def _flag(s: Session, row: db.Flag, repo: str) -> FlagRecord:
+    decision = s.get(db.Decision, row.decision_id)
+    assert decision is not None  # foreign key
+    assumption = s.get(db.Assumption, row.assumption_id) if row.assumption_id else None
+    return FlagRecord(
+        id=row.id,
+        repo=repo,
+        pr_number=row.pr_number,
+        kind=_db(row.kind),
+        state=_db(row.state),
+        resolved_by=row.resolved_by,
+        created_at=row.created_at,
+        decision=_from_row(decision),
+        assumption=_assumption(assumption, _latest_eval(s, assumption.id)) if assumption else None,
+        detail=row.detail or {},
     )

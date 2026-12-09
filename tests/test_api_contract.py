@@ -1,0 +1,171 @@
+"""The #33 routes, driven by the demo repo's real STALE scenario (botocore bump, PR #2)."""
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from decision_tracker import api, cli, pipeline
+from decision_tracker import assumption_checks as ac
+from decision_tracker.store import Store
+
+REPO = "acme/demo"
+
+
+def _assume(store: Store, decision_id: str, statement: str, check: str, **kw):
+    kind, params = cli.parse_check(check)
+    return store.add_assumption(
+        decision_id,
+        statement,
+        check_type=kind.value,
+        check_params=params,
+        reads=ac.reads(kind, params),
+        commit="c0ffee",
+        detail=None,
+        **kw,
+    )
+
+
+@pytest.fixture
+def seeded(demo_repo: Path, tmp_path: Path):
+    store = Store(f"sqlite:///{(tmp_path / 'api.db').as_posix()}")
+    store.upsert_decisions(REPO, pipeline.scan(demo_repo))
+    [pin] = [d for d in store.list_decisions(REPO) if d.snippet == "urllib3<2"]
+    held = _assume(
+        store,
+        pin.id,
+        "botocore is below 1.31",
+        "dependency:botocore<1.31",
+        provenance="human",
+        status="approved",
+        actor_login="Bmohmand",
+        value="true",
+    )
+    proposed = _assume(
+        store,
+        pin.id,
+        "requests stays on 2.x",
+        "dependency:requests<3",
+        provenance="agent",
+        status="pending",
+        actor_login=None,
+        value="unknown",
+    )
+    report = pipeline.check_pr(
+        demo_repo,
+        store.list_decisions(REPO),
+        "main",
+        "deps/bump-botocore",
+        store.list_assumptions(),
+    )
+    store.record_flags(REPO, 2, report, pr_title="Bump botocore to 1.31.0")
+    api.set_store(store)
+    return TestClient(api.app), store, pin, held, proposed
+
+
+def test_repos_stats_and_tree(seeded):
+    c, _, pin, _, _ = seeded
+    assert c.get("/repos").json() == [{"full_name": REPO}]
+
+    stats = c.get(f"/repos/{REPO}/stats").json()
+    assert stats["decisions"] >= 5 and 0 < stats["with_reason"] <= stats["decisions"]
+    assert stats["assumptions"] == {"holding": 1, "broken": 0, "unknown": 0, "pending": 1}
+    assert stats["open_flags"] == {"undo": 1, "stale": 1}
+
+    tree = c.get(f"/repos/{REPO}/tree").json()
+    [row] = [r for r in tree["children"]["requirements.txt"]["decisions"] if r["id"] == pin.id]
+    assert row["reason"] and row["origin"] == "Alice Chen" and row["status"] == "pending"
+
+
+def test_inbox_flags_carry_pr_and_before_after(seeded):
+    c, _, pin, held, _ = seeded
+    flags = c.get("/flags", params={"repo": REPO, "state": "open"}).json()
+    stale = next(f for f in flags if f["kind"] == "stale")
+    assert stale["pr_number"] == 2 and stale["detail"]["pr_title"] == "Bump botocore to 1.31.0"
+    assert stale["decision"]["id"] == pin.id and stale["assumption"]["id"] == held.id
+    assert "==1.29.0" in stale["detail"]["before"] and "==1.31.0" in stale["detail"]["after"]
+    undo = next(f for f in flags if f["kind"] == "undo")
+    assert undo["decision"]["snippet"].startswith("botocore") and undo["detail"]["detail"]
+
+
+def test_rerunning_a_pr_check_updates_flags_in_place(seeded, demo_repo: Path):
+    _, store, _, _, _ = seeded
+    report = pipeline.check_pr(
+        demo_repo,
+        store.list_decisions(REPO),
+        "main",
+        "deps/bump-botocore",
+        store.list_assumptions(),
+    )
+    store.record_flags(REPO, 2, report, pr_title="Bump botocore to 1.31.0")
+    assert len(store.list_flags(REPO)) == 2  # no duplicates
+    # the PR changes again and no longer bumps botocore: its flags close
+    report.broken, report.stale = [], []
+    store.record_flags(REPO, 2, report)
+    assert {f.state for f in store.list_flags(REPO)} == {"resolved"}
+
+
+def test_decision_detail_and_resolve_still_valid(seeded):
+    c, _, pin, held, proposed = seeded
+    d = c.get(f"/decisions/{pin.id}").json()
+    assert [a["id"] for a in d["assumptions"]] == [held.id, proposed.id]
+    assert d["assumptions"][0]["value"] == "true"
+    assert {"assumption.pinned", "pr.flags"} <= {e["type"] for e in d["events"]}
+
+    r = c.post(f"/decisions/{pin.id}/resolve", json={"login": "Bmohmand", "action": "still_valid"})
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert c.get("/flags", params={"repo": REPO, "state": "open"}).json()[0]["kind"] == "undo"
+    assert c.get(f"/decisions/{pin.id}").json()["events"][-1]["actor_login"] == "Bmohmand"
+
+
+def test_resolve_supersede_and_retire(seeded):
+    c, store, pin, _, _ = seeded
+    other = next(d for d in store.list_decisions(REPO) if d.id != pin.id)
+    bad = c.post(f"/decisions/{pin.id}/resolve", json={"login": "x", "action": "supersede"})
+    assert bad.status_code == 400
+    r = c.post(
+        f"/decisions/{pin.id}/resolve",
+        json={"login": "x", "action": "supersede", "superseded_by": other.id},
+    )
+    assert r.json()["status"] == "superseded"
+    assert c.get("/decisions", params={"repo": REPO, "status": "superseded"}).json()[0]["id"] == (
+        pin.id
+    )
+    r = c.post(f"/decisions/{other.id}/resolve", json={"login": "x", "action": "retire"})
+    assert r.json()["status"] == "retired"
+    assert c.post(
+        "/decisions/nope/resolve", json={"login": "x", "action": "retire"}
+    ).status_code == (404)
+
+
+def test_review_pending_assumption(seeded):
+    c, _, _, held, proposed = seeded
+    r = c.post(f"/assumptions/{proposed.id}/approve", json={"login": "NoahSabb"})
+    # approved by a human, but still pending until a push to main finds it true (spec 01)
+    assert r.json()["status"] == "pending" and r.json()["approved_by"] == "NoahSabb"
+    # only pending ones can be reviewed
+    assert c.post(f"/assumptions/{held.id}/approve", json={"login": "x"}).status_code == 409
+    r = c.post(f"/assumptions/{proposed.id}/approve", json={"login": "x", "approve": False})
+    assert r.json()["status"] == "rejected"
+
+
+def test_dismiss_only_undo(seeded):
+    c, _, _, _, _ = seeded
+    flags = c.get("/flags", params={"repo": REPO}).json()
+    undo = next(f for f in flags if f["kind"] == "undo")
+    stale = next(f for f in flags if f["kind"] == "stale")
+    assert c.post(f"/flags/{stale['id']}/dismiss", json={"login": "x"}).status_code == 409
+    r = c.post(f"/flags/{undo['id']}/dismiss", json={"login": "Bmohmand"})
+    assert r.json()["state"] == "dismissed" and r.json()["resolved_by"] == "Bmohmand"
+
+
+def test_writes_need_the_token_when_set(seeded, monkeypatch: pytest.MonkeyPatch):
+    c, _, pin, _, _ = seeded
+    monkeypatch.setenv("DT_API_TOKEN", "t0ken")
+    body = {"login": "x", "action": "still_valid"}
+    assert c.post(f"/decisions/{pin.id}/resolve", json=body).status_code == 401
+    wrong = {"Authorization": "Bearer nope"}
+    assert c.post(f"/decisions/{pin.id}/resolve", json=body, headers=wrong).status_code == 401
+    ok = {"Authorization": "Bearer t0ken"}
+    assert c.post(f"/decisions/{pin.id}/resolve", json=body, headers=ok).status_code == 200
+    assert c.get(f"/decisions/{pin.id}").status_code == 200  # reads stay open
