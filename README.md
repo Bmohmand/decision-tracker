@@ -50,7 +50,7 @@ approved never flags, and neither does a check that can't tell (unknown).
 ```mermaid
 flowchart LR
     PR[Pull request] --> ACT[GitHub Action]
-    MAIN[Push to main] -.-> ACT
+    MAIN[Push to main] --> ACT
     ACT --> PIPE
     CLI[dt CLI] --> PIPE
     AG[Coding agent] --> HOOK[pre-commit hook]
@@ -67,9 +67,10 @@ flowchart LR
     STORE --> API[REST API]
     API --> DASH[Next.js dashboard]
     PIPE --> COM[One PR comment]
+    PIPE --> ISS[One issue per stale decision]
 ```
 
-The dashed arrow is not built yet (see [What works](#what-works)). Two parts may call an LLM,
+Two parts may call an LLM,
 and only when `ANTHROPIC_API_KEY` is set: the reason finder, and the compiler that proposes an
 assumption from a recorded reason. Detectors, checks and approvals are plain code. The design is in [docs/specs/01-assumptions.md](docs/specs/01-assumptions.md).
 
@@ -170,7 +171,8 @@ assumptions. Setup and limits are in [docs/agents.md](docs/agents.md).
 | Dashboard | works locally |
 | MCP server and Claude Code pre-commit hook | works |
 | LLM compiler: proposes a pending assumption from a recorded reason during `dt scan` | works, needs `ANTHROPIC_API_KEY`; not measured on live runs yet |
-| Marking a decision stale on a push to main, and `/approve`-style PR comment commands (#36) | not built yet |
+| Push to main: marks a decision stale and opens one `decision:stale` issue for it | works |
+| Answering from a PR or issue comment (`/approve`, `/retire`, `/still-valid`, #36 part 2) | not built yet |
 | Hosted API and dashboard (#43) | not deployed yet |
 
 ## How well it works
