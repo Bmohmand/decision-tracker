@@ -79,6 +79,30 @@ def _fill(row: db.Decision, d: Decision) -> None:
     row.approved_by = d.approved_by
 
 
+_TEXT_IN_EVENT = 200  # chars of reason or snippet text a `decision.rescanned` payload keeps
+
+
+def _short(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > _TEXT_IN_EVENT:
+        return value[:_TEXT_IN_EVENT] + "…"
+    return value
+
+
+def _scanned(row: db.Decision) -> dict[str, Any]:
+    """The stored fields a re-scan can overwrite, keyed as in `decision.rescanned`. The
+    anchor is flattened (`anchor.line`, `anchor.check`, ...), so a payload carries only the
+    parts that changed, not the whole anchor twice."""
+    return {
+        "level": row.level,
+        "symbol": row.symbol,
+        **{f"anchor.{k}": v for k, v in row.anchor.items()},
+        "reason": row.reason,
+        "reason_source": row.reason_source,
+        "origin_login": row.origin_login,
+        "origin_commit": row.origin_commit,
+    }
+
+
 def _from_row(row: db.Decision) -> Decision:
     anchor = row.anchor
     check = anchor.get("check")
@@ -146,12 +170,36 @@ class Store:
     def upsert_decisions(self, repo: str, decisions: list[Decision]) -> None:
         with self.session() as s, s.begin():
             repo_id = self._repo_id(s, repo)
+            first: dict[str, Decision] = {}
             for d in decisions:
+                if d.id in first:
+                    # two identical lines in one file share an id: the first one is the stored
+                    # one (as in main_sync), or every re-scan would flip the line back and forth
+                    d.approval, d.approved_by = first[d.id].approval, first[d.id].approved_by
+                    continue
+                first[d.id] = d
                 existing = s.get(db.Decision, d.id)
                 if existing:
                     # keep what humans decided across rescans. Carry the stored status, not
                     # the alpha Approval, so a stale/superseded row isn't reset to pending.
                     status, approved_by = existing.status, existing.approved_by
+                    before = _scanned(existing)
+                    after = _scanned(_to_row(d, existing.repo_id))  # never added to the session
+                    changed = {
+                        k: [_short(before.get(k)), _short(after.get(k))]
+                        for k in before | after
+                        if before.get(k) != after.get(k)
+                    }
+                    if changed:
+                        # event first (hard rule 3), then the projection
+                        s.add(
+                            db.Event(
+                                repo_id=existing.repo_id,
+                                type="decision.rescanned",
+                                payload={"id": d.id, "changed": changed},
+                            )
+                        )
+                        s.flush()
                     _fill(existing, d)
                     existing.status, existing.approved_by = status, approved_by
                     d.approval = _APPROVAL.get(status, Approval.PENDING)
