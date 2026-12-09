@@ -34,22 +34,26 @@ def main() -> int:
         store = Store(f"sqlite:///{(Path(tmp) / 'eval.db').as_posix()}")
         decisions = pipeline.scan(repo)
         store.upsert_decisions("demo", decisions)
-        outcomes = compile_all(store, repo, decisions, max_calls=len(decisions))
+        outcomes = compile_all(store, repo, decisions, "demo", max_calls=len(decisions))
     sent = [o for o in outcomes if o.status != "skipped"]
     by = Counter(o.status for o in sent)
-    false_at_origin = sum(1 for o in sent if o.status == "prose" and "at origin" in o.note)
-    proposed_checks = by["check"] + false_at_origin
+    proposed = [o for o in sent if o.proposed_check]
+    true_at_origin = sum(1 for o in proposed if o.origin_value == "true")
     print(f"model: {os.environ.get('DT_MODEL', 'claude-sonnet-5-5')}")
     print(f"decisions with a reason, sent: {len(sent)}")
     for o in sent:
         stmt = o.assumption.statement if o.assumption else "-"
         print(f"  {o.status:<8} {o.decision_id}  {stmt}  [{o.note}]")
-    pct = lambda a, b: f"{100 * a / b:.0f}%" if b else "n/a"  # noqa: E731
+
+    def pct(a: int, b: int) -> str:
+        return f"{100 * a / b:.0f}%" if b else "n/a"
+
     print(f"compiled to a check: {by['check']}/{len(sent)} ({pct(by['check'], len(sent))})")
-    print(f"prose only: {by['prose']}, no reason: {by['none']}, invalid JSON: {by['invalid']}")
+    print(f"prose only: {by['prose']}, no reason: {by['none']}, invalid: {by['invalid']}")
+    print(f"API errors: {by['error']}")
     print(
-        f"proposed checks true at origin: {by['check']}/{proposed_checks} "
-        f"({pct(by['check'], proposed_checks)})"
+        f"well-formed proposed checks true at origin: {true_at_origin}/{len(proposed)} "
+        f"({pct(true_at_origin, len(proposed))})"
     )
     return 0
 

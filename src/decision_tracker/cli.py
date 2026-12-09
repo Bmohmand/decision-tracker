@@ -30,7 +30,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     # ANTHROPIC_API_KEY set, and every proposal is pending until a human approves it
     from decision_tracker.assumptions.compile import compile_all
 
-    compiled = compile_all(store, root, decisions)
+    compiled = compile_all(store, root, decisions, repo)
     if args.json:
         print(json.dumps([d.model_dump(mode="json") for d in decisions], indent=2))
         return 0
