@@ -3,8 +3,7 @@
 Status: **proposed**, for review before code. Adds a fifth assumption check kind (spec 01 has
 four) and a Semgrep job to our CI, both from the original plan (`docs/specs/00-architecture.md`:
 "Assumptions become checks where possible (version constraint, config value, **Semgrep
-pattern**)" and "CI runs … Semgrep …"). Needs a `needs-decision` sign-off: Semgrep is a new
-dependency (CLAUDE.md, "Big calls need a human").
+pattern**)" and "CI runs … Semgrep …"). Semgrep as an optional dependency was approved in #77.
 
 ## Why
 The `pattern` check is a line regex, and many real assumptions are about code *structure*:
@@ -145,14 +144,15 @@ only (hard rule 4).
   imports; use `pattern` for plain text; use `dependency` for versions. It is pending and must
   be true at the origin commit.
 
-## 4. Licensing (read this before shipping)
-- **The engine:** Semgrep CE is LGPL-2.1. We run it as a separate program and never link or
-  vendor it, and it's an optional extra. That is fine for us and for users.
-- **The rules:** Semgrep-maintained registry rules are under the Semgrep Rules License, which
-  allows internal use but not use inside a product offered to others. So:
-  - **the product never fetches registry rules.** Only rules a user, an agent or our compiler
-    wrote are run. The allowlist enforces this, since registry ids and URLs are rejected;
-  - **our own CI** may use registry rulesets on our own code. That is internal use.
+## 4. Why registry rules stay out of the product
+Licensing isn't a constraint for this project (decision #77: a class project on our own repo).
+The allowlist still rejects registry ids and `--config` URLs, for two other reasons:
+- **No network at evaluation time**, so a check gives the same answer offline, in CI and on a
+  laptop;
+- **only rules a user, an agent or our compiler wrote** run against a commit, never a ruleset
+  that changes underneath us.
+
+Our own CI (section 5) uses registry rulesets freely.
 
 ## 5. Semgrep on our own repo (CI)
 A `semgrep` job in `.github/workflows/ci.yml`:
@@ -176,8 +176,7 @@ A `semgrep` job in `.github/workflows/ci.yml`:
 None new. Pins, evaluations and flags use spec 01's existing events. `check_type:
 "semgrep"` appears in their payloads.
 
-## API (additive, decision 0007 rules; new decision record `0010`, which is also the
-dependency sign-off)
+## API (additive, decision 0007 rules; decision record `0010` records #77)
 - `AssumptionCheck` gains `"semgrep"`, and the OpenAPI enum and `schema.d.ts` are regenerated.
 - The dashboard renders a semgrep check's patterns as a code block (JSX-escaped). There are no
   new routes.
@@ -198,7 +197,7 @@ dependency sign-off)
 ## Slices
 | # | Slice | Depends on |
 |---|---|---|
-| 05-1 | Check kind: params model (with aliases), the `validate`/`reads`/`evaluate` branches, rule builder, runner Protocol and real runner, file staging, unknown mapping, `[semgrep]` extra, `CheckKind` plus the API enum, `openapi.json` and `schema.d.ts` (the contract test requires them in the same PR), decision 0010; unit tests with the fake | sign-off on 0010 |
+| 05-1 | Check kind: params model (with aliases), the `validate`/`reads`/`evaluate` branches, rule builder, runner Protocol and real runner, file staging, unknown mapping, `[semgrep]` extra, `CheckKind` plus the API enum, `openapi.json` and `schema.d.ts` (the contract test requires them in the same PR), decision 0010; unit tests with the fake | none (#77 approved) |
 | 05-2 | Batching (per-rule paths and failures, per-tree cache) in the funnel and the push sync; unknown keeps flags open in `record_flags`; `dt check-kinds` and the conditional install in every Action mode; the real-binary test on a scratch branch of the demo repo | 05-1 |
 | 05-3 | CLI, `/assume` (the quoting rule and its error reply), MCP; dashboard rendering | 05-1 |
 | 05-4 | LLM compiler proposes semgrep checks | 05-1 |
