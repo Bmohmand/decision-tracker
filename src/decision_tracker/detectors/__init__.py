@@ -194,10 +194,21 @@ def place(decision: Decision, text: str) -> Decision:
 
 
 def iter_files(root: Path) -> Iterable[Path]:
-    for p in sorted(root.rglob("*")):
-        if p.is_file() and not (set(p.relative_to(root).parts) & SKIP_DIRS):
-            if p.suffix in TEXT_SUFFIXES or p.name.startswith("requirements"):
-                yield p
+    """Text files to scan. In a git checkout, only what git sees (tracked, or untracked and not
+    ignored), so build output and local scratch (`.next/`, `.dt-run/`) are never decisions.
+    Elsewhere, every file outside SKIP_DIRS."""
+    from decision_tracker import git  # git CLI only; no LLM in the detectors
+
+    listed = git.worktree_files(root)
+    if listed is None:
+        candidates = sorted(p for p in root.rglob("*") if p.is_file())
+    else:
+        candidates = [root / rel for rel in listed]
+    for p in candidates:
+        if not p.is_file() or set(p.relative_to(root).parts) & SKIP_DIRS:
+            continue  # deleted but still in the index, or a vendored dir someone committed
+        if p.suffix in TEXT_SUFFIXES or p.name.startswith("requirements"):
+            yield p
 
 
 # --- python: only look at real comments / real code, not string contents ----

@@ -173,3 +173,25 @@ def test_tuning_constant_inside_docstring_is_ignored():
     assert [(d.kind, d.line) for d in detect_text("a.py", text)] == [
         (DecisionKind.TUNING_CONSTANT, 4)
     ]
+
+
+def test_scan_skips_what_git_ignores(tmp_path):
+    import subprocess
+
+    from decision_tracker.detectors import detect_repo
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / ".gitignore").write_text("build-out/\n.next/\n")
+    (tmp_path / "app.py").write_text("x = 1  # HACK: tracked\n")
+    (tmp_path / "new.py").write_text("y = 2  # HACK: untracked, not ignored\n")
+    for ignored in ("build-out/gen.py", ".next/types/validator.ts"):
+        (tmp_path / ignored).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / ignored).write_text("// @ts-ignore\nz = 3  # HACK: ignored\n")
+    git("add", "app.py", ".gitignore")
+    assert sorted(d.path for d in detect_repo(tmp_path)) == ["app.py", "new.py"]
+    # not a git checkout: everything outside SKIP_DIRS, as before
+    plain = tmp_path / "build-out"
+    assert [d.path for d in detect_repo(plain)] == ["gen.py"]

@@ -121,6 +121,18 @@ class GitTree:
         return self._paths
 
 
+def worktree_files(repo: Path) -> list[str] | None:
+    """Files in the working tree that git would see: tracked plus untracked-but-not-ignored, as
+    repo-relative POSIX paths. None if `repo` isn't the top of a git checkout."""
+    try:
+        if Path(_git(repo, "rev-parse", "--show-toplevel").strip()).resolve() != repo.resolve():
+            return None
+        out = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    except (GitError, OSError):
+        return None
+    return sorted({p for p in out.split("\0") if p})
+
+
 def config_value(repo: Path, key: str) -> str | None:
     try:
         return _git(repo, "config", "--get", key).strip() or None
