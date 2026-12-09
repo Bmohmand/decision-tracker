@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -226,15 +227,22 @@ def cmd_db_status(args: argparse.Namespace) -> int:
     return 3
 
 
+# the kinds whose check is written `<type>:{json params}`; `decision` takes an id instead
+JSON_KINDS = tuple(k.value for k in ac.CheckKind if k is not ac.CheckKind.DECISION)
+
+
 class NotJSON(ValueError):
     """The `{...}` params of a check did not parse as JSON."""
 
 
 def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
-    """`dependency:botocore<1.31` or `<type>:{json params}`, e.g.
+    """`dependency:botocore<1.31`, `decision:<id>` or `<type>:{json params}`, e.g.
     `symbol:{"file": "payments/client.py", "qualname": "refund"}` or
     `semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent",
-    "pattern": "eval(...)"}` (spec 05). Raises ValueError and nothing else, whatever the text."""
+    "pattern": "eval(...)"}` (spec 05). Raises ValueError and nothing else, whatever the text.
+
+    For `decision:<id>` only the id is returned: `resolve_decision_check` fills in the rest
+    from the store before the check is evaluated or saved."""
     try:
         return _parse_check(spec)
     except RecursionError:
@@ -251,6 +259,11 @@ def _parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     rest = rest.strip()
     if not sep or not rest:
         raise ValueError("--check needs <type>:<params>")
+    if kind is ac.CheckKind.DECISION:
+        if not re.fullmatch(r"[0-9a-f]+", rest):
+            # the snapshot of the other decision comes from its stored row, never typed text
+            raise ValueError("decision checks take a decision id (hex): decision:<id>")
+        return kind, {"decision_id": rest}
     if rest.startswith("{"):
         try:
             params = json.loads(rest)
@@ -277,11 +290,36 @@ def _parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     return kind, params
 
 
+def resolve_decision_check(
+    store: Store, repo_id: str, b_id: str, *, a_id: str | None = None
+) -> dict[str, Any]:
+    """Params of a `decision` check that says "decision `b_id` is still in place" (spec 03):
+    the id plus a snapshot of its anchor check, read from its stored row. `repo_id` is the repo
+    the edge is pinned in (its full name, as decisions are stored) and `a_id` the decision the
+    edge is pinned on. ValueError if the edge can't be pinned."""
+    if not repo_id:
+        # an empty name would list every repo's decisions
+        raise ValueError("no repo to look the decision up in")
+    if b_id == a_id:
+        raise ValueError("a decision can't depend on itself")
+    b = next((d for d in store.list_decisions(repo_id) if d.id == b_id), None)
+    if b is None:
+        raise ValueError(f"no decision {b_id} stored for {repo_id}")
+    if b.status in ("superseded", "retired"):
+        raise ValueError(f"decision {b_id} is {b.status}")
+    if b.check is None:
+        raise ValueError(f"decision {b_id} has no check, so nothing could tell when it changes")
+    params = {"decision_id": b.id, "anchor": b.check.model_dump(mode="json")}
+    ac.validate(ac.CheckKind.DECISION, params)
+    return params
+
+
 def cmd_assume(args: argparse.Namespace) -> int:
     """Human path (spec 01): saved as approved, must be true at the commit it's pinned at."""
     root = Path(args.repo)
     store = Store(args.db)
-    if args.decision not in {d.id for d in store.list_decisions(_repo_name(root))}:
+    repo_id = _repo_name(root)
+    if args.decision not in {d.id for d in store.list_decisions(repo_id)}:
         print(f"No decision {args.decision} stored for {root}. Run `dt scan`.", file=sys.stderr)
         return 2
     # approval comes from the person running this (their git identity), not from typed text
@@ -294,6 +332,10 @@ def cmd_assume(args: argparse.Namespace) -> int:
     if args.check:
         try:
             kind, params = parse_check(args.check)
+            if kind is ac.CheckKind.DECISION:
+                params = resolve_decision_check(
+                    store, repo_id, params["decision_id"], a_id=args.decision
+                )
         except ValueError as e:
             print(f"Bad --check: {e}", file=sys.stderr)
             return 2
@@ -403,8 +445,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("statement", help='e.g. "botocore is below 1.31"')
     a.add_argument(
         "--check",
-        help="dependency:botocore<1.31, or <type>:{json params} with type one of "
-        + ", ".join(k.value for k in ac.CheckKind)
+        help="dependency:botocore<1.31, decision:<id of a decision this one relies on>, "
+        "or <type>:{json params} with type one of "
+        + ", ".join(JSON_KINDS)
         + '; e.g. \'semgrep:{"language": "python", "globs": ["src/**/*.py"], '
         '"expect": "absent", "pattern": "eval(...)"}\'',
     )

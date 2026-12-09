@@ -21,7 +21,8 @@ from decision_tracker.pipeline import code_span, safe_text
 from decision_tracker.store import Store
 
 ALLOWED = {"OWNER", "MEMBER", "COLLABORATOR"}
-_KINDS = ", ".join(k.value for k in ac.CheckKind)
+# the kinds a comment can pin with `<type>:{json params}`; `decision:<id>` is `dt assume` only
+_KINDS = ", ".join(k.value for k in ac.CheckKind if k is not ac.CheckKind.DECISION)
 # the line is split with shlex: without single quotes around it, a JSON check loses its double
 # quotes and is cut at its spaces (spec 05 section 3)
 _QUOTED_CHECK = re.compile(r"\s--check\s+'")
@@ -180,6 +181,12 @@ def run(
                 return Reply(False, f"Bad check: {_line(e)}")
             except ValueError as e:
                 return Reply(False, f"Bad check: {_line(e)}")
+            if kind is ac.CheckKind.DECISION:  # the store resolver comes to comments in 03-4
+                return Reply(
+                    False,
+                    "`decision:` checks can't be pinned from a comment yet "
+                    "(#82). Use `dt assume` for now.",
+                )
             result = ac.evaluate(kind, params, git.GitTree(repo, commit))
             if result.value is not ac.Truth.TRUE:
                 return Reply(
@@ -207,6 +214,7 @@ def run(
         False,
         "Commands: `/approve <id>`, `/approve-assumption <n>`, `/still-valid <id>`, "
         '`/retire <id>`, `/supersede <id> <by id>`, `/assume <id> "<statement>" '
-        f"[--check <type>:<params>]` (types: {_KINDS}; JSON params in single quotes, "
-        "`--check '<type>:{...}'`).",
+        "[--check <check>]`. A check is `dependency:<requirement>` or `<type>:{json params}` "
+        f"(types: {_KINDS}; JSON params in single quotes, `--check '<type>:{{...}}'`). "
+        "`decision:<id>` checks are pinned with `dt assume` for now (#82).",
     )

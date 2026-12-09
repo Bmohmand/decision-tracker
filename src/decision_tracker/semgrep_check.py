@@ -4,8 +4,10 @@ Plain code, no LLM. We build the rule from a small allowlist of params; a user's
 passed through. Semgrep runs as a subprocess behind `SemgrepRunner`, on a temporary directory
 holding only the files the globs match, never on a checkout. No registry, no network.
 
-Anything that is not a clean answer (Semgrep missing, a timeout, an error exit, a file it could
-not parse, too many files) is `unknown`, and unknown never flags.
+A match is positive evidence: if any file matches, the answer comes from the matches even when
+other files could not be checked. Otherwise anything that is not a clean answer (Semgrep
+missing, a timeout, an error exit, a file that could not be checked, too many files) is
+`unknown`, and unknown never flags.
 """
 
 from __future__ import annotations
@@ -45,6 +47,17 @@ MAX_FILES = 300
 MAX_BYTES = 5_000_000
 DEFAULT_TIMEOUT_S = 30.0
 TOO_MANY = "too many files for a semgrep check; narrow the globs"
+STDERR_TAIL = 500
+# the extensions Semgrep (1.188) scans for each language; `generic` takes every file
+EXTENSIONS: dict[str, tuple[str, ...]] = {
+    "python": (".py", ".pyi"),
+    "javascript": (".js", ".jsx", ".mjs", ".cjs"),
+    "typescript": (".ts", ".tsx"),
+    "go": (".go",),
+    "java": (".java",),
+    "yaml": (".yaml", ".yml"),
+    "json": (".json",),
+}
 
 _STRICT = ConfigDict(extra="forbid", strict=True)
 Pat = Annotated[str, StringConstraints(min_length=1, max_length=MAX_PATTERN_CHARS)]
@@ -135,29 +148,43 @@ def reads(params: Mapping[str, Any]) -> list[str]:
     return [g for g in globs if isinstance(g, str)] if isinstance(globs, list) else []
 
 
-def select_files(tree: Tree, globs: list[str]) -> dict[str, str] | None:
-    """The files under `globs`, or None past the caps (300 files / 5 MB). A matched file that
-    can't be read as text raises SemgrepUnavailable: leaving it out could hide a match.
+@dataclass
+class Selection:
+    """The files to stage (path → text), and why each other matched file was left out."""
+
+    files: dict[str, str] = field(default_factory=dict)
+    unchecked: list[str] = field(default_factory=list)
+
+
+def select_files(tree: Tree, globs: list[str], language: str = "generic") -> Selection | None:
+    """The files under `globs` with one of `language`'s extensions (any file for `generic`), or
+    None past the caps (300 files / 5 MB). A matched file that can't be read as UTF-8 text is
+    not staged but listed in `unchecked`: no match there would prove nothing.
 
     A repo's own `.semgrepignore` files are never selected, at any level: Semgrep would obey
     them, and a PR could then hide the code a check is about."""
     pats = [glob_re(g) for g in globs]
-    files: dict[str, str] = {}
+    exts = EXTENSIONS.get(language)
+    sel = Selection()
     size = 0
     for path in sorted(tree.paths()):
-        if path.rsplit("/", 1)[-1] == IGNORE_FILE or not any(rx.match(path) for rx in pats):
+        name = path.rsplit("/", 1)[-1]
+        if name == IGNORE_FILE or not any(rx.match(path) for rx in pats):
             continue
+        if exts is not None and not name.endswith(exts):
+            continue  # Semgrep would skip it for this language, so it can't hold a match
         try:
             text = tree.read(path)
         except UnicodeError:
             text = None
         if text is None:
-            raise SemgrepUnavailable(f"{path} is not readable as UTF-8 text")
+            sel.unchecked.append(f"{path} is not readable as UTF-8 text")
+            continue
         size += len(text.encode("utf-8", "replace"))
-        if len(files) >= MAX_FILES or size > MAX_BYTES:
+        if len(sel.files) >= MAX_FILES or size > MAX_BYTES:
             return None
-        files[path] = text
-    return files
+        sel.files[path] = text
+    return sel
 
 
 # ---------------------------------------------------------------- runners
@@ -167,6 +194,7 @@ def select_files(tree: Tree, globs: list[str]) -> dict[str, str] | None:
 class RunOutput:
     returncode: int
     stdout: str
+    stderr: str = ""  # only the last STDERR_TAIL bytes are kept
 
 
 class SemgrepUnavailable(Exception):
@@ -212,13 +240,21 @@ class SubprocessRunner:
         ]
 
     def run(self, rule: Mapping[str, Any], files: Mapping[str, str]) -> RunOutput:
-        name = os.environ.get("DT_SEMGREP_BIN") or "semgrep"
+        configured = os.environ.get("DT_SEMGREP_BIN")
+        name = configured or "semgrep"
         found = shutil.which(name)
         if found is None:
             raise SemgrepUnavailable(
                 f"{name} is not installed (pip install 'decision-tracker[semgrep]')"
             )
         binary = os.path.abspath(found)  # the run changes directory
+        if not configured and sys.platform == "win32" and _in_cwd(binary):
+            # Windows' which() looks in the current directory before PATH: inside a checkout,
+            # a PR could add semgrep.bat at the root and have it run
+            raise SemgrepUnavailable(
+                f"refusing {binary}: found in the current directory, not on PATH "
+                "(set DT_SEMGREP_BIN to use it)"
+            )
         with tempfile.TemporaryDirectory(prefix="dt-semgrep-") as tmp:
             root = Path(tmp).resolve()
             target = root / "target"
@@ -255,7 +291,7 @@ class SubprocessRunner:
                     env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
@@ -264,11 +300,24 @@ class SubprocessRunner:
             except OSError as e:
                 raise SemgrepUnavailable(f"semgrep could not start: {e}") from e
             try:
-                stdout, _ = proc.communicate(timeout=self.timeout)
+                stdout, stderr = proc.communicate(timeout=self.timeout)
             except subprocess.TimeoutExpired as e:
                 _kill(proc)
                 raise SemgrepUnavailable(f"semgrep timed out after {self.timeout:g} s") from e
-        return RunOutput(proc.returncode, stdout)
+        return RunOutput(proc.returncode, stdout or "", _tail(stderr or ""))
+
+
+def _tail(text: str, limit: int = STDERR_TAIL) -> str:
+    """The last `limit` bytes of `text` (UTF-8), stripped."""
+    raw = text.encode("utf-8", "replace")[-limit:]
+    return raw.decode("utf-8", "ignore").strip()
+
+
+def _in_cwd(binary: str) -> bool:
+    try:
+        return Path(binary).resolve().parent == Path.cwd().resolve()
+    except OSError:
+        return True  # can't tell: refuse
 
 
 @dataclass
@@ -295,22 +344,35 @@ def _path(raw: object) -> str:
     return str(raw).replace("\\", "/").removeprefix("./")
 
 
-def _locations(out: RunOutput, files: Mapping[str, str]) -> list[str] | str:
-    """Match locations (`path:line`), or a string saying why there is no answer."""
+@dataclass
+class Scan:
+    """What one run says: match locations (`path:line`), and the staged files it did not check
+    (or that it reported an error for)."""
+
+    found: list[str]
+    unchecked: list[str]
+
+
+def _scan(out: RunOutput, files: Mapping[str, str]) -> Scan | str:
+    """The matches and the gaps, or a string saying why the run gives no answer at all."""
     try:
         data = json.loads(out.stdout)
     except ValueError:
         data = None
     if not isinstance(data, dict):
         return f"semgrep gave no JSON output (exit {out.returncode})"
+    unchecked: list[str] = []
     for e in data.get("errors") or []:
         # a real run reports a (partly) unparsed target as level "warn" with its path, and a
         # rule it rejects as level "error"; a warning that names no file says nothing about ours
         err = e if isinstance(e, dict) else {"level": "error", "type": e}
-        if err.get("path") or err.get("level") != "warn":
-            kind = err.get("type")
-            kind = kind[0] if isinstance(kind, list) and kind else kind
-            what = " ".join(str(x) for x in (kind, err.get("path")) if x)
+        kind = err.get("type")
+        kind = kind[0] if isinstance(kind, list) and kind else kind
+        what = " ".join(str(x) for x in (kind, err.get("path")) if x)
+        if err.get("path"):
+            unchecked.append(f"semgrep could not check every file ({what})")
+        elif err.get("level") != "warn":
+            # nothing tied to one file: the whole run is suspect
             return f"semgrep could not check every file ({what or 'error'})"
     if out.returncode != 0:
         return f"semgrep exited with {out.returncode}"
@@ -321,18 +383,23 @@ def _locations(out: RunOutput, files: Mapping[str, str]) -> list[str] | str:
     seen = {_path(s) for s in scanned}
     missed = [f for f in files if f not in seen]
     if missed:
-        # skipped for its extension, size or an ignore rule: no match there proves nothing
-        return f"semgrep did not scan {len(missed)} file(s) ({missed[0]})"
+        # skipped for its size or an ignore rule: no match there proves nothing
+        unchecked.append(f"semgrep did not scan {len(missed)} file(s) ({missed[0]})")
     found: set[tuple[str, int]] = set()
     for r in data.get("results") or []:
         path = _path(r.get("path", ""))
         if path in files:
             found.add((path, int((r.get("start") or {}).get("line", 0))))
-    return [f"{path}:{line}" for path, line in sorted(found)]
+    return Scan([f"{path}:{line}" for path, line in sorted(found)], unchecked)
 
 
-def _unparsed_python(files: Mapping[str, str]) -> str | None:
-    """The first `.py` file that is not valid Python, if any."""
+def _unparsed_python(files: Mapping[str, str]) -> list[str]:
+    """The `.py` / `.pyi` files that are not valid Python.
+
+    This parses with the grammar of the Python running `dt`, not a fixed version: code that
+    uses syntax newer than the host's reads as "does not parse", so it is left out of the run
+    (unknown unless another file matches)."""
+    broken: list[str] = []
     for path, text in files.items():
         if path.endswith((".py", ".pyi")):
             try:
@@ -340,8 +407,8 @@ def _unparsed_python(files: Mapping[str, str]) -> str | None:
                     warnings.simplefilter("ignore")
                     ast.parse(text)
             except (SyntaxError, ValueError, RecursionError, MemoryError):
-                return path
-    return None
+                broken.append(path)
+    return broken
 
 
 def evaluate(params: Mapping[str, Any], tree: Tree, using: SemgrepRunner | None = None) -> Result:
@@ -354,23 +421,41 @@ def evaluate(params: Mapping[str, Any], tree: Tree, using: SemgrepRunner | None 
         return Result(Truth.UNKNOWN, f"semgrep check failed ({type(e).__name__}: {e})"[:200])
 
 
+def _with_stderr(detail: str, out: RunOutput) -> str:
+    """For a run that failed as a whole: the end of Semgrep's stderr says why."""
+    return f"{detail}; stderr: {out.stderr}" if out.stderr else detail
+
+
 def _evaluate(p: SemgrepParams, tree: Tree, using: SemgrepRunner) -> Result:
-    files = select_files(tree, p.globs)
-    if files is None:
+    sel = select_files(tree, p.globs, p.language)
+    if sel is None:
         return Result(Truth.UNKNOWN, TOO_MANY)
-    found: list[str] | str = []
-    broken = _unparsed_python(files) if p.language == "python" else None
-    if broken:
-        # Semgrep's Python parser recovers from some syntax errors without reporting them
-        found = f"{broken} does not parse"
-    elif files:
-        found = _locations(using.run(build_rule(p), files), files)
-    if isinstance(found, str):
-        return Result(Truth.UNKNOWN, found)
+    unchecked = list(sel.unchecked)
+    files = sel.files
+    if p.language == "python":
+        # Semgrep's Python parser recovers from some syntax errors without reporting them, so
+        # we leave such files out of the run rather than trust a partial parse
+        broken = _unparsed_python(files)
+        unchecked += [f"{path} does not parse" for path in broken]
+        files = {k: v for k, v in files.items() if k not in broken}
+    found: list[str] = []
+    if files:
+        out = using.run(build_rule(p), files)
+        scan = _scan(out, files)
+        if isinstance(scan, str):
+            return Result(Truth.UNKNOWN, _with_stderr(scan, out))
+        found = scan.found
+        unchecked += scan.unchecked
+    if not found and unchecked:
+        # no match, but not every file was checked: that proves nothing. (No stderr here:
+        # a run that worked writes only its progress report there.)
+        more = f" and {len(unchecked) - 1} more" if len(unchecked) > 1 else ""
+        return Result(Truth.UNKNOWN, unchecked[0] + more)
     value = Truth.TRUE if bool(found) == (p.expect == "present") else Truth.FALSE
     if found:
         more = f" and {len(found) - 3} more" if len(found) > 3 else ""
         where = f"matched at {', '.join(found[:3])}{more}"
     else:
         where = f"no match under {', '.join(p.globs)}"
-    return Result(value, f"semgrep {where} (expect {p.expect})")
+    skipped = f"; {len(unchecked)} file(s) not checked" if unchecked else ""
+    return Result(value, f"semgrep {where} (expect {p.expect}{skipped})")

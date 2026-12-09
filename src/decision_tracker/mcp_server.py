@@ -22,7 +22,7 @@ from fastmcp import FastMCP
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import cli, git, pipeline
-from decision_tracker.models import Decision, Level
+from decision_tracker.models import Decision
 from decision_tracker.store import Store
 
 mcp = FastMCP("decision-tracker")
@@ -65,11 +65,12 @@ def _brief(d: Decision) -> dict[str, Any]:
 
 @mcp.tool
 def get_decisions(path: str) -> list[dict[str, Any]]:
-    """Decisions that apply to a file: ones in that file plus repo-level ones. Call this
-    before editing a file so you know which choices were deliberate."""
+    """Decisions that apply to a file: ones in that file, module-level ones for its folder
+    and repo-level ones. Call this before editing a file so you know which choices were
+    deliberate."""
     out = []
     for d in _known():
-        if d.path == path or d.level is Level.REPO:
+        if pipeline.applies_to(d, path):
             out.append(
                 {
                     **_brief(d),
@@ -138,7 +139,8 @@ def propose_assumption(
 
     `check` is `dependency:<requirement>` or `<type>:{json params}` for the types pattern,
     config_value, symbol and semgrep. Leave it out for a prose-only assumption (kept, never
-    flagged).
+    flagged). `decision:<id>` ("that other decision is still in place") can't be proposed here
+    yet; a human pins it with `dt assume`.
 
     Use semgrep for a fact about code structure (a call, a decorator, an argument, an import):
     `semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent",
@@ -163,6 +165,8 @@ def propose_assumption(
             kind, params = cli.parse_check(check)
         except ValueError as e:
             return {"error": f"bad check: {e}"}
+        if kind is ac.CheckKind.DECISION:  # the store resolver comes to MCP in 03-4
+            return {"error": "decision: checks can't be proposed over MCP yet (#82); use dt assume"}
         result = ac.evaluate(kind, params, git.GitTree(root, commit))
         if result.value is not ac.Truth.TRUE:
             return {

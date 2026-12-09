@@ -150,10 +150,17 @@ def test_cli_without_semgrep_refuses_unless_forced(world, fake, capsys) -> None:
     assert event.payload["forced"] is True  # the log says it was not checked
 
 
-def test_cli_help_lists_the_kind(capsys) -> None:
+def test_cli_help_lists_every_form_of_a_check(capsys) -> None:
     with pytest.raises(SystemExit):
         cli.main(["assume", "--help"])
-    assert "semgrep" in capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())
+    # the three ways to write one: a requirement, another decision's id (#102), JSON params
+    assert "dependency:botocore<1.31" in out and "decision:<id" in out
+    assert "<type>:{json params} with type one of" in out and "'semgrep:{" in out
+    # every kind is named; `decision` takes an id, so it is not among the JSON ones
+    assert cli.JSON_KINDS == ("dependency", "pattern", "config_value", "symbol", "semgrep")
+    assert ", ".join(cli.JSON_KINDS) in out
+    assert {k.value for k in CheckKind} == {*cli.JSON_KINDS, "decision"}
 
 
 # ---------------------------------------------------------------- /assume
@@ -209,6 +216,30 @@ def test_slash_usage_reply_lists_the_kind_and_the_quoting(world) -> None:
     store, _, repo, _ = world
     reply = slash(store, repo, "/assume")
     assert "semgrep" in reply.message and "single quotes" in reply.message
+    # every form: a requirement, JSON params for each kind that takes them, and where
+    # `decision:<id>` (#102) can be pinned, since a comment can't do that yet
+    assert "`dependency:<requirement>`" in reply.message
+    assert "(types: dependency, pattern, config_value, symbol, semgrep;" in reply.message
+    assert "`decision:<id>` checks are pinned with `dt assume`" in reply.message
+    assert "--check '<type>:{...}'" in reply.message and "\n" not in reply.message
+
+
+def test_a_decision_check_keeps_its_own_replies_next_to_the_json_ones(world) -> None:
+    """`decision:<id>` (#102) is not JSON: no quoting reply, no pin from a comment or MCP."""
+    store, _, repo, pin = world
+    assert cli.parse_check("decision:0123456789ab") == (
+        CheckKind.DECISION,
+        {"decision_id": "0123456789ab"},
+    )
+    reply = slash(store, repo, f'/assume {pin} "x" --check decision:0123456789ab')
+    assert not reply.ok and "can't be pinned from a comment yet" in reply.message
+    # typed params are refused as a bad check, and the reply does not echo them
+    typed = 'decision:{"decision_id": "<img src=x>", "anchor": {}}'
+    reply = slash(store, repo, f"/assume {pin} \"x\" --check '{typed}'")
+    # (`<` is escaped for the comment, where it renders as `<id>`)
+    said = "Bad check: decision checks take a decision id (hex): decision:&lt;id>"
+    assert reply.message == said
+    assert store.list_assumptions(pin) == []
 
 
 SYMBOL = {"file": "payments/client.py", "qualname": "charge"}

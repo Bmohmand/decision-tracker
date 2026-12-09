@@ -16,8 +16,9 @@ Provenance = Literal["human", "agent", "llm"]
 Truth = Literal["true", "false", "unknown"]
 FlagKind = Literal["undo", "stale"]
 FlagState = Literal["open", "dismissed", "resolved"]
-# the spec 01 assumption check kinds plus spec 05's semgrep (assumption_checks.CheckKind)
-AssumptionCheck = Literal["dependency", "pattern", "config_value", "symbol", "semgrep"]
+# the four spec 01 assumption check kinds plus spec 03's `decision` and spec 05's `semgrep`
+# (assumption_checks.CheckKind)
+AssumptionCheck = Literal["dependency", "pattern", "config_value", "symbol", "decision", "semgrep"]
 
 
 class DecisionKind(StrEnum):
