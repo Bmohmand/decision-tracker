@@ -19,6 +19,7 @@ from typing import Any, cast
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from decision_tracker import assumption_checks as ac
 from decision_tracker import db
 from decision_tracker.models import (
     Approval,
@@ -361,7 +362,9 @@ class Store:
     def move_decision(self, old_id: str, new_id: str, commit: str) -> bool:
         """The file was renamed on main, so the same line has a new id (ids include the path).
         The new decision takes over the old one's status, approval, assumptions and open flags,
-        and the old one is closed as superseded by it. Event first."""
+        and the old one is closed as superseded by it. `decision` assumptions that point at
+        the old id (spec 03 section 3) are re-pointed at the new one, path and `reads`
+        included, or a later change on the new path would never flag them. Events first."""
         with self.session() as s, s.begin():
             old, new = s.get(db.Decision, old_id), s.get(db.Decision, new_id)
             if old is None or new is None or old_id == new_id:
@@ -381,9 +384,35 @@ class Store:
                     },
                 )
             )
+            edges = [
+                a
+                for a in s.scalars(
+                    select(db.Assumption)
+                    .where(db.Assumption.check_type == ac.CheckKind.DECISION.value)
+                    .order_by(db.Assumption.id)
+                )
+                if (a.check_params or {}).get("decision_id") == old_id
+            ]
+            for a in edges:
+                # bookkeeping like the move itself, so no login
+                s.add(
+                    db.Event(
+                        repo_id=old.repo_id,
+                        type="assumption.retargeted",
+                        payload={"assumption_id": a.id, "from": old_id, "to": new_id},
+                    )
+                )
             new.status, new.approved_by = old.status, old.approved_by
             for a in s.scalars(select(db.Assumption).where(db.Assumption.decision_id == old_id)):
                 a.decision_id = new_id
+            for a in edges:
+                params = {**(a.check_params or {}), "decision_id": new_id}
+                anchor = params.get("anchor")
+                if isinstance(anchor, dict):
+                    params["anchor"] = {**anchor, "path": new.scope_path}
+                # new objects, not edits in place: a JSON column only saves a reassignment
+                a.check_params = params
+                a.reads = ac.reads(ac.CheckKind.DECISION, params)
             for f in s.scalars(
                 select(db.Flag).where(db.Flag.decision_id == old_id, db.Flag.state == "open")
             ):
