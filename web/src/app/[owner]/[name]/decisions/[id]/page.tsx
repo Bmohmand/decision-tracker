@@ -4,8 +4,8 @@ import { notFound } from "next/navigation";
 import { approveDecision, resolveDecision, reviewAssumption } from "@/app/actions";
 import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner, Ticks } from "@/components/ui";
 import { getDecision, getFlags, listDecisions } from "@/lib/api";
-import type { Assumption, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
-import { evidence, kindLabel, shortSha, when } from "@/lib/format";
+import type { Assumption, Decision, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
+import { decisionHref, evidence, kindLabel, shortSha, when } from "@/lib/format";
 
 function checkText(a: Assumption): string {
   const p = a.check_params ?? {};
@@ -126,6 +126,56 @@ function AssumptionCard({ a, flag, back }: {
         </div>
       )}
     </div>
+  );
+}
+
+type EdgeRow = { key: number; id: string; snippet: string; path: string; status: string };
+
+/** The decision this `decision` assumption points at, as stored now; the snapshot's path if
+ * the row is gone. Null for every other kind of assumption. */
+function target(a: Assumption, others: Decision[]): EdgeRow | null {
+  const p = a.check_params ?? {};
+  if (a.check_type !== "decision" || typeof p.decision_id !== "string") return null;
+  const to = others.find((o) => o.id === p.decision_id);
+  if (to) return { key: a.id, id: to.id, snippet: to.snippet, path: to.path, status: to.status };
+  const anchor = p.anchor;
+  const path =
+    anchor && typeof anchor === "object" && "path" in anchor && typeof anchor.path === "string"
+      ? anchor.path
+      : "";
+  return { key: a.id, id: p.decision_id, snippet: p.decision_id, path, status: "unknown" };
+}
+
+/** Decision-to-decision edges in one direction (spec 03). Nothing at all when there are none. */
+function Edges({ title, testid, repo, rows }: {
+  title: string;
+  testid: string;
+  repo: string;
+  rows: EdgeRow[];
+}) {
+  if (rows.length === 0) return null;
+  return (
+    <>
+      <SectionTitle>{title}</SectionTitle>
+      <Card className="p-0!">
+        <ul data-testid={testid}>
+          {rows.map((r) => (
+            <li key={r.key} className="border-t border-line first:border-t-0">
+              <Link
+                href={decisionHref(repo, r.id)}
+                className="flex items-center gap-2 px-4 py-1.5 text-ink hover:bg-soft"
+              >
+                <code className="max-w-[260px] flex-none truncate">{r.snippet}</code>
+                <span className="flex-1 truncate text-muted">{r.path}</span>
+                <Badge tone={r.status === "stale" ? "stale" : r.status === "approved" ? "ok" : "unk"}>
+                  {r.status === "stale" ? "STALE" : r.status}
+                </Badge>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </Card>
+    </>
   );
 }
 
@@ -273,6 +323,18 @@ export default async function DecisionPage({
     : undefined;
   const brokeOnMain = d.assumptions.find((a) => a.id === cause?.assumption_id);
   // only live decisions can replace this one
+  const reliesOn = d.assumptions
+    .filter((a) => a.status === "approved" || a.status === "pending")
+    .map((a) => target(a, others))
+    .filter((r) => r !== null);
+  const reliedOnBy = d.dependents.map((x) => ({
+    key: x.assumption_id,
+    id: x.decision_id,
+    snippet: x.snippet,
+    path: x.path,
+    // of the edge, not of the decision: a pending one does not count yet
+    status: x.status === "pending" ? "pending approval" : x.status,
+  }));
   const replacements = others.filter(
     (o) => o.id !== id && (o.status === "approved" || o.status === "pending"),
   );
@@ -431,6 +493,9 @@ export default async function DecisionPage({
               flag={staleFlags.find((f) => f.assumption?.id === a.id)}
             />
           ))}
+
+          <Edges title="Relies on" testid="relies-on" repo={repo} rows={reliesOn} />
+          <Edges title="Relied on by" testid="relied-on-by" repo={repo} rows={reliedOnBy} />
         </div>
 
         <div>

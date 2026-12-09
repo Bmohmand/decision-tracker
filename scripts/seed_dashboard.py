@@ -5,6 +5,10 @@ one agent proposal, and records the flags of the two demo PRs: #1 undoes two dec
 bumps botocore and makes the pin stale. Everything goes through the same store calls the CLI and
 the Action use, so the dashboard reads real data, not fixtures.
 
+Its copy of the demo repo also gets one commit of its own (`make demo` never sees it): a
+`starlette<0.39` pin in `services/api/requirements.txt`, which is module level and relies on the
+root `fastapi==0.115.0` pin (spec 03: one module-level decision, one decision-to-decision edge).
+
     python scripts/seed_dashboard.py            # writes .dt-run/dashboard.db
     dt --db sqlite:///.dt-run/dashboard.db serve
 
@@ -21,7 +25,7 @@ from pathlib import Path
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import git, main_sync, pipeline
-from decision_tracker.cli import parse_check
+from decision_tracker.cli import parse_check, pinned_check
 from decision_tracker.models import Approval
 from decision_tracker.store import Store
 
@@ -31,6 +35,23 @@ PRS = [
     (2, "deps/bump-botocore", "Upgrade botocore to 1.31.0"),
 ]
 
+API_PIN = "starlette<0.39"
+API_PIN_FILE = "services/api/requirements.txt"
+
+
+def add_api_service(demo: Path) -> None:
+    """One more commit on the copy's main: the API service's own manifest, with a pin that only
+    makes sense while the root fastapi pin stays where it is."""
+    manifest = demo / API_PIN_FILE
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(f"{API_PIN}\n", encoding="utf-8", newline="\n")
+    who = ["-c", "user.name=Alice Chen", "-c", "user.email=alice@example.com"]
+    message = f"Pin {API_PIN} for the API service: fastapi 0.115.0 does not support 0.39 yet"
+    for args in (["add", API_PIN_FILE], [*who, "commit", "-q", "-m", message]):
+        proc = subprocess.run(["git", "-C", str(demo), *args], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)} failed:\n{proc.stderr}")
+
 
 def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str | None = None) -> Store:
     script = (ROOT / "scripts" / "make_demo_repo.sh").as_posix()
@@ -39,6 +60,7 @@ def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str | None 
     )
     if proc.returncode != 0:
         raise RuntimeError(f"make_demo_repo.sh failed:\n{proc.stderr}")
+    add_api_service(demo)
     store = Store(db_url)
     decisions = pipeline.scan(demo)
     store.append_event(repo, "scan", {"path": str(demo), "found": len(decisions)})
@@ -80,6 +102,26 @@ def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str | None 
         commit=None,
         value=None,
         detail=None,
+    )
+
+    [api_pin] = [d for d in store.list_decisions(repo) if d.snippet == API_PIN]
+    [fastapi] = [d for d in store.list_decisions(repo) if d.snippet.startswith("fastapi==")]
+    kind, params = pinned_check(store, repo, api_pin.id, f"decision:{fastapi.id}")
+    result = ac.evaluate(kind, params, git.GitTree(demo, head))
+    if result.value is not ac.Truth.TRUE:
+        raise RuntimeError(f"the fastapi pin is not in place on the demo main: {result.detail}")
+    store.add_assumption(
+        api_pin.id,
+        "the root requirements still pin fastapi 0.115.0",
+        check_type=kind.value,
+        check_params=params,
+        reads=ac.reads(kind, params),
+        provenance="human",
+        status="approved",
+        actor_login=login,
+        commit=head,
+        value=result.value.value,
+        detail=result.detail,
     )
 
     for number, branch, title in PRS:

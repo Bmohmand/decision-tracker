@@ -30,6 +30,33 @@ test("decision: why it was made, what broke, and how to answer a PR's STALE", as
   await expect(page.getByTestId("history")).toContainText("Flagged STALE by PR #2");
 });
 
+test("decision: an edge is listed on both ends and links across", async ({ page }) => {
+  await page.goto("/acme/payments");
+  await page.getByTestId("decision-row").filter({ hasText: "starlette<0.39" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("starlette<0.39");
+
+  const reliesOn = page.getByTestId("relies-on").getByRole("listitem");
+  await expect(reliesOn).toHaveCount(1);
+  await expect(reliesOn).toContainText("fastapi==0.115.0");
+  await expect(reliesOn).toContainText("requirements.txt");
+  await expect(reliesOn).toContainText("pending");
+  // nothing relies on this one, so that list is not rendered at all
+  await expect(page.getByTestId("relied-on-by")).toHaveCount(0);
+  await expect(page.getByText("Relied on by")).toHaveCount(0);
+
+  await reliesOn.getByRole("link").click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("fastapi==0.115.0");
+  const reliedOnBy = page.getByTestId("relied-on-by").getByRole("listitem");
+  await expect(reliedOnBy).toHaveCount(1);
+  await expect(reliedOnBy).toContainText("starlette<0.39");
+  await expect(reliedOnBy).toContainText("services/api/requirements.txt");
+  await expect(reliedOnBy).toContainText("approved");
+  await expect(page.getByTestId("relies-on")).toHaveCount(0);
+
+  await reliedOnBy.getByRole("link").click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("starlette<0.39");
+});
+
 test("decision: an unknown id is a 404", async ({ page }) => {
   const res = await page.goto("/acme/payments/decisions/000000000000");
   expect(res?.status()).toBe(404);

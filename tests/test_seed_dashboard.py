@@ -35,6 +35,14 @@ def test_seed_tells_the_demo_story(tmp_path: Path):
     assert stale.decision.id == pin.id and stale.assumption and stale.assumption.id == held.id
     assert stale.detail.pr_title == "Upgrade botocore to 1.31.0"
 
+    # spec 03: one module-level decision, with an approved edge to a root pin
+    [api_pin] = [d for d in store.list_decisions(repo) if d.snippet == "starlette<0.39"]
+    assert (api_pin.path, api_pin.level) == ("services/api/requirements.txt", "module")
+    [edge] = store.list_assumptions(api_pin.id)
+    assert (edge.check_type, edge.status, edge.value) == ("decision", "approved", "true")
+    [(found, dependent)] = store.dependents_of(edge.check_params["decision_id"])
+    assert (found.id, dependent.id) == (edge.id, api_pin.id)
+
 
 def test_merging_pr_2_makes_the_pin_stale_on_main(tmp_path: Path):
     spec = importlib.util.spec_from_file_location("seed_dashboard", SCRIPT)
