@@ -130,6 +130,9 @@ class PRReport(BaseModel):
     broken: list[Flag]  # UNDO: the anchor changed
     stale: list[StaleFlag] = Field(default_factory=list)
     new_decisions: list[Decision]
+    # pending assumptions on the decisions in scope that no human has approved yet (spec 01:
+    # shown for approval; they never flag)
+    to_approve: list[Assumption] = Field(default_factory=list)
 
 
 class FlagDetail(BaseModel):
