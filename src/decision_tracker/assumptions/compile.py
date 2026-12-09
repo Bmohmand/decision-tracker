@@ -7,6 +7,8 @@ give "botocore is below 1.31" with the check `dependency: botocore <1.31`, witho
 Spec 01, the LLM path:
 - The model returns JSON (statement, check_type, params, confidence). All of it is validated by
   Pydantic, params with one strict model per check kind, then by `assumption_checks.validate`.
+  A `semgrep` check (spec 05) uses the model from `semgrep_check.py`: same allowlist and caps
+  as every other way to pin one.
 - A check is kept only if it is **true at the decision's origin commit**. Otherwise the
   assumption is stored prose-only (no check, never flagged).
 - Saved as provenance `llm`, status `pending`, no approver. A pending assumption never flags
@@ -41,6 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from decision_tracker import assumption_checks as ac
 from decision_tracker import git
 from decision_tracker.models import Assumption, Decision
+from decision_tracker.semgrep_check import SemgrepParams
 from decision_tracker.store import Store
 
 DEFAULT_MAX = 20
@@ -58,7 +61,7 @@ class Compiled(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
     statement: str | None = Field(default=None, max_length=200)
-    check_type: Literal["dependency", "pattern", "config_value", "symbol"] | None = None
+    check_type: Literal["dependency", "pattern", "config_value", "symbol", "semgrep"] | None = None
     params: dict[str, Any] | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
@@ -89,11 +92,12 @@ class SymbolParams(_Strict):
     qualname: Short
 
 
-_PARAMS: dict[str, type[_Strict]] = {
+_PARAMS: dict[str, type[BaseModel]] = {
     "dependency": DependencyParams,
     "pattern": PatternParams,
     "config_value": ConfigValueParams,
     "symbol": SymbolParams,
+    "semgrep": SemgrepParams,
 }
 # a group with a quantifier inside, quantified again: (a+)+, (a*)*, (a|b+){2,}
 _NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*}][^)]*\)\s*[+*{]")
@@ -103,7 +107,9 @@ def _params(kind: str, raw: dict[str, Any]) -> dict[str, Any]:
     """The model's params for `kind`, or ValueError. Strict types, so a list or a number where a
     string belongs is rejected here instead of crashing a check later."""
     try:
-        params = _PARAMS[kind].model_validate(raw).model_dump()
+        # by alias: the semgrep keys are stored as `pattern-not`, not `pattern_not`; and without
+        # the None of the pattern forms that were not used
+        params = _PARAMS[kind].model_validate(raw).model_dump(by_alias=True, exclude_none=True)
     except ValidationError as e:
         raise ValueError(e.errors()[0]["msg"]) from e
     if kind == "pattern":
@@ -150,6 +156,14 @@ version range of a package must satisfy, e.g. {{"package": "botocore", "specifie
 regex with no nested quantifiers
 - config_value: params {{"file": str, "name": str, "value": str}}, a NAME = value assignment
 - symbol: params {{"file": str, "qualname": str}}, a function or class that must exist
+- semgrep: params {{"language": "python" | "javascript" | "typescript" | "go" | "java" | "yaml" \
+| "json" | "generic", "globs": [str], "expect": "present" | "absent"}} plus exactly one of \
+"pattern": str, "patterns": [up to 8 objects with one key each: "pattern", "pattern-not", \
+"pattern-inside" or "pattern-not-inside"], "pattern-either": [str]. No other keys. "Every X \
+does Y" is "absent" with patterns [{{"pattern": X}}, {{"pattern-not": X with Y}}]
+
+Use semgrep for facts about calls, decorators, arguments and imports; use pattern for plain \
+text; use dependency for versions.
 
 Prefer an assumption about something OTHER than the decision's own line: the line changing is \
 already caught separately. If the evidence doesn't say why, return statement null.
