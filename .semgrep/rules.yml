@@ -1,0 +1,115 @@
+# Our own rules for our own repo (spec 05 section 5). Tested by `bash .semgrep/test.sh`
+# (not `semgrep --test .semgrep/`, which tests nothing here); the test files live in
+# .semgrep/tests/. See .semgrep/README.md.
+rules:
+  - id: dt-llm-boundary-anthropic-import
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Hard rule 1 (CLAUDE.md): only reasons.py and assumptions/compile.py may import
+      `anthropic`. Detectors, checks, tree lookup and approvals stay plain code. Move the
+      LLM call behind one of those two modules.
+    paths:
+      exclude:
+        - src/decision_tracker/reasons.py
+        - src/decision_tracker/assumptions/compile.py
+    pattern-either:
+      - pattern: import anthropic
+      - pattern: import anthropic.$MOD
+      - pattern: from anthropic import $NAME
+      - pattern: from anthropic.$MOD import $NAME
+      - pattern: importlib.import_module("=~/^anthropic(\..*)?$/", ...)
+      - pattern: __import__("=~/^anthropic(\..*)?$/", ...)
+
+  - id: dt-origin-from-agent-text
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Hard rule 2 (CLAUDE.md): `approved_by` and `origin_login` come from the source (the git
+      author, the GitHub login that clicked approve), never from text an agent wrote. Here one
+      of them is set from the parameter `$P`. This is a heuristic on the parameter's name
+      (text, body, payload, statement): a reviewer prompt, not proof. If `$P` really is a
+      verified login, rename it.
+    patterns:
+      - pattern-inside: |
+          def $F(..., $P, ...):
+              ...
+      - metavariable-regex:
+          metavariable: $P
+          regex: ^(.*_)?(text|body|payload|statement)(_.*)?$
+      - pattern-either:
+          - pattern: $OBJ.approved_by = $SRC
+          - pattern: $OBJ.origin_login = $SRC
+          - pattern: $FN(..., approved_by=$SRC, ...)
+          - pattern: $FN(..., origin_login=$SRC, ...)
+      - metavariable-pattern:
+          metavariable: $SRC
+          pattern-either:
+            - pattern: $P
+            - pattern: $P.$ATTR
+            - pattern: $P[...]
+            - pattern: $P.$METHOD(...)
+
+  - id: dt-no-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: >-
+      No command run through a shell (`subprocess` with a true `shell=`, `os.system`, `os.popen`,
+      `subprocess.getoutput`, `asyncio.create_subprocess_shell`): paths, branch names and
+      commit messages reach our git calls, and a shell would interpret them. Pass the command
+      as a list to `subprocess.run`.
+    pattern-either:
+      # any `shell=` but a literal False / 0 / None: catches `shell=1`, `shell="yes"` and a
+      # variable that could be true at run time
+      - patterns:
+          - pattern: subprocess.$FUNC(..., shell=$SHELL, ...)
+          - pattern-not: subprocess.$FUNC(..., shell=False, ...)
+          - pattern-not: subprocess.$FUNC(..., shell=0, ...)
+          - pattern-not: subprocess.$FUNC(..., shell=None, ...)
+      - pattern: subprocess.getoutput(...)
+      - pattern: subprocess.getstatusoutput(...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: asyncio.create_subprocess_shell(...)
+
+  - id: dt-no-unsafe-yaml-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      `yaml.load` without a safe loader (and `yaml.unsafe_load` / `yaml.full_load`) can build
+      arbitrary Python objects from the file it reads (we read YAML from scanned repos). Use
+      `yaml.safe_load`, or pass `Loader=yaml.SafeLoader`.
+    pattern-either:
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.unsafe_load_all(...)
+      - pattern: yaml.full_load(...)
+      - pattern: yaml.full_load_all(...)
+      - patterns:
+          - pattern-either:
+              - pattern: yaml.load(...)
+              - pattern: yaml.load_all(...)
+          # SafeLoader and BaseLoader (and their C versions) build plain data only
+          - pattern-not: yaml.$L(..., Loader=yaml.SafeLoader, ...)
+          - pattern-not: yaml.$L(..., Loader=yaml.CSafeLoader, ...)
+          - pattern-not: yaml.$L(..., Loader=yaml.BaseLoader, ...)
+          - pattern-not: yaml.$L(..., Loader=yaml.CBaseLoader, ...)
+          - pattern-not: yaml.$L($DATA, yaml.SafeLoader, ...)
+          - pattern-not: yaml.$L($DATA, yaml.CSafeLoader, ...)
+          - pattern-not: yaml.$L($DATA, yaml.BaseLoader, ...)
+          - pattern-not: yaml.$L($DATA, yaml.CBaseLoader, ...)
+
+  - id: dt-no-dangerously-set-inner-html
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      No `dangerouslySetInnerHTML` in the dashboard: reasons, snippets and semgrep patterns
+      come from scanned repos and agents, so they are rendered as text (JSX escapes them).
+    paths:
+      include:
+        - "*.tsx"
+        - "*.jsx"
+        - "*.ts"
+        - "*.js"
+    pattern-either:
+      - pattern: <$EL ... dangerouslySetInnerHTML={...} ... />
+      - pattern: "{..., dangerouslySetInnerHTML: $V, ...}"
