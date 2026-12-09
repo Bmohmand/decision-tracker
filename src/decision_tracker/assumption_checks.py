@@ -1,5 +1,6 @@
 """The four spec 01 check types (`dependency`, `pattern`, `config_value`, `symbol`) as pure
-functions over a file tree at one commit. Plain code, no LLM, no git, no database.
+functions over a file tree at one commit. Plain code, no LLM, no git, no database. The fifth,
+`semgrep` (spec 05), lives in `semgrep_check.py`; its subprocess is behind a runner Protocol.
 
 A check evaluates to true / false / unknown. Unknown never flags. Each check's `reads` (the
 paths it looks at) is derived from its type + params, never typed by hand; the staleness funnel
@@ -30,6 +31,7 @@ class CheckKind(StrEnum):
     PATTERN = "pattern"
     CONFIG_VALUE = "config_value"
     SYMBOL = "symbol"
+    SEMGREP = "semgrep"
 
 
 class Truth(StrEnum):
@@ -97,6 +99,10 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
             raise ValueError(f"bad regex: {e}") from e
     elif kind is CheckKind.CONFIG_VALUE:
         need("file", "name", "value")
+    elif kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        semgrep_check.parse(params)
     else:
         need("file", "qualname")
 
@@ -111,6 +117,8 @@ def reads(kind: CheckKind, params: Mapping[str, Any]) -> list[str]:
     if kind is CheckKind.DEPENDENCY:
         return list(_DEP_FILES)
     if kind is CheckKind.PATTERN:
+        return _globs(params)
+    if kind is CheckKind.SEMGREP:
         return _globs(params)
     return [params["file"]]
 
@@ -152,6 +160,10 @@ def evaluate(kind: CheckKind, params: Mapping[str, Any], tree: Tree) -> Result:
         return _pattern(params["regex"], _globs(params), params.get("expect", "present"), tree)
     if kind is CheckKind.CONFIG_VALUE:
         return _config_value(params["file"], params["name"], str(params["value"]), tree)
+    if kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        return semgrep_check.evaluate(params, tree)
     return _symbol(params["file"], params["qualname"], tree)
 
 
