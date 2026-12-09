@@ -209,3 +209,38 @@ def test_scan_skips_what_git_ignores(tmp_path):
     (plain / "a.py").write_text("x = 1  # HACK: here\n")
     (plain / "build" / "b.py").write_text("x = 1  # HACK: skipped dir\n")
     assert [d.path for d in detect_repo(plain)] == ["a.py"]
+
+
+def test_folder_manifests_and_conftest_are_module_level():
+    # spec 03 section 5: these configure their folder; at the repo root they are repo level
+    [pin] = detect_text("services/api/requirements.txt", "urllib3<2\n")
+    assert pin.level is Level.MODULE
+    [toml] = detect_text("services/api/pyproject.toml", '  "starlette>=0.40.0,<0.47.0",\n')
+    assert toml.level is Level.MODULE
+
+    conftest = "import pytest\n\npytestmark = pytest.mark.skip(reason='needs the sandbox')\n"
+    [skip] = detect_text("tests/integration/conftest.py", conftest)
+    assert (skip.kind, skip.level) == (DecisionKind.SKIPPED_TEST, Level.MODULE)
+    [root] = detect_text("conftest.py", conftest)
+    assert root.level is Level.REPO
+
+    init = "# HACK: patch the client at import time\nX = 1\n\ndef f():\n    y = 1  # noqa: F841\n"
+    hack, noqa = detect_text("payments/__init__.py", init)
+    assert (hack.level, noqa.level, noqa.symbol) == (Level.MODULE, Level.FUNCTION, "f")
+    assert detect_text("__init__.py", init)[0].level is Level.FILE
+
+
+def test_pytestmark_skips_alone_or_in_a_list():
+    text = (
+        "import sys\nimport pytest\n\n"
+        "pytestmark = [\n"
+        "    pytest.mark.slow,\n"
+        "    pytest.mark.skipif(sys.platform == 'win32', reason='posix only'),\n"
+        "]\n\n"
+        "marks = [pytest.mark.skip(reason='not a module-wide skip')]\n"
+    )
+    [d] = detect_text("tests/test_x.py", text)
+    assert (d.kind, d.line, d.level) == (DecisionKind.SKIPPED_TEST, 6, Level.FILE)
+    one_line = "import pytest\npytestmark = [pytest.mark.slow, pytest.mark.skip(reason='x')]\n"
+    assert [d.line for d in detect_text("tests/test_y.py", one_line)] == [2]
+    assert detect_text("tests/test_z.py", "import pytest\npytestmark = pytest.mark.slow\n") == []

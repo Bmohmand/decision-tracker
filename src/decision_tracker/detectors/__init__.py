@@ -106,10 +106,22 @@ _SKIP = re.compile(
 )
 
 
+# A module-wide skip: `pytestmark = pytest.mark.skip(...)` / `skipif(...)`, alone or in a list
+# (which may span lines, so the marks are matched until the brackets close).
+_PYTESTMARK = re.compile(r"^pytestmark\b[^=]*=")
+_MARK_SKIP = re.compile(r"\bpytest\.mark\.skip(if)?\b")
+
+
 def detect_skipped_tests(path: str, text: str) -> Iterator[Decision]:
+    in_pytestmark, depth = False, 0
     for i, line in enumerate(text.splitlines(), 1):
-        if _SKIP.search(line):
+        if path.endswith(".py") and _PYTESTMARK.match(line):
+            in_pytestmark, depth = True, 0
+        if _SKIP.search(line) or (in_pytestmark and _MARK_SKIP.search(line)):
             yield _mk(DecisionKind.SKIPPED_TEST, path, i, line)
+        if in_pytestmark:
+            depth += sum(line.count(c) for c in "([{") - sum(line.count(c) for c in ")]}")
+            in_pytestmark = depth > 0
 
 
 # --- marker comments --------------------------------------------------------
@@ -174,11 +186,15 @@ def _function_spans(text: str) -> list[tuple[int, int, str]]:
 
 
 def place(decision: Decision, text: str) -> Decision:
-    """Set symbol + level. Dependency manifests are repo-level; code inside a function is
-    function-level; everything else is file-level."""
+    """Set symbol + level. Dependency manifests and `conftest.py` configure their folder:
+    repo-level at the repo root, module-level below it (spec 03, the module is the file's
+    folder). So does module-scope code in a non-root `__init__.py`. Other code inside a function
+    is function-level; everything else is file-level."""
     name = Path(decision.path).name
+    nested = "/" in decision.path
+    folder_level = Level.MODULE if nested else Level.REPO
     if decision.kind is DecisionKind.VERSION_PIN or name in {"pyproject.toml", "setup.cfg"}:
-        decision.level = Level.REPO
+        decision.level = folder_level
         return decision
     if decision.path.endswith(".py"):
         innermost: tuple[int, int, str] | None = None
@@ -189,7 +205,14 @@ def place(decision: Decision, text: str) -> Decision:
                 innermost = (start, end, qual)
         if innermost:
             decision.symbol = innermost[2]
+        if name == "conftest.py":
+            decision.level = folder_level
+            return decision
+        if innermost:
             decision.level = Level.FUNCTION
+            return decision
+        if name == "__init__.py" and nested:
+            decision.level = Level.MODULE
             return decision
     decision.level = Level.FILE
     return decision

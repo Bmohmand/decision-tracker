@@ -79,6 +79,25 @@ def _fill(row: db.Decision, d: Decision) -> None:
     row.approved_by = d.approved_by
 
 
+_REASON_IN_EVENT = 200  # chars of reason text a `decision.rescanned` payload keeps
+
+
+def _scanned(row: db.Decision) -> dict[str, Any]:
+    """The stored fields a re-scan can overwrite, as they go into `decision.rescanned`."""
+    reason = row.reason
+    if reason is not None and len(reason) > _REASON_IN_EVENT:
+        reason = reason[:_REASON_IN_EVENT] + "…"
+    return {
+        "level": row.level,
+        "symbol": row.symbol,
+        "anchor": dict(row.anchor),
+        "reason": reason,
+        "reason_source": row.reason_source,
+        "origin_login": row.origin_login,
+        "origin_commit": row.origin_commit,
+    }
+
+
 def _from_row(row: db.Decision) -> Decision:
     anchor = row.anchor
     check = anchor.get("check")
@@ -152,6 +171,19 @@ class Store:
                     # keep what humans decided across rescans. Carry the stored status, not
                     # the alpha Approval, so a stale/superseded row isn't reset to pending.
                     status, approved_by = existing.status, existing.approved_by
+                    before = _scanned(existing)
+                    after = _scanned(_to_row(d, existing.repo_id))  # never added to the session
+                    changed = {k: [before[k], after[k]] for k in after if before[k] != after[k]}
+                    if changed:
+                        # event first (hard rule 3), then the projection
+                        s.add(
+                            db.Event(
+                                repo_id=existing.repo_id,
+                                type="decision.rescanned",
+                                payload={"id": d.id, "changed": changed},
+                            )
+                        )
+                        s.flush()
                     _fill(existing, d)
                     existing.status, existing.approved_by = status, approved_by
                     d.approval = _APPROVAL.get(status, Approval.PENDING)
