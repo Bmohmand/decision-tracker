@@ -4,7 +4,9 @@
 //
 // Who is acting: the API takes the login as text (a known gap, see PR #55), so the dashboard
 // does not ask the visitor for one. It acts as DT_DASHBOARD_LOGIN, and with that unset the
-// dashboard is read-only. Do not set it on a deployment that strangers can open.
+// dashboard is read-only. A production build also refuses writes unless
+// DT_DASHBOARD_ALLOW_SHARED_LOGIN=1, because every visitor would act as that one login: only set
+// it behind access control (hard rule 2 wants the real person's login; that needs OAuth).
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
@@ -16,12 +18,19 @@ const str = (form: FormData, key: string) => {
 };
 
 async function write(form: FormData, path: string, body: Record<string, unknown>) {
-  // only ever send the visitor back to a page of this site
-  const back = str(form, "back").startsWith("/") ? str(form, "back").split("?")[0] : "/";
+  // only ever send the visitor back to a page of this site: "/x", not "//host" or "/\host"
+  const raw = str(form, "back");
+  const back = /^\/(?![/\\])/.test(raw) ? raw.split("?")[0] : "/";
   const login = process.env.DT_DASHBOARD_LOGIN;
+  const shared =
+    process.env.NODE_ENV !== "production" || process.env.DT_DASHBOARD_ALLOW_SHARED_LOGIN === "1";
   let error: string | null = null;
   if (!login) {
     error = "This dashboard is read-only (DT_DASHBOARD_LOGIN is not set).";
+  } else if (!shared) {
+    error =
+      "Writes are off: every visitor would act as one shared login. Set " +
+      "DT_DASHBOARD_ALLOW_SHARED_LOGIN=1 only behind access control.";
   } else {
     try {
       await post(path, { login, ...body });

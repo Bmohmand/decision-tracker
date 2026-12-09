@@ -148,9 +148,10 @@ function Banner({ repo, onMain, flags }: {
       title={`${who} would make ${plural(n, "decision")} stale`}
       actions={review(first.decision.id)}
     >
-      The {kindLabel(first.decision.kind)} <code>{first.decision.snippet}</code> relies on &quot;
-      {first.assumption?.statement}&quot;. PR #{first.pr_number} (open) makes that false, so if
-      it merges the {kindLabel(first.decision.kind)} may no longer be needed.
+      The {kindLabel(first.decision.kind)} <code>{first.decision.snippet}</code>{" "}
+      {first.assumption ? <>relies on &quot;{first.assumption.statement}&quot;</> : "relies on something"}.
+      PR #{first.pr_number} (open) makes that false, so if it merges the{" "}
+      {kindLabel(first.decision.kind)} may no longer be needed.
     </StaleBanner>
   );
 }
@@ -174,6 +175,9 @@ export default async function Overview({
   const onMain = all.filter((d) => d.status === "stale");
   const staleFlags = flags.filter((f) => f.state === "open" && f.kind === "stale");
   const alert = onMain.length > 0 || staleFlags.length > 0;
+  // stale on main or flagged STALE by an open PR, each decision once (the nav count too)
+  const toAnswer = new Set([...onMain.map((d) => d.id), ...staleFlags.map((f) => f.decision.id)])
+    .size;
   const a = stats.assumptions;
   const tracked = a.holding + a.broken + a.unknown;
   const noReason = stats.decisions - stats.with_reason;
@@ -189,12 +193,12 @@ export default async function Overview({
             data-testid="stale-count"
             className={`text-[26px] leading-tight font-semibold ${alert ? "text-stale" : ""}`}
           >
-            {staleFlags.length}
+            {toAnswer}
           </div>
-          <div className="text-muted">open STALE {staleFlags.length === 1 ? "flag" : "flags"}</div>
+          <div className="text-muted">stale {toAnswer === 1 ? "decision" : "decisions"} to answer</div>
           <div className="text-xs text-muted">
-            {plural(stats.open_flags.undo, "open UNDO flag")} ·{" "}
-            {plural(onMain.length, "decision")} stale on main
+            {onMain.length} on main · {plural(staleFlags.length, "open STALE flag")} ·{" "}
+            {plural(stats.open_flags.undo, "open UNDO flag")}
           </div>
         </Card>
         <Card>

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("decision: why it was made, what broke, and the three answers", async ({ page }) => {
+test("decision: why it was made, what broke, and how to answer a PR's STALE", async ({ page }) => {
   await page.goto("/acme/payments");
   await page.getByTestId("decision-row").filter({ hasText: "urllib3<2" }).click();
   await expect(page).toHaveURL(/\/decisions\/[0-9a-f]+$/);
@@ -19,10 +19,11 @@ test("decision: why it was made, what broke, and the three answers", async ({ pa
   await expect(proposal).toContainText("PENDING");
   await expect(proposal.getByRole("button", { name: "Approve" })).toBeVisible();
 
-  for (const name of ["Still valid", "Retire"]) {
-    await expect(page.getByRole("button", { name })).toBeVisible();
-  }
-  await expect(page.getByText("Supersede")).toBeVisible();
+  // the STALE comes from an open PR: "still valid" answers it; supersede and retire would change
+  // main before the PR merges, so they only appear once the decision is stale on main
+  await expect(page.getByRole("button", { name: "Still valid" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retire" })).toHaveCount(0);
+  await expect(page.getByText("Supersede", { exact: true })).toHaveCount(0);
   // both open flags on this pin are listed, the UNDO from PR #1 too
   await expect(page.getByTestId("open-flags")).toContainText("PR #1");
   await expect(page.getByTestId("open-flags")).toContainText("PR #2");

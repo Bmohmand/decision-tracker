@@ -31,7 +31,9 @@ PRS = [
 
 def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str = "bash") -> Store:
     script = (ROOT / "scripts" / "make_demo_repo.sh").as_posix()
-    subprocess.run([bash, script, demo.as_posix()], check=True, capture_output=True)
+    proc = subprocess.run([bash, script, demo.as_posix()], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"make_demo_repo.sh failed:\n{proc.stderr}")
     store = Store(db_url)
     decisions = pipeline.scan(demo)
     store.append_event(repo, "scan", {"path": str(demo), "found": len(decisions)})
@@ -46,7 +48,8 @@ def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str = "bash
     head = git.resolve(demo, "main")
     kind, params = parse_check("dependency:botocore<1.31")
     result = ac.evaluate(kind, params, git.GitTree(demo, head))
-    assert result.value is ac.Truth.TRUE, result.detail  # must be true where it is pinned
+    if result.value is not ac.Truth.TRUE:  # must be true where it is pinned
+        raise RuntimeError(f"botocore<1.31 is not true on the demo main: {result.detail}")
     store.add_assumption(
         pin.id,
         "botocore is below 1.31",

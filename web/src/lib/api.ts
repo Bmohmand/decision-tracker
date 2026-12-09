@@ -1,5 +1,7 @@
 // Typed reads from the decision-tracker API. The types come from docs/api/openapi.json
 // (`npm run gen:api`), so a contract change shows up here as a type error.
+import { cache } from "react";
+
 import type { components } from "./schema";
 
 type S = components["schemas"];
@@ -63,7 +65,8 @@ export const getStats = (repo: string) => get<RepoStats>(`/repos/${repo}/stats`)
 export const getTree = (repo: string) => get<TreeNode>(`/repos/${repo}/tree`);
 export const listDecisions = (repo: string, status?: Decision["status"]) =>
   get<Decision[]>(`/decisions?repo=${q(repo)}${status ? `&status=${status}` : ""}`);
-export const getFlags = (repo: string) => get<FlagRecord[]>(`/flags?repo=${q(repo)}`);
+// cached per request: the layout and the page both need the repo's flags
+export const getFlags = cache((repo: string) => get<FlagRecord[]>(`/flags?repo=${q(repo)}`));
 
 export async function getDecision(id: string): Promise<DecisionDetail | null> {
   try {

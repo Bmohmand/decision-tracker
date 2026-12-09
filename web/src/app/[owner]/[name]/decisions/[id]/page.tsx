@@ -214,7 +214,8 @@ export default async function DecisionPage({
     getFlags(repo),
     listDecisions(repo),
   ]);
-  if (!d) notFound();
+  // the id must belong to the repo in the URL, or its flags would silently not match
+  if (!d || !others.some((o) => o.id === id)) notFound();
 
   const mine = flags.filter((f) => f.decision.id === id && f.state === "open");
   const staleFlags = mine.filter((f) => f.kind === "stale");
@@ -222,7 +223,10 @@ export default async function DecisionPage({
   const onMain = d.status === "stale";
   const first = staleFlags[0];
   const kind = kindLabel(d.kind);
-  const replacements = others.filter((o) => o.id !== id);
+  // only live decisions can replace this one
+  const replacements = others.filter(
+    (o) => o.id !== id && (o.status === "approved" || o.status === "pending"),
+  );
 
   return (
     <>
@@ -265,7 +269,10 @@ export default async function DecisionPage({
               <button name="action" value="still_valid" className={buttonClass()}>
                 Still valid
               </button>
-              {replacements.length > 0 && (
+              {/* Supersede and retire change the decision on main right away, so they wait
+                  until the change that breaks it has merged. While only an open PR raises the
+                  STALE flag, "still valid" answers it and main stays as it is (spec 01). */}
+              {onMain && replacements.length > 0 && (
                 <details className="relative">
                   <summary className={`${buttonClass()} list-none`}>Supersede</summary>
                   <div className="absolute right-0 z-10 mt-1 flex w-80 gap-2 rounded-lg border border-line bg-card p-2 shadow">
@@ -276,7 +283,7 @@ export default async function DecisionPage({
                     >
                       {replacements.map((o) => (
                         <option key={o.id} value={o.id}>
-                          {o.snippet}
+                          {o.path}:{o.line} · {o.snippet}
                         </option>
                       ))}
                     </select>
@@ -286,9 +293,11 @@ export default async function DecisionPage({
                   </div>
                 </details>
               )}
-              <button name="action" value="retire" className={buttonClass()}>
-                Retire
-              </button>
+              {onMain && (
+                <button name="action" value="retire" className={buttonClass()}>
+                  Retire
+                </button>
+              )}
             </form>
           }
         >
@@ -296,11 +305,16 @@ export default async function DecisionPage({
             <>Something it relied on is no longer true on main. Record what you decide here.</>
           ) : (
             <>
-              It relies on &quot;{first.assumption?.statement}&quot;.{" "}
+              {first.assumption ? (
+                <>It relies on &quot;{first.assumption.statement}&quot;. </>
+              ) : (
+                <>Something it relies on changes. </>
+              )}
               <Link href={`/${repo}/inbox`}>PR #{first.pr_number}</Link> (open) makes that false,
               so the reason may be gone. The decision&apos;s own line is untouched, which is why
-              no one would have noticed. Removing it belongs in that PR. Here you record the
-              answer.
+              no one would have noticed. Removing it belongs in that PR; once it merges you can
+              supersede or retire the decision here. &quot;Still valid&quot; records that it is
+              still needed and closes the flag.
             </>
           )}
         </StaleBanner>

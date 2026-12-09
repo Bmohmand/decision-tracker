@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-import { getFlags } from "@/lib/api";
+import { getFlags, listDecisions } from "@/lib/api";
 
 export default async function RepoLayout({
   children,
@@ -12,8 +12,12 @@ export default async function RepoLayout({
 }) {
   const { owner, name } = await params;
   const repo = `${owner}/${name}`;
-  const flags = await getFlags(repo);
-  const stale = flags.filter((f) => f.kind === "stale" && f.state === "open").length;
+  const [flags, onMain] = await Promise.all([getFlags(repo), listDecisions(repo, "stale")]);
+  // decisions that need an answer: stale on main, or flagged STALE by an open PR (once each)
+  const stale = new Set([
+    ...onMain.map((d) => d.id),
+    ...flags.filter((f) => f.kind === "stale" && f.state === "open").map((f) => f.decision.id),
+  ]).size;
   return (
     <>
       <header className="flex items-center gap-6 border-b border-line bg-card px-6 py-3">
@@ -29,7 +33,7 @@ export default async function RepoLayout({
             {stale > 0 && (
               <span
                 data-testid="inbox-count"
-                title={`${stale} open STALE ${stale === 1 ? "flag" : "flags"}`}
+                title={`${stale} stale ${stale === 1 ? "decision" : "decisions"} to answer`}
                 className="ml-1 rounded-full bg-stale px-1.5 text-xs font-bold text-white"
               >
                 {stale}

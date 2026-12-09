@@ -26,8 +26,14 @@ export default defineConfig({
     },
     {
       command: "npm run build && npm run start -- -p 3123",
-      url: `${API.replace("8123", "3123")}/acme/payments`,
-      env: { ...env, NEXT_PUBLIC_API_URL: API, DT_DASHBOARD_LOGIN: "e2e" },
+      url: `${WEB}/acme/payments`,
+      env: {
+        ...env,
+        NEXT_PUBLIC_API_URL: API,
+        DT_DASHBOARD_LOGIN: "e2e",
+        // a production build refuses shared-login writes unless this is set (actions.ts)
+        DT_DASHBOARD_ALLOW_SHARED_LOGIN: "1",
+      },
       reuseExistingServer: false,
       timeout: 180_000,
     },
