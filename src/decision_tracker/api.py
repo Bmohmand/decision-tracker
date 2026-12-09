@@ -1,4 +1,6 @@
-"""FastAPI entry point. Endpoints follow the tech spec's API design."""
+"""FastAPI entry point. The contract the dashboard (#39) and the Action (#34) build on is frozen
+in docs/api/openapi.json (#33); `make openapi` regenerates it and a test fails if they drift.
+Changing a route or a response shape after that needs a `needs-decision` issue."""
 
 from __future__ import annotations
 
@@ -6,18 +8,46 @@ import hashlib
 import hmac
 import os
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
 
 from decision_tracker import pipeline, view
-from decision_tracker.models import Approval, Decision, Level
+from decision_tracker.models import (
+    Approval,
+    Assumption,
+    Decision,
+    DecisionStatus,
+    EventRecord,
+    FlagRecord,
+    FlagState,
+    Level,
+)
 from decision_tracker.store import Store
 
 app = FastAPI(title="decision-tracker", version="0.1.0a1")
+# the dashboard's origin(s), comma-separated, e.g. https://dt.vercel.app,http://localhost:3000
+_origins = [o.strip() for o in os.environ.get("DT_CORS_ORIGINS", "").split(",") if o.strip()]
+if _origins:
+    app.add_middleware(
+        CORSMiddleware, allow_origins=_origins, allow_methods=["GET", "POST"], allow_headers=["*"]
+    )
 _store: Store | None = None
+_bearer = HTTPBearer(auto_error=False)
+
+
+def require_token(
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> None:
+    """Write routes need `Authorization: Bearer $DT_API_TOKEN` when that env var is set (the
+    deployed API, #43). Unset (local dev, tests): open. Reads are always open."""
+    token = os.environ.get("DT_API_TOKEN")
+    if token and (creds is None or not hmac.compare_digest(creds.credentials, token)):
+        raise HTTPException(401, "missing or wrong API token")
 
 
 def store() -> Store:
@@ -42,7 +72,8 @@ def _verify(secret: str, body: bytes, signature: str | None) -> bool:
     return hmac.compare_digest(expected, signature)
 
 
-@app.post("/webhooks/github", status_code=202)
+# not part of the frozen contract: the Action (#34) replaced the GitHub App for now
+@app.post("/webhooks/github", status_code=202, include_in_schema=False)
 async def github_webhook(
     request: Request,
     x_github_event: str = Header(default="unknown"),
@@ -66,8 +97,15 @@ class ScanRequest(BaseModel):
     path: str  # alpha: local checkout path. Later: clone through the GitHub App.
 
 
-@app.post("/repos/{owner}/{name}/scan")
-def scan_repo(owner: str, name: str, req: ScanRequest) -> dict[str, Any]:
+class ScanResult(BaseModel):
+    repo: str
+    found: int
+    with_reason: int
+    with_check: int
+
+
+@app.post("/repos/{owner}/{name}/scan", dependencies=[Depends(require_token)])
+def scan_repo(owner: str, name: str, req: ScanRequest) -> ScanResult:
     repo = f"{owner}/{name}"
     root = Path(req.path)
     if not (root / ".git").exists():
@@ -75,48 +113,155 @@ def scan_repo(owner: str, name: str, req: ScanRequest) -> dict[str, Any]:
     decisions = pipeline.scan(root)
     store().append_event(repo, "scan", {"path": str(root), "found": len(decisions)})
     store().upsert_decisions(repo, decisions)
-    return {
-        "repo": repo,
-        "found": len(decisions),
-        "with_reason": sum(1 for d in decisions if d.reason),
-        "with_check": sum(1 for d in decisions if d.check),
-    }
+    return ScanResult(
+        repo=repo,
+        found=len(decisions),
+        with_reason=sum(1 for d in decisions if d.reason),
+        with_check=sum(1 for d in decisions if d.check),
+    )
+
+
+# --- repos ------------------------------------------------------------------
+
+
+class RepoSummary(BaseModel):
+    full_name: str
+
+
+@app.get("/repos")
+def list_repos() -> list[RepoSummary]:
+    return [RepoSummary(full_name=n) for n in store().list_repos()]
+
+
+class DecisionSummary(BaseModel):
+    """A tree row: enough to judge a decision without opening it (#38 critique 3)."""
+
+    id: str
+    kind: str
+    line: int
+    snippet: str
+    symbol: str | None
+    reason: str | None
+    origin: str | None
+    status: DecisionStatus
+
+
+class TreeNode(BaseModel):
+    name: str
+    path: str
+    count: int
+    stale: int
+    decisions: list[DecisionSummary]
+    children: dict[str, TreeNode]
+
+
+def _node(raw: dict[str, Any], by_id: dict[str, Decision]) -> TreeNode:
+    children = {k: _node(v, by_id) for k, v in raw["children"].items()}
+    rows = [by_id[i] for i in raw["decisions"]]
+    return TreeNode(
+        name=raw["name"],
+        path=raw["path"],
+        count=raw["count"],
+        stale=sum(1 for d in rows if d.status == "stale") + sum(c.stale for c in children.values()),
+        decisions=[
+            DecisionSummary(
+                id=d.id,
+                kind=d.kind.value,
+                line=d.line,
+                snippet=d.snippet,
+                symbol=d.symbol,
+                reason=d.reason,
+                origin=d.origin,
+                status=d.status,
+            )
+            for d in sorted(rows, key=lambda d: d.line)
+        ],
+        children=children,
+    )
+
+
+@app.get("/repos/{owner}/{name}/tree")
+def tree(owner: str, name: str) -> TreeNode:
+    ds = store().list_decisions(f"{owner}/{name}")
+    return _node(pipeline.build_tree(ds), {d.id: d for d in ds})
+
+
+class AssumptionCounts(BaseModel):
+    holding: int  # approved, true at its latest evaluation
+    broken: int  # approved, false
+    unknown: int  # approved, unknown or never evaluated (prose only)
+    pending: int  # proposed by an agent/LLM, not counted above
+
+
+class FlagCounts(BaseModel):
+    undo: int
+    stale: int
+
+
+class RepoStats(BaseModel):
+    decisions: int
+    with_reason: int
+    by_kind: dict[str, int]
+    by_status: dict[str, int]
+    assumptions: AssumptionCounts
+    open_flags: FlagCounts
+
+
+@app.get("/repos/{owner}/{name}/stats")
+def stats(owner: str, name: str) -> RepoStats:
+    return RepoStats.model_validate(store().stats(f"{owner}/{name}"))
 
 
 # --- decisions --------------------------------------------------------------
 
 
 @app.get("/decisions")
-def list_decisions(path: str | None = None, symbol: str | None = None) -> list[Decision]:
-    ds = store().list_decisions()
+def list_decisions(
+    repo: str | None = None,
+    path: str | None = None,
+    symbol: str | None = None,
+    status: DecisionStatus | None = None,
+) -> list[Decision]:
+    """`repo` is owner/name. With `path`: decisions at that file (or function, with `symbol`)
+    and every level above it, i.e. repo-level ones too."""
+    ds = store().list_decisions(repo)
+    if status is not None:
+        ds = [d for d in ds if d.status == status]
     if path is None:
         return ds
-    # this level and above: same file (optionally same function) + repo-level
-    out = []
-    for d in ds:
-        if d.level is Level.REPO:
-            out.append(d)
-        elif d.path == path and (symbol is None or d.symbol in (None, symbol)):
-            out.append(d)
-    return out
+    return [
+        d
+        for d in ds
+        if d.level is Level.REPO
+        or (d.path == path and (symbol is None or d.symbol in (None, symbol)))
+    ]
+
+
+class DecisionDetail(Decision):
+    assumptions: list[Assumption]  # each with its latest evaluation
+    events: list[EventRecord]  # history, oldest first
 
 
 @app.get("/decisions/{decision_id}")
-def get_decision(decision_id: str) -> Decision:
+def get_decision(decision_id: str) -> DecisionDetail:
     d = store().get(decision_id)
     if not d:
         raise HTTPException(404, "no such decision")
-    return d
+    return DecisionDetail(
+        **d.model_dump(),
+        assumptions=store().list_assumptions(decision_id),
+        events=store().decision_events(decision_id),
+    )
 
 
 class ApproveRequest(BaseModel):
+    # TODO(#43 follow-up): take the login from GitHub OAuth, not the body (hard rule 2)
     login: str
     approve: bool = True
 
 
-@app.post("/decisions/{decision_id}/approve")
+@app.post("/decisions/{decision_id}/approve", dependencies=[Depends(require_token)])
 def approve(decision_id: str, req: ApproveRequest) -> Decision:
-    # TODO(backlog): login must come from GitHub OAuth / the PR comment author, not the body
     d = store().set_approval(
         decision_id, req.login, Approval.APPROVED if req.approve else Approval.REJECTED
     )
@@ -125,14 +270,71 @@ def approve(decision_id: str, req: ApproveRequest) -> Decision:
     return d
 
 
-@app.get("/repos/{owner}/{name}/tree")
-def tree(owner: str, name: str) -> dict[str, Any]:
-    return pipeline.build_tree(store().list_decisions(f"{owner}/{name}"))
+class ResolveRequest(BaseModel):
+    login: str
+    action: Literal["still_valid", "supersede", "retire"]
+    superseded_by: str | None = Field(default=None, description="required for supersede")
+
+
+@app.post("/decisions/{decision_id}/resolve", dependencies=[Depends(require_token)])
+def resolve(decision_id: str, req: ResolveRequest) -> Decision:
+    """Answer a stale decision (spec 01). Closes its open STALE flags."""
+    try:
+        d = store().resolve(decision_id, req.action, req.login, req.superseded_by)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if not d:
+        raise HTTPException(404, "no such decision")
+    return d
+
+
+# --- assumptions ------------------------------------------------------------
+# Pinning stays in `dt assume` / the Action: it has to evaluate the check at a commit, and the
+# deployed API has no checkout of the repo.
+
+
+@app.post("/assumptions/{assumption_id}/approve", dependencies=[Depends(require_token)])
+def review_assumption(assumption_id: int, req: ApproveRequest) -> Assumption:
+    """Approve or reject a pending (agent/LLM) assumption. Approved ones stay pending, and never
+    flag, until a push to main finds them true there (spec 01)."""
+    try:
+        a = store().review_assumption(assumption_id, req.login, req.approve)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    if not a:
+        raise HTTPException(404, "no such assumption")
+    return a
+
+
+# --- flags ------------------------------------------------------------------
+
+
+@app.get("/flags")
+def list_flags(repo: str | None = None, state: FlagState | None = None) -> list[FlagRecord]:
+    """Newest first. Written by the PR check (Store.record_flags, wired up in #34)."""
+    return store().list_flags(repo, state)
+
+
+class LoginRequest(BaseModel):
+    login: str
+
+
+@app.post("/flags/{flag_id}/dismiss", dependencies=[Depends(require_token)])
+def dismiss_flag(flag_id: int, req: LoginRequest) -> FlagRecord:
+    """Dismiss an open UNDO flag, e.g. an intended version bump. STALE flags are answered by
+    resolving the decision."""
+    try:
+        f = store().dismiss_flag(flag_id, req.login)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    if not f:
+        raise HTTPException(404, "no such flag")
+    return f
 
 
 # --- alpha web view ---------------------------------------------------------
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def index(path: str = "") -> str:
     return view.render_index(store().list_decisions(), path)
