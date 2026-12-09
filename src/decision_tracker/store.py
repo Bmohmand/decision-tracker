@@ -339,6 +339,39 @@ class Store:
             row.status = "pending"
             return True
 
+    def move_decision(self, old_id: str, new_id: str, commit: str) -> bool:
+        """The file was renamed on main, so the same line has a new id (ids include the path).
+        The new decision takes over the old one's status, approval, assumptions and open flags,
+        and the old one is closed as superseded by it. Event first."""
+        with self.session() as s, s.begin():
+            old, new = s.get(db.Decision, old_id), s.get(db.Decision, new_id)
+            if old is None or new is None or old_id == new_id:
+                return False
+            s.add(
+                db.Event(
+                    repo_id=old.repo_id,
+                    type="decision.moved",
+                    payload={
+                        "id": old_id,
+                        "superseded_by": new_id,
+                        "commit": commit,
+                        "from": old.scope_path,
+                        "to": new.scope_path,
+                        "status": old.status,
+                        "approved_by": old.approved_by,
+                    },
+                )
+            )
+            new.status, new.approved_by = old.status, old.approved_by
+            for a in s.scalars(select(db.Assumption).where(db.Assumption.decision_id == old_id)):
+                a.decision_id = new_id
+            for f in s.scalars(
+                select(db.Flag).where(db.Flag.decision_id == old_id, db.Flag.state == "open")
+            ):
+                f.decision_id = new_id
+            old.status = "superseded"
+            return True
+
     def answer_pr_stale(self, decision_id: str, pr_number: int, login: str) -> int:
         """ "Still valid" on a STALE flag that only an open PR raised: close that PR's STALE flags
         on this decision, by this login. The decision on main stays as it is (spec 02)."""
