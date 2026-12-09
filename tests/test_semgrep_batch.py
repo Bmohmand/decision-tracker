@@ -178,6 +178,133 @@ def test_one_process_per_tree_whatever_the_number_of_assumptions(
     assert len(fake.calls) == 3
 
 
+# ---------------------------------------------------------------- a batch that fails whole
+
+HOSTILE = "web/deep.js"
+
+
+class Whole:
+    """Stands in for Semgrep where one file hangs it: a run that stages `HOSTILE` fails with
+    `error` (after `seconds` on `now`), any other run answers like `Scripted`."""
+
+    def __init__(self, error: Exception, seconds: float = 0.0) -> None:
+        self.error, self.seconds, self.now = error, seconds, 0.0
+        self.calls: list[tuple[dict[str, Any], list[str]]] = []
+
+    def run(self, rule: Any, files: Any) -> sg.RunOutput:
+        ours = {r["id"]: r for r in rule["rules"] if not r["id"].startswith(sg.SEEN_ID)}
+        self.calls.append((ours, sorted(files)))
+        if HOSTILE in files:
+            self.now += self.seconds
+            raise self.error
+        hits = [(path, 2) for path, text in files.items() if "requests.get(" in text]
+        return output({r["id"]: hits for r in rule["rules"]}, sorted(files))
+
+
+def two() -> tuple[dict[int, dict[str, Any]], dict[str, str]]:
+    checks = {1: check("payments/*.py"), 2: check("web/*.js", language="javascript")}
+    return checks, {**files(), HOSTILE: "fetch(1)\n"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        sg.SemgrepUnavailable("semgrep timed out after 30 s"),
+        sg.SemgrepUnavailable("semgrep check skipped: 'web/App.js' clashes with another file here"),
+        OSError("no space left"),
+    ],
+)
+def test_a_batch_that_fails_as_a_whole_is_run_again_rule_by_rule(error: Exception) -> None:
+    checks, tree_files = two()
+    tree = MemoryTree(tree_files)
+    fake = Whole(error)
+    got = sg.evaluate_many(checks, tree, fake)
+    # the rule with nothing to do with the failure has its answer; only the other is unknown
+    assert got[1] == sg.evaluate(checks[1], MemoryTree(tree_files), Whole(error))
+    assert got[1].value is Truth.FALSE and "payments/client.py:2" in got[1].detail
+    assert got[2].value is Truth.UNKNOWN and str(error) in got[2].detail
+    # the batch, then each rule alone: only its own files staged, and no `paths` needed
+    assert [(sorted(rules), staged) for rules, staged in fake.calls] == [
+        (["dt-a1", "dt-a2"], ["payments/client.py", "web/app.js", HOSTILE]),
+        (["dt-a1"], ["payments/client.py"]),
+        (["dt-a2"], ["web/app.js", HOSTILE]),
+    ]
+    assert all("paths" not in rule for rules, _ in fake.calls[1:] for rule in rules.values())
+    # the tree keeps the final per-rule results: no run for a second caller
+    assert sg.evaluate_many(checks, tree, fake) == got and len(fake.calls) == 3
+
+
+def test_an_error_exit_costs_only_the_rule_it_names() -> None:
+    checks, tree_files = two()
+    del tree_files[HOSTILE]
+    doc = json.loads(output({1: [("payments/client.py", 2)]}, sorted(tree_files)).stdout)
+    doc["errors"] = [{"code": 2, "level": "error", "type": "Rule parse error", "rule_id": "dt-a2"}]
+
+    class Rejects(Whole):
+        def run(self, rule: Any, files: Any) -> sg.RunOutput:
+            out = super().run(rule, files)
+            return sg.RunOutput(2, json.dumps(doc)) if "dt-a2" in self.calls[-1][0] else out
+
+    fake = Rejects(sg.SemgrepUnavailable("unused"))
+    got = sg.evaluate_many(checks, MemoryTree(tree_files), fake)
+    assert got[1].value is Truth.FALSE and "semgrep matched at" in got[1].detail
+    assert got[2].value is Truth.UNKNOWN and "Rule parse error" in got[2].detail
+    # an error exit is no answer for rule 1 either, so it ran again alone; rule 2 has its reason
+    assert [sorted(rules) for rules, _ in fake.calls] == [["dt-a1", "dt-a2"], ["dt-a1"]]
+    # an error exit that names nothing: every rule again
+    for stdout in ("", json.dumps({"results": [], "errors": [], "paths": {"scanned": []}})):
+        fake = sg.FakeRunner(sg.RunOutput(2, stdout))
+        got = sg.evaluate_many(checks, MemoryTree(tree_files), fake)
+        assert {r.value for r in got.values()} == {Truth.UNKNOWN} and len(fake.calls) == 3
+
+
+def test_semgrep_missing_is_not_tried_again_per_rule() -> None:
+    checks, tree_files = two()
+    fake = sg.FakeRunner(sg.SemgrepMissing("semgrep is not installed"))
+    got = sg.evaluate_many(checks, MemoryTree(tree_files), fake)
+    assert {(r.value, r.detail) for r in got.values()} == {
+        (Truth.UNKNOWN, "semgrep is not installed")
+    }
+    assert len(fake.calls) == 1
+
+
+def test_the_rule_by_rule_runs_stop_at_four_timeouts_per_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = Whole(
+        sg.SemgrepUnavailable("semgrep timed out after 30 s"), seconds=sg.DEFAULT_TIMEOUT_S
+    )
+    monkeypatch.setattr(sg, "clock", lambda: fake.now)
+    tree = MemoryTree({**files(), HOSTILE: "fetch(1)\n"})
+    # every rule covers the file that hangs Semgrep: the worst a PR can do
+    checks = {
+        i: {**check("web/*.js", language="javascript"), "pattern": f"f({i})"} for i in range(9)
+    }
+    got = sg.evaluate_many(checks, tree, fake)
+    assert sg.FALLBACK_TIMEOUTS == 4 and len(fake.calls) == 1 + 4
+    assert fake.now == sg.DEFAULT_TIMEOUT_S * (1 + sg.FALLBACK_TIMEOUTS)
+    assert {r.value for r in got.values()} == {Truth.UNKNOWN}
+    assert [got[i].detail for i in (0, 3)] == ["semgrep timed out after 30 s"] * 2
+    for i in range(4, 9):
+        assert got[i].detail == (
+            "not checked: the batch run failed (semgrep timed out after 30 s) and the 120 s "
+            "for running its rules one by one ran out"
+        )
+    # the budget is the tree's: a later batch there that fails too starts no rule-by-rule runs
+    late = {i: {**checks[0], "pattern": f"g({i})"} for i in (20, 21)}
+    assert {r.value for r in sg.evaluate_many(late, tree, fake).values()} == {Truth.UNKNOWN}
+    assert len(fake.calls) == 1 + 4 + 1
+
+    # a runner with its own timeout is budgeted by it
+    class Quick(Whole):
+        timeout = 2.0
+
+    quick = Quick(sg.SemgrepUnavailable("semgrep timed out after 2 s"), seconds=2.0)
+    monkeypatch.setattr(sg, "clock", lambda: quick.now)
+    sg.evaluate_many(checks, MemoryTree({**files(), HOSTILE: "fetch(1)\n"}), quick)
+    assert len(quick.calls) == 1 + 4 and quick.now == 10.0
+
+
 # ---------------------------------------------------------------- the funnel and the sync
 
 
@@ -355,6 +482,81 @@ def test_the_funnel_and_the_sync_start_one_run_per_tree(
     assert result.promoted == [pending.id] and [s.decision.id for s in result.stale] == [hack.id]
 
 
+def _other_repo(store: Store, hack: Any, params: dict[str, Any]) -> Any:
+    """A second repo in the same database, with one approved semgrep assumption of its own."""
+    theirs = hack.model_copy(update={"id": "0ther0000001", "path": "billing/job.py"})
+    store.upsert_decisions("acme/other", [theirs])
+    return _pin(store, theirs.id, "theirs", CheckKind.SEMGREP, params)
+
+
+def test_the_sync_and_the_funnel_leave_other_repos_checks_alone(
+    world, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work, store, url, hack, a, _ = world
+    fake = Scripted()
+    monkeypatch.setattr(sg, "runner", fake)
+    # same database, another repo: a rule over the same files, and one over everything
+    theirs = [
+        _other_repo(store, hack, check("payments/**/*.py", "present")),
+        _pin(store, "0ther0000001", "theirs too", CheckKind.SEMGREP, check("**/*.py")),
+    ]
+    main_sync.sync(store, work, REPO, "main")
+    _git(work, "checkout", "-q", "main")
+    _git(work, "merge", "-q", "--no-ff", "-m", "Merge pr/status", "pr/status")
+    result = main_sync.sync(store, work, REPO, "main", merged={5: "pr/status"}, sender="NoahSabb")
+    assert [s.assumption.id for s in result.stale] == [a.id]
+    # steps 3 and 4, at both commits: only this repo's rule ever reached Semgrep
+    assert fake.calls and {rule for call in fake.calls for rule in call} == {sg.rule_id(a.id)}
+    rows = {x.id: x for x in store.list_assumptions()}
+    assert [rows[t.id].value for t in theirs] == [None, None]  # and nothing was saved for theirs
+    # the PR check is handed every assumption in the database and picks this repo's too
+    fake.calls.clear()
+    report = pipeline.check_pr(
+        work, store.list_decisions(REPO), "main~1", "pr/status", list(rows.values())
+    )
+    assert {rule for call in fake.calls for rule in call} == {sg.rule_id(a.id)}
+    assert [f.assumption.id for f in report.stale] == [a.id]
+    # dt check-kinds reports the given repo's kinds only
+    _pin(store, "0ther0000001", "theirs", CheckKind.SYMBOL, {"file": CLIENT, "qualname": "refund"})
+    capsys.readouterr()
+    assert cli.main(["--db", url, "check-kinds", str(work)]) == 0
+    assert capsys.readouterr().out == "semgrep\n"
+    monkeypatch.setenv("DT_REPO_ID", "acme/other")
+    assert cli.main(["--db", url, "check-kinds", str(work)]) == 0
+    assert capsys.readouterr().out == "semgrep\nsymbol\n"
+
+
+def test_a_check_with_no_answer_and_no_flag_is_counted_in_the_footer(
+    world, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work, store, url, hack, _, _ = world
+    fake = Scripted()
+    monkeypatch.setattr(sg, "runner", fake)
+    argv = ["--db", url, "check", str(work), "--base", "main", "--head", "pr/status", "--pr", "5"]
+    line = "check(s) on the code this PR touches could not be evaluated"
+    capsys.readouterr()
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "STALE" in out and line not in out and "unknown" not in out  # nothing unknown: as before
+    # a second check the PR touches, and Semgrep goes missing: one flag waits, one check is silent
+    _pin(store, hack.id, "no bare GET", CheckKind.SEMGREP, check("payments/*.py"))
+    fake.down = True
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "1 STALE flag(s) raised earlier" in out and f"_1 {line}" in out
+    assert out.count(line) == 1 and "**STALE" not in out
+    assert [(f.kind, f.state) for f in store.list_flags(REPO, pr_number=5)] == [("stale", "open")]
+    # the same on a PR with no flag at all, and for a staged change
+    assert cli.main([*argv[:-1], "6"]) == 0
+    out = capsys.readouterr().out
+    assert f"_2 {line}" in out and "raised earlier" not in out
+    assert store.list_flags(REPO, pr_number=6) == []
+    (work / CLIENT).write_text((work / CLIENT).read_text(encoding="utf-8") + "# x\n", "utf-8")
+    _git(work, "add", "-A")
+    assert cli.main(["--db", url, "check", str(work), "--staged"]) == 0
+    assert "_2 check(s) on the code this commit touches could not be" in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------- dt check-kinds + the Action
 
 
@@ -482,3 +684,53 @@ def test_real_semgrep_a_get_without_a_timeout_gives_one_stale_flag(
     assert [f.state for f in store.record_flags(REPO, 5, report) if f.kind == "stale"] == [
         "resolved"
     ]
+
+
+def _real(monkeypatch: pytest.MonkeyPatch, timeout: float = sg.DEFAULT_TIMEOUT_S) -> Counting:
+    monkeypatch.delenv("DT_SEMGREP_BIN", raising=False)
+    return Counting(timeout=timeout)
+
+
+BARE_GET = "import requests\nrequests.get(u)\n"
+
+
+@pytest.mark.semgrep
+@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+def test_real_semgrep_a_file_that_hangs_one_rule_leaves_the_other_its_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = _real(monkeypatch, timeout=10.0)
+    deep = "fetch(" * 3500 + "1" + ")" * 3500 + ";\n"
+    tree = MemoryTree({"a/x.py": BARE_GET, "b/y.js": deep})
+    checks = {
+        1: check("a/*.py"),
+        2: {**check("b/*.js", "present", "javascript"), "pattern": "fetch(...)"},
+    }
+    got = sg.evaluate_many(checks, tree, real)
+    assert (got[1].value, got[1].detail) == (
+        Truth.FALSE,
+        "semgrep matched at a/x.py:2 (expect absent)",
+    )
+    assert (got[2].value, got[2].detail) == (Truth.UNKNOWN, "semgrep timed out after 10 s")
+    assert real.runs == 3  # the batch, then each rule alone
+
+
+@pytest.mark.semgrep
+@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+def test_real_semgrep_a_rejected_rule_or_a_file_clash_costs_only_its_own_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = _real(monkeypatch)
+    answer = (Truth.FALSE, "semgrep matched at a/x.py:2 (expect absent)")
+    # a pattern Semgrep rejects (exit 2)
+    tree = MemoryTree({"a/x.py": BARE_GET, "b/y.py": "x = 1\n"})
+    got = sg.evaluate_many(
+        {1: check("a/*.py"), 2: {**check("b/*.py"), "pattern": "def ((("}}, tree, real
+    )
+    assert (got[1].value, got[1].detail) == answer
+    assert got[2].value is Truth.UNKNOWN and "Rule parse error" in got[2].detail
+    # two files of rule 2 that are one file on a case-insensitive filesystem
+    tree = MemoryTree({"a/x.py": BARE_GET, "b/Y.py": "x = 1\n", "b/y.py": "x = 1\n"})
+    got = sg.evaluate_many({1: check("a/*.py"), 2: check("b/*.py")}, tree, real)
+    assert (got[1].value, got[1].detail) == answer
+    assert got[2].value is Truth.TRUE or "clashes with another file" in got[2].detail

@@ -203,7 +203,10 @@ def sync(
     # step 3: promote human-approved pending assumptions that hold on main and belong here
     heads = set(merged.values())
     tree_to = git.GitTree(repo, to)
-    rows = store.list_assumptions()
+    # this repo's assumptions only: the database may hold other repos, and their checks must
+    # neither run on this repo's files nor share a Semgrep run with ours
+    here = {d.id for d in store.list_decisions(repo_id)}
+    rows = [a for a in store.list_assumptions() if a.decision_id in here]
     promotable = [
         a
         for a in rows

@@ -90,6 +90,11 @@ small `SemgrepRunner` Protocol so tests can fake it):
    - **Per-rule failure.** A parse error is attributed by path: only rules whose globs cover the
      failing file become unknown. The file cap is counted per rule too, so one rule with broad
      globs can't make every other rule unknown.
+   - **A run that fails as a whole falls back to one run per rule.** A timeout, an error exit
+     that doesn't name the rule, no output, or files that can't be staged together are no
+     answer for any rule of the batch. Each rule is then run on its own (its own files, its own
+     timeout), so one bad rule or one hostile file leaves the other checks their answers. The
+     fallback takes at most 4 timeouts per tree; rules not reached by then are unknown.
    - **One run per tree, even across callers.** `main_sync` evaluates at `to` twice (promotion
      in step 3, the funnel in step 4). A per-tree result cache shares one Semgrep run between
      them.

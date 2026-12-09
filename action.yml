@@ -108,7 +108,11 @@ runs:
         fi
 
     # its own step, without the database URL or a token: pip runs code from the packages it
-    # installs. The package is this action's own (ACTION_PATH), never the PR's
+    # installs. The package is the one at ACTION_PATH; with `uses: ./` that is the checkout
+    # itself, so in pull_request mode it is the PR's code. What this step does guarantee is that
+    # Python never loads a module from the checkout by accident: it runs from a neutral
+    # directory, in isolated mode (-I: no current directory, no user site, no PYTHON* variables
+    # on sys.path), so a `pip.py` at the root of a PR can't stand in for pip
     - name: Install Semgrep for the semgrep checks
       if: steps.guard.outputs.run == 'true' && steps.kinds.outputs.semgrep == 'true'
       shell: bash
@@ -117,7 +121,8 @@ runs:
       run: |
         # never fails the job: without Semgrep these checks are unknown, and unknown neither
         # raises a flag nor closes one
-        if python -m pip install --quiet "${ACTION_PATH}[semgrep]"; then
+        cd "$RUNNER_TEMP" || cd /
+        if python -I -m pip install --quiet "${ACTION_PATH}[semgrep]"; then
           echo "Installed Semgrep for this repo's semgrep checks."
         else
           echo "::warning title=decision-tracker::Semgrep could not be installed; this repo's semgrep checks are unknown in this run."

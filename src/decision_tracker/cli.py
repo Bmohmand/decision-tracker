@@ -70,6 +70,16 @@ def _scan(store: Store, repo: str, root: Path, args: argparse.Namespace, label: 
     return 0
 
 
+def _say_unknown(count: int, subject: str) -> None:
+    """One footer line for the checks that gave no answer and have no flag: unknown never
+    flags, but it must not read as "fine" either."""
+    if count:
+        print(
+            f"\n_{count} check(s) on the code {subject} touches could not be evaluated "
+            "(no answer right now), so nothing is flagged for them._"
+        )
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     root = Path(args.path)
     store = Store(args.db)
@@ -92,9 +102,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             return 2
         report = pipeline.check_tree(root, known, tree, changed, assumptions)
         print(pipeline.render_comment(report, subject="this commit"))
+        _say_unknown(len(report.unknown), "this commit")
     else:
         report = pipeline.check_pr(root, known, args.base, args.head, assumptions)
         answered = kept = 0
+        silent = len(report.unknown)
         if args.pr is not None:
             saved = store.record_flags(_repo_name(root), args.pr, report, pr_title=args.pr_title)
             # a flag a human answered (still valid, dismissed) isn't shown again
@@ -107,14 +119,16 @@ def cmd_check(args: argparse.Namespace) -> int:
             report.broken = [f for f in report.broken if ("undo", f.decision.id) not in done]
             report.stale = [f for f in report.stale if ("stale", f.decision.id) not in done]
             answered = before - len(report.broken) - len(report.stale)
-            kept = sum(
-                1
+            waiting = {
+                f.assumption.id
                 for f in saved
                 if f.kind == "stale"
                 and f.state == "open"
                 and f.assumption is not None
                 and f.assumption.id in report.unknown
-            )
+            }
+            kept = len(waiting)
+            silent = len(set(report.unknown) - waiting)
         print(pipeline.render_comment(report))
         if answered:
             print(f"\n_{answered} flag(s) on this PR already answered by a person._")
@@ -123,6 +137,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 f"\n_{kept} STALE flag(s) raised earlier on this PR could not be checked again "
                 "(the check has no answer right now), so they stay open._"
             )
+        _say_unknown(silent, "this PR")
     if args.counts:
         counts = {
             "undo": len(report.broken),
