@@ -42,6 +42,14 @@ def test_seed_tells_the_demo_story(tmp_path: Path):
     assert (edge.check_type, edge.status, edge.value) == ("decision", "approved", "true")
     [(found, dependent)] = store.dependents_of(edge.check_params["decision_id"])
     assert (found.id, dependent.id) == (edge.id, api_pin.id)
+    # and one edge an agent proposed, still pending
+    [hack] = [d for d in store.list_decisions(repo) if d.snippet.startswith("# HACK:")]
+    [proposal] = store.list_assumptions(hack.id)
+    assert (proposal.check_type, proposal.status, proposal.provenance) == (
+        "decision",
+        "pending",
+        "agent",
+    )
 
 
 def test_merging_pr_2_makes_the_pin_stale_on_main(tmp_path: Path):

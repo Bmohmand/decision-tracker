@@ -39,7 +39,9 @@ test("decision: an edge is listed on both ends and links across", async ({ page 
   await expect(reliesOn).toHaveCount(1);
   await expect(reliesOn).toContainText("fastapi==0.115.0");
   await expect(reliesOn).toContainText("requirements.txt");
+  // the badge is the fastapi pin's own status; the edge is approved, so nothing marks it
   await expect(reliesOn).toContainText("pending");
+  await expect(reliesOn).not.toContainText("pending approval");
   // nothing relies on this one, so that list is not rendered at all
   await expect(page.getByTestId("relied-on-by")).toHaveCount(0);
   await expect(page.getByText("Relied on by")).toHaveCount(0);
@@ -50,11 +52,32 @@ test("decision: an edge is listed on both ends and links across", async ({ page 
   await expect(reliedOnBy).toHaveCount(1);
   await expect(reliedOnBy).toContainText("starlette<0.39");
   await expect(reliedOnBy).toContainText("services/api/requirements.txt");
-  await expect(reliedOnBy).toContainText("approved");
+  // the badge is the starlette pin's status (found by the scan, not approved yet)
+  await expect(reliedOnBy).toContainText("pending");
+  await expect(reliedOnBy).not.toContainText("pending approval");
   await expect(page.getByTestId("relies-on")).toHaveCount(0);
 
   await reliedOnBy.getByRole("link").click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("starlette<0.39");
+});
+
+test("decision: an edge an agent proposed is marked pending approval on both ends", async ({
+  page,
+}) => {
+  await page.goto("/acme/payments");
+  await page.getByTestId("decision-row").filter({ hasText: "HACK" }).click();
+  const reliesOn = page.getByTestId("relies-on").getByRole("listitem");
+  await expect(reliesOn).toHaveCount(1);
+  await expect(reliesOn).toContainText("RETRY_TIMEOUT_S = 37");
+  await expect(reliesOn).toContainText("payments/client.py");
+  await expect(reliesOn).toContainText("pending approval");
+
+  await reliesOn.getByRole("link").click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("RETRY_TIMEOUT_S = 37");
+  const reliedOnBy = page.getByTestId("relied-on-by").getByRole("listitem");
+  await expect(reliedOnBy).toHaveCount(1);
+  await expect(reliedOnBy).toContainText("HACK");
+  await expect(reliedOnBy).toContainText("pending approval");
 });
 
 test("decision: an unknown id is a 404", async ({ page }) => {
