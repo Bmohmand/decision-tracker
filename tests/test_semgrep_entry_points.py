@@ -211,6 +211,86 @@ def test_slash_usage_reply_lists_the_kind_and_the_quoting(world) -> None:
     assert "semgrep" in reply.message and "single quotes" in reply.message
 
 
+SYMBOL = {"file": "payments/client.py", "qualname": "charge"}
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        '"symbol:' + json.dumps(SYMBOL).replace('"', '\\"') + '"',  # double quotes, inner escaped
+        "symbol:" + json.dumps(SYMBOL).replace('"', '\\"').replace(" ", ""),  # no quotes at all
+        "'symbol:" + json.dumps(SYMBOL) + "'",
+    ],
+)
+def test_slash_assume_takes_json_that_survived_shlex_in_any_quoting(world, check) -> None:
+    store, _, repo, pin = world
+    reply = slash(store, repo, f'/assume {pin} "charge exists" --check {check}')
+    assert reply.ok, reply.message
+    [a] = store.list_assumptions(pin)
+    assert (a.check_type, a.check_params, a.value) == ("symbol", SYMBOL, "true")
+
+
+def test_slash_assume_single_quoted_bad_json_is_a_bad_check_not_a_quoting_error(world) -> None:
+    store, _, repo, pin = world
+    reply = slash(store, repo, f"/assume {pin} \"x\" --check 'semgrep:{{language: python}}'")
+    assert not reply.ok and reply.message.startswith("Bad check: the params are not valid JSON")
+    reply = slash(store, repo, f"/assume {pin} \"x\" --check 'symbol:{json.dumps(SYMBOL)}' extra")
+    assert not reply.ok and reply.message.startswith(
+        "Commands:"
+    )  # a whole check, then a stray word
+
+
+@pytest.mark.parametrize("depth", [2_000, 30_000])
+def test_deeply_nested_json_is_a_bad_check_everywhere(world, fake, capsys, depth: int) -> None:
+    store, url, repo, pin = world
+    runner = fake(output())
+    deep = 'semgrep:{"a":' + "[" * depth + "]" * depth + "}"
+    assert len(deep) < 65_000
+    with pytest.raises(ValueError):
+        cli.parse_check(deep)
+    assert dt_assume(url, repo, pin, deep) == 2
+    assert "Bad --check" in capsys.readouterr().err
+    reply = slash(store, repo, f"/assume {pin} \"x\" --check '{deep}'")
+    assert not reply.ok and reply.message.startswith("Bad check: ")
+    assert store.list_assumptions(pin) == [] and runner.calls == []
+
+
+def test_mcp_deeply_nested_json_is_a_bad_check(world, mcp) -> None:
+    _, _, _, pin = world
+    deep = 'semgrep:{"a":' + "[" * 30_000 + "]" * 30_000 + "}"
+    assert mcp.propose_assumption(pin, "x", deep)["error"].startswith("bad check: ")
+
+
+def test_slash_assume_replies_do_not_echo_live_text(world, fake) -> None:
+    store, _, repo, pin = world
+    fake(output())
+    replies = [
+        slash(store, repo, f"/assume {pin} \"x\" --check '@Bmohmand <img src=x>:{{}}'"),
+        slash(
+            store,
+            repo,
+            f'/assume {pin} "x" --check \''
+            + "semgrep:"
+            + json.dumps({**PARAMS, "@Bmohmand\n\n# <b>hi</b>": 1})
+            + "'",
+        ),
+        slash(store, repo, f"/assume {pin} \"x\" --check 'dependency:@Bmohmand <img>'"),
+        slash(store, repo, f'/assume {pin} "ping @Bmohmand <img src=x>"'),
+    ]
+    assert [r.ok for r in replies] == [False, False, False, True]
+    for r in replies:
+        assert "\n" not in r.message
+        assert "@Bmohmand" not in r.message and "<img" not in r.message and "<b>" not in r.message
+    # a bad decision id is shown in a code span that its own backticks cannot close
+    bad_id = slash(store, repo, "/approve '@Bmohmand `<img>`'")
+    assert bad_id.message.startswith("`` @Bmohmand `<img>` `` isn't a decision id")
+    assert "Bmohmand" in replies[1].message  # the key is still named, defused
+    [a] = store.list_assumptions(pin)
+    assert (
+        a.statement == "ping @Bmohmand <img src=x>"
+    )  # stored as typed; only the reply is made safe
+
+
 # ---------------------------------------------------------------- MCP
 
 

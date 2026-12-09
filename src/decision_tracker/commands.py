@@ -17,6 +17,7 @@ from pathlib import Path
 from decision_tracker import assumption_checks as ac
 from decision_tracker import git
 from decision_tracker.models import Approval
+from decision_tracker.pipeline import code_span, safe_text
 from decision_tracker.store import Store
 
 ALLOWED = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -33,6 +34,11 @@ QUOTING = (
 _DECISION_ID = re.compile(r"^[0-9a-f]{12}$")
 
 
+def _line(text: object, limit: int = 300) -> str:
+    """Text a commenter (or a repo) controls, for a reply: one line, no live @mention, no HTML."""
+    return safe_text(" ".join(str(text).split())[:limit])
+
+
 @dataclass
 class Reply:
     ok: bool
@@ -42,7 +48,8 @@ class Reply:
 
 def _decision(store: Store, repo_id: str, raw: str):
     if not _DECISION_ID.match(raw):
-        return None, Reply(False, f"`{raw[:40]}` isn't a decision id (12 hex characters).")
+        shown = code_span(" ".join(raw[:40].split()) or " ")
+        return None, Reply(False, f"{shown} isn't a decision id (12 hex characters).")
     d = next((x for x in store.list_decisions(repo_id) if x.id == raw), None)
     if d is None:
         return None, Reply(False, f"No decision `{raw}` in this repo.")
@@ -143,14 +150,15 @@ def run(
             return Reply(False, str(e))
         return Reply(True, f"`{d.snippet}` is superseded by `{by.snippet}`.")
 
-    if (
-        cmd == "/assume"
-        and len(args) >= 4
-        and args[2] == "--check"
-        and "{" in "".join(args[3:])
-        and not _QUOTED_CHECK.search(first)
-    ):
-        return Reply(False, QUOTING)
+    if cmd == "/assume" and len(args) > 4 and args[2] == "--check" and "{" in "".join(args[3:]):
+        # the check was cut into several words; if the first one is not a whole check, the
+        # JSON was split at its spaces
+        from decision_tracker.cli import parse_check
+
+        try:
+            parse_check(args[3])
+        except ValueError:
+            return Reply(False, QUOTING)
 
     if cmd == "/assume" and len(args) in (2, 4) and (len(args) == 2 or args[2] == "--check"):
         d, err = _decision(store, repo_id, args[0])
@@ -161,18 +169,23 @@ def run(
         kind = params = result = None
         commit = git.resolve(repo, at or "HEAD")
         if len(args) == 4:
-            from decision_tracker.cli import parse_check
+            from decision_tracker.cli import NotJSON, parse_check
 
             try:
                 kind, params = parse_check(args[3])
+            except NotJSON as e:
+                # JSON that survived shlex, however it was quoted, never gets here
+                if not _QUOTED_CHECK.search(first):
+                    return Reply(False, QUOTING)
+                return Reply(False, f"Bad check: {_line(e)}")
             except ValueError as e:
-                return Reply(False, f"Bad check: {e}")
+                return Reply(False, f"Bad check: {_line(e)}")
             result = ac.evaluate(kind, params, git.GitTree(repo, commit))
             if result.value is not ac.Truth.TRUE:
                 return Reply(
                     False,
                     f"Not pinned: the check is {result.value.value} at {commit[:7]} "
-                    f"({result.detail}). An assumption must be true where it's pinned.",
+                    f"({_line(result.detail)}). An assumption must be true where it's pinned.",
                 )
         a = store.add_assumption(
             d.id,
@@ -188,7 +201,7 @@ def run(
             detail=result.detail if result else None,
         )
         assert a is not None
-        return Reply(True, f"Pinned assumption {a.id} on `{d.snippet}`: {statement}")
+        return Reply(True, f"Pinned assumption {a.id} on `{d.snippet}`: {_line(statement)}")
 
     return Reply(
         False,
