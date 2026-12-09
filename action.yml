@@ -1,0 +1,165 @@
+name: decision-tracker
+description: >-
+  On a pull request, check the change against the repo's recorded decisions and post one comment:
+  decisions it may undo (UNDO), decisions it makes stale (STALE), and new ones to approve.
+author: Bmohmand
+branding:
+  icon: git-pull-request
+  color: red
+
+# Use from a workflow triggered by `pull_request`, after
+#   actions/checkout with fetch-depth: 0 (the PR merge commit, the default ref for pull_request)
+# with permissions: contents: read, pull-requests: write. See README.md, "GitHub Action".
+inputs:
+  database-url:
+    description: SQLAlchemy URL of the store, e.g. secrets.DATABASE_URL (postgresql+psycopg://...)
+    required: true
+  schema:
+    description: Postgres schema (decision 0005)
+    default: dt
+  github-token:
+    description: Token used to read and write the PR comment
+    default: ${{ github.token }}
+  python-version:
+    description: Python used to run the tool
+    default: "3.12"
+  fail-on-flags:
+    description: Fail the job when the PR has UNDO or STALE flags
+    default: "false"
+  comment-author:
+    description: >-
+      Login that owns the comment. Only a comment by this login with the marker is edited, so
+      someone else can't plant a marker comment. Change it if github-token isn't the default.
+    default: github-actions[bot]
+
+outputs:
+  undo:
+    description: Number of UNDO flags
+    value: ${{ steps.check.outputs.undo }}
+  stale:
+    description: Number of STALE flags
+    value: ${{ steps.check.outputs.stale }}
+
+runs:
+  using: composite
+  steps:
+    - name: Skip what this action can't do
+      id: guard
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        REPO: ${{ github.repository }}
+        HAS_DB: ${{ inputs.database-url != '' }}
+      run: |
+        skip() { echo "::notice title=decision-tracker::$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
+        [ "$EVENT" = pull_request ] || skip "Runs on pull_request only (got $EVENT)."
+        # NOTE: a fork's PR gets no secrets and a read-only token, so there is nothing to read
+        # and no way to comment: say so in the job summary instead of failing
+        [ "$HEAD_REPO" = "$REPO" ] || skip "PR from a fork ($HEAD_REPO): decision-tracker can't run on forks."
+        [ "$HAS_DB" = true ] || skip "No database-url (secret not set?): nothing to check against."
+        echo "run=true" >> "$GITHUB_OUTPUT"
+
+    - if: steps.guard.outputs.run == 'true'
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install decision-tracker
+      if: steps.guard.outputs.run == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: python -m pip install --quiet "${ACTION_PATH}[postgres]"
+
+    - name: Check the PR
+      id: check
+      if: steps.guard.outputs.run == 'true'
+      shell: bash
+      env:
+        DATABASE_URL: ${{ inputs.database-url }}
+        DT_SCHEMA: ${{ inputs.schema }}
+        DT_REPO_ID: ${{ github.repository }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR: ${{ github.event.pull_request.number }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+      run: |
+        set -euo pipefail
+        start=$(date +%s)
+        out="$RUNNER_TEMP/dt"
+        mkdir -p "$out"
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # the database must be at this code's migration head, or the check fails on missing
+        # columns. Migrations run on deploy (#43), never from a PR's code, so skip with a warning
+        db=0
+        dt db-status || db=$?
+        if [ "$db" -eq 3 ]; then
+          echo "::warning title=decision-tracker::The $DT_SCHEMA schema is behind this code's migrations; not checking this PR."
+          echo "The \`$DT_SCHEMA\` schema is behind this code's migrations, so this PR wasn't checked." >> "$GITHUB_STEP_SUMMARY"
+          echo "post=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        [ "$db" -eq 0 ] || exit "$db"
+        # first run on this repo: record the decisions as they are on the base branch
+        dt scan "$GITHUB_WORKSPACE" --at "$BASE_SHA" --if-empty > "$out/scan.txt"
+        head -n 3 "$out/scan.txt"
+        # HEAD is the PR merge commit (actions/checkout's default ref for pull_request)
+        dt check "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head HEAD --pr "$PR" \
+          --pr-title "$PR_TITLE" --counts "$out/counts.json" > "$out/comment.md"
+        python - "$out/counts.json" >> "$GITHUB_OUTPUT" <<'PY'
+        import json, sys
+        c = json.load(open(sys.argv[1]))
+        for k in ("undo", "stale", "new", "in_scope"):
+            print(f"{k}={c[k]}")
+        print("flags=" + ("true" if c["undo"] or c["stale"] or c["new"] else "false"))
+        PY
+        echo "post=true" >> "$GITHUB_OUTPUT"
+        echo "seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
+        cat "$out/comment.md" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Post or update the comment
+      if: steps.guard.outputs.run == 'true' && steps.check.outputs.post == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        FLAGS: ${{ steps.check.outputs.flags }}
+        SECONDS_TAKEN: ${{ steps.check.outputs.seconds }}
+        AUTHOR: ${{ inputs.comment-author }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        marker='<!-- decision-tracker -->'
+        body="$RUNNER_TEMP/dt/body.md"
+        report="$RUNNER_TEMP/dt/comment.md"
+        # GitHub rejects comments over 65,536 characters; the full report is in the job summary
+        if [ "$(wc -c < "$report")" -gt 60000 ]; then
+          head -c 60000 "$report" > "$report.cut"
+          printf '\n\n_Report cut short; the full one is in the [job summary](%s)._\n' "$RUN_URL" >> "$report.cut"
+          report="$report.cut"
+        fi
+        { echo "$marker"; cat "$report"; echo
+          echo "<sub>checked in ${SECONDS_TAKEN}s · updates on every push</sub>"; } > "$body"
+        # the one comment this action owns: its marker AND its author, so a marker comment
+        # someone else posted is never picked
+        id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+               --jq ".[] | select(.user.login == \"$AUTHOR\" and (.body | startswith(\"$marker\"))) | .id" \
+             | head -n1)
+        if [ -n "$id" ]; then
+          gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$body" --silent
+          echo "Updated comment $id"
+        elif [ "$FLAGS" = true ]; then
+          gh api "repos/$REPO/issues/$PR/comments" -F body=@"$body" --silent
+          echo "Posted a comment"
+        else
+          # all clear and nothing posted before: stay quiet
+          echo "Nothing to flag; no comment posted"
+        fi
+
+    - name: Fail on flags
+      if: steps.guard.outputs.run == 'true' && steps.check.outputs.post == 'true' && inputs.fail-on-flags == 'true' && (steps.check.outputs.undo != '0' || steps.check.outputs.stale != '0')
+      shell: bash
+      run: |
+        echo "::error title=decision-tracker::This PR undoes or makes stale a past decision."
+        exit 1
