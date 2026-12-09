@@ -53,14 +53,20 @@ npm run test:e2e
 ```
 
 Playwright seeds a fresh database from the demo repo, starts the API with a write token, builds
-the dashboard and runs one smoke test per screen, plus two tests that click Dismiss and Retire.
-It needs `python` and `dt` on the PATH.
+the dashboard and runs one smoke test per screen, plus tests that click Dismiss and Still valid.
+The last file merges the demo's PR #2 into its main and runs the push sync
+(`scripts/seed_dashboard.py --merge-pr 2`), then checks the stale-on-main page and approves the
+decision the merge added. It needs `python` and `dt` on the PATH.
+
+To see the stale-on-main state by hand, run that command with `--db .dt-run/dashboard.db
+--demo .dt-run/dashboard-repo` after seeding.
 
 ## What the API does not give yet
 
 - A decision only gets the status `stale` once the change is on main (spec 01). While the PR is
   open the dashboard shows "STALE in PR #N" next to the decision's status on main, and that
-  comes from the open flags. The inbox has a "Stale on main" group for the other case. It stays
-  empty until #36 marks decisions stale on a push to main.
+  comes from the open flags. The inbox has a "Stale on main" group for the other case, filled by
+  the push sync (#66). Why a decision went stale is read from its `decision.stale` event; the
+  link to its GitHub issue is not in the API.
 - There is no "last scanned commit", so the header shows the repo name only.
 - The inbox cannot say "looks like an intended version bump" (#29).

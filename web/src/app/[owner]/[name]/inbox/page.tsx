@@ -137,7 +137,9 @@ export default async function Inbox({
               key === tab[0] ? "border-ink bg-ink text-white" : "border-line bg-card text-muted"
             }`}
           >
-            {label} {flags.filter(match).length}
+            {/* a decision stale on main has no flag, but it is the first thing to answer */}
+            {label}{" "}
+            {flags.filter(match).length + (key === "open" || key === "stale" ? onMain.length : 0)}
           </Link>
         ))}
       </div>
