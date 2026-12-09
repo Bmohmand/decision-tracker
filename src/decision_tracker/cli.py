@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,14 +17,19 @@ from decision_tracker.store import Store
 
 
 def _repo_name(root: Path) -> str:
-    return f"local/{root.resolve().name}"
+    """The repo id decisions are stored under: DT_REPO_ID (`owner/name`, set by the GitHub
+    Action, read by the MCP server too), else `local/<folder>` for a checkout on your machine."""
+    return os.environ.get("DT_REPO_ID") or f"local/{root.resolve().name}"
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
     root = Path(args.path)
-    decisions = pipeline.scan(root)
     store = Store(args.db)
     repo = _repo_name(root)
+    if args.if_empty and store.list_decisions(repo):
+        print(f"{repo} already has stored decisions; not rescanning (--if-empty).")
+        return 0
+    decisions = pipeline.scan(root)
     store.append_event(repo, "scan", {"path": str(root), "found": len(decisions)})
     store.upsert_decisions(repo, decisions)
     if args.json:
@@ -65,6 +71,16 @@ def cmd_check(args: argparse.Namespace) -> int:
     else:
         report = pipeline.check_pr(root, known, args.base, args.head, assumptions)
         print(pipeline.render_comment(report))
+        if args.pr is not None:
+            store.record_flags(_repo_name(root), args.pr, report, pr_title=args.pr_title)
+    if args.counts:
+        counts = {
+            "undo": len(report.broken),
+            "stale": len(report.stale),
+            "new": len(report.new_decisions),
+            "in_scope": len(report.in_scope),
+        }
+        Path(args.counts).write_text(json.dumps(counts))
     return 1 if (report.broken or report.stale) and args.fail_on_break else 0
 
 
@@ -196,6 +212,9 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("scan", help="install scan: detect decisions, find reasons, build checks")
     s.add_argument("path")
     s.add_argument("--json", action="store_true")
+    s.add_argument(
+        "--if-empty", action="store_true", help="skip if this repo already has stored decisions"
+    )
     s.set_defaults(func=cmd_scan)
 
     c = sub.add_parser("check", help="check a PR range against stored decisions")
@@ -212,6 +231,9 @@ def main(argv: list[str] | None = None) -> int:
         help="check what `git add -A && git commit` would record, against HEAD",
     )
     c.add_argument("--fail-on-break", action="store_true")
+    c.add_argument("--pr", type=int, default=None, help="PR number: save its flags (the Action)")
+    c.add_argument("--pr-title", default=None)
+    c.add_argument("--counts", default=None, help="write {undo, stale, new, in_scope} JSON here")
     c.set_defaults(func=cmd_check)
 
     a = sub.add_parser("assume", help="pin an assumption on a decision (human path, approved)")
