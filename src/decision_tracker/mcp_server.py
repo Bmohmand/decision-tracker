@@ -136,8 +136,10 @@ def propose_assumption(
     """Record something that must stay true for a decision to be right, e.g. on the
     `urllib3<2` pin: "botocore is below 1.31", with check `dependency:botocore<1.31`.
 
-    `check` is `dependency:<requirement>` or `<type>:{json params}` for the types pattern,
-    config_value and symbol. Leave it out for a prose-only assumption (kept, never flagged).
+    `check` is `dependency:<requirement>`, `decision:<id>` when this decision relies on
+    another one staying in place (an id from `get_decisions`), or `<type>:{json params}` for
+    the types pattern, config_value and symbol. Leave it out for a prose-only assumption (kept,
+    never flagged).
 
     The proposal is saved as pending on the current branch, and pending never flags. It starts
     to count only after a human approves it and a push to main finds it true there (spec 01).
@@ -152,7 +154,7 @@ def propose_assumption(
     kind = params = result = None
     if check:
         try:
-            kind, params = cli.parse_check(check)
+            kind, params = cli.pinned_check(store(), cli._repo_name(root), decision_id, check)
         except ValueError as e:
             return {"error": f"bad check: {e}"}
         result = ac.evaluate(kind, params, git.GitTree(root, commit))

@@ -1,0 +1,156 @@
+"""`decision` edges from `/assume` and MCP, and the edge end to end (spec 03 tests 1 and 2)."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from decision_tracker import commands, git, main_sync, pipeline
+from decision_tracker.models import Decision
+from decision_tracker.store import Store
+
+REPO = "acme/payments"
+PR_BRANCH = "agent/shorter-timeout"
+
+
+def _git(repo: Path, *args: str) -> None:
+    who = ["-c", "user.name=Dana Reyes", "-c", "user.email=dana@example.com"]
+    subprocess.run(["git", "-C", str(repo), *who, *args], check=True, capture_output=True)
+
+
+def _commit(repo: Path, message: str, files: dict[str, str]) -> None:
+    for path, text in files.items():
+        (repo / path).write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+
+
+@pytest.fixture
+def world(demo_repo: Path, tmp_path: Path) -> tuple[Path, Store, Decision, Decision]:
+    """Spec 03 test 1: a clone with a scratch commit on main adding TIMEOUT (B) and
+    RETRY_BACKOFF (A), scanned, plus a PR branch that changes TIMEOUT."""
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(demo_repo), str(work)], check=True)
+    client = (work / "payments/client.py").read_text(encoding="utf-8")
+    _commit(
+        work,
+        "Add a retry backoff tuned to the gateway timeout",
+        {
+            "payments/config.py": "TIMEOUT = 30\n",
+            "payments/client.py": client.replace(
+                "RETRY_TIMEOUT_S", "RETRY_BACKOFF = 2.5\nRETRY_TIMEOUT_S", 1
+            ),
+        },
+    )
+    store = Store(f"sqlite:///{(tmp_path / 'e.db').as_posix()}")
+    store.upsert_decisions(REPO, pipeline.scan(work))
+    _git(work, "checkout", "-q", "-b", PR_BRANCH)
+    _commit(work, "Fail fast on the gateway", {"payments/config.py": "TIMEOUT = 5\n"})
+    _git(work, "checkout", "-q", "main")
+    by_snippet = {d.snippet: d for d in store.list_decisions(REPO)}
+    return work, store, by_snippet["RETRY_BACKOFF = 2.5"], by_snippet["TIMEOUT = 30"]
+
+
+def _comment(store: Store, work: Path, text: str, at: str | None = None) -> commands.Reply:
+    reply = commands.run(store, work, REPO, text, "NoahSabb", "COLLABORATOR", at)
+    assert reply is not None
+    return reply
+
+
+def _edge_params(b: Decision) -> dict[str, object]:
+    assert b.check is not None
+    return {"decision_id": b.id, "anchor": b.check.model_dump(mode="json")}
+
+
+def test_a_change_to_timeout_is_one_undo_and_one_stale_then_stale_on_main(world) -> None:
+    work, store, a, b = world
+    main_sync.sync(store, work, REPO, "main")
+    reply = _comment(store, work, f'/assume {a.id} "relies on the timeout" --check decision:{b.id}')
+    assert reply.ok, reply.message
+    [edge] = store.list_assumptions(a.id)
+    assert (edge.check_type, edge.status, edge.approved_by) == ("decision", "approved", "NoahSabb")
+    assert edge.check_params == _edge_params(b) and edge.reads == ["payments/config.py"]
+
+    report = pipeline.check_pr(
+        work, store.list_decisions(REPO), "main", PR_BRANCH, store.list_assumptions()
+    )
+    assert [f.decision.id for f in report.broken] == [b.id]
+    [stale] = report.stale
+    assert (stale.decision.id, stale.assumption.id) == (a.id, edge.id)
+    assert (stale.before, stale.after) == ("TIMEOUT still 30", "TIMEOUT changed from 30 to 5")
+
+    _git(work, "merge", "-q", "--no-ff", "-m", f"Merge {PR_BRANCH}", PR_BRANCH)
+    result = main_sync.sync(store, work, REPO, "main", merged={7: PR_BRANCH}, sender="NoahSabb")
+    assert [s.decision.id for s in result.stale] == [a.id]
+    after = store.get(a.id)
+    assert after is not None and after.status == "stale"
+
+
+def test_assume_command_refuses_what_the_resolver_refuses(world) -> None:
+    work, store, a, b = world
+    pin = next(d for d in store.list_decisions(REPO) if d.snippet == "urllib3<2")
+    store.resolve(pin.id, "retire", "NoahSabb")
+    store.upsert_decisions("other/repo", [b.model_copy(update={"id": "feedfacecafe"})])
+    # no spaces, and quoted in the comment, so shlex keeps it as one word
+    typed = json.dumps({"decision_id": b.id, "anchor": {}}, separators=(",", ":"))
+    for check, why in [
+        (f"decision:{pin.id}", "is retired"),
+        ("decision:feedfacecafe", "no decision feedfacecafe"),
+        (f"decision:{a.id}", "can't depend on itself"),
+        (f"'decision:{typed}'", "take a decision id"),
+    ]:
+        reply = _comment(store, work, f'/assume {a.id} "relies on it" --check {check}')
+        assert not reply.ok and reply.message.startswith("Bad check:") and why in reply.message
+    # true on main, false at the PR's merge commit: not pinned from that PR
+    head = git.resolve(work, PR_BRANCH)
+    reply = _comment(store, work, f'/assume {a.id} "relies on it" --check decision:{b.id}', head)
+    assert not reply.ok and "TIMEOUT changed from 30 to 5" in reply.message
+    assert store.list_assumptions(a.id) == []
+
+
+@pytest.fixture
+def mcp(world, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("fastmcp")
+    import decision_tracker.mcp_server as m
+
+    monkeypatch.setenv("DT_REPO", str(world[0]))
+    monkeypatch.setenv("DT_REPO_ID", REPO)
+    m.set_store(world[1])
+    yield m
+    m.set_store(None)
+
+
+def test_mcp_proposes_the_same_edge_pending_on_the_branch(world, mcp) -> None:
+    work, store, a, b = world
+    _git(work, "checkout", "-q", "-b", "agent/tidy")
+    saved = mcp.propose_assumption(a.id, "relies on the timeout", f"decision:{b.id}")["saved"]
+    assert (saved["check_type"], saved["status"], saved["provenance"], saved["branch"]) == (
+        "decision",
+        "pending",
+        "agent",
+        "agent/tidy",
+    )
+    assert saved["check_params"] == _edge_params(b) and saved["value"] == "true"
+    assert saved["approved_by"] is None
+    # pending never flags
+    report = pipeline.check_pr(
+        work, store.list_decisions(REPO), "main", PR_BRANCH, store.list_assumptions()
+    )
+    assert [f.decision.id for f in report.broken] == [b.id] and report.stale == []
+
+
+def test_mcp_refuses_what_the_resolver_refuses(world, mcp) -> None:
+    work, store, a, b = world
+    store.upsert_decisions(REPO, [b.model_copy(update={"check": None})])
+    no_check = mcp.propose_assumption(a.id, "x", f"decision:{b.id}")
+    assert "bad check" in no_check["error"] and "has no check" in no_check["error"]
+    assert "itself" in mcp.propose_assumption(a.id, "x", f"decision:{a.id}")["error"]
+    typed = mcp.propose_assumption(a.id, "x", 'decision:{"decision_id": "x", "anchor": {}}')
+    assert "take a decision id" in typed["error"]
+    # false at the branch head: refused, with the anchor's detail
+    store.upsert_decisions(REPO, [b])
+    _git(work, "checkout", "-q", PR_BRANCH)
+    false_now = mcp.propose_assumption(a.id, "x", f"decision:{b.id}")
+    assert false_now["value"] == "false" and "TIMEOUT changed" in false_now["detail"]
+    assert store.list_assumptions(a.id) == []

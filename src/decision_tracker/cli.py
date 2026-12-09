@@ -289,6 +289,18 @@ def resolve_decision_check(
     return params
 
 
+def pinned_check(
+    store: Store, repo_id: str, a_id: str, spec: str
+) -> tuple[ac.CheckKind, dict[str, Any]]:
+    """The check an entry point (`dt assume`, `/assume`, MCP `propose_assumption`) saves for
+    `spec` on decision `a_id`: `parse_check`, then the resolver for a `decision:<id>` edge, so
+    all three store the same params. ValueError with a one-line reason if it can't be pinned."""
+    kind, params = parse_check(spec)
+    if kind is ac.CheckKind.DECISION:
+        params = resolve_decision_check(store, repo_id, params["decision_id"], a_id=a_id)
+    return kind, params
+
+
 def cmd_assume(args: argparse.Namespace) -> int:
     """Human path (spec 01): saved as approved, must be true at the commit it's pinned at."""
     root = Path(args.repo)
@@ -305,11 +317,7 @@ def cmd_assume(args: argparse.Namespace) -> int:
     kind = params = result = None
     if args.check:
         try:
-            kind, params = parse_check(args.check)
-            if kind is ac.CheckKind.DECISION:
-                params = resolve_decision_check(
-                    store, _repo_name(root), params["decision_id"], a_id=args.decision
-                )
+            kind, params = pinned_check(store, _repo_name(root), args.decision, args.check)
         except ValueError as e:
             print(f"Bad --check: {e}", file=sys.stderr)
             return 2

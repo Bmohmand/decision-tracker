@@ -142,10 +142,10 @@ def run(
         kind = params = result = None
         commit = git.resolve(repo, at or "HEAD")
         if len(args) == 4:
-            from decision_tracker.cli import parse_check
+            from decision_tracker.cli import pinned_check
 
             try:
-                kind, params = parse_check(args[3])
+                kind, params = pinned_check(store, repo_id, d.id, args[3])
             except ValueError as e:
                 return Reply(False, f"Bad check: {e}")
             result = ac.evaluate(kind, params, git.GitTree(repo, commit))
