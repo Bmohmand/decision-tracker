@@ -262,6 +262,15 @@ class ApproveRequest(BaseModel):
 
 @app.post("/decisions/{decision_id}/approve", dependencies=[Depends(require_token)])
 def approve(decision_id: str, req: ApproveRequest) -> Decision:
+    """Approve or reject a pending decision. Any other status is a 409 (a stale one is
+    answered with /resolve), except repeating the answer it already has, which changes nothing."""
+    current = store().get(decision_id)
+    if not current:
+        raise HTTPException(404, "no such decision")
+    if current.status != "pending":
+        if current.status == ("approved" if req.approve else "retired"):
+            return current
+        raise HTTPException(409, f"decision is {current.status}, not pending")
     d = store().set_approval(
         decision_id, req.login, Approval.APPROVED if req.approve else Approval.REJECTED
     )
@@ -284,7 +293,8 @@ class ResolveRequest(BaseModel):
 def resolve(decision_id: str, req: ResolveRequest) -> Decision:
     """Answer a stale decision (spec 01). "Still valid" works like the `/still-valid` comment
     command (spec 02, decision 0008): on a decision stale on main it approves it again and sets
-    the broken assumption aside; with `pr`, it answers only that PR's STALE flag."""
+    the broken assumption aside; with `pr`, it answers only that PR's STALE flag. Retire and
+    supersede only answer a decision that is stale on main: otherwise 409."""
     s = store()
     if req.pr is not None and req.action != "still_valid":
         raise HTTPException(400, "pr only applies to still_valid")
@@ -302,6 +312,10 @@ def resolve(decision_id: str, req: ResolveRequest) -> Decision:
         if not s.answer_pr_stale(decision_id, req.pr, req.login):
             raise HTTPException(409, f"no open STALE flag on PR #{req.pr} for this decision")
         return current
+    # retire and supersede only answer a decision that is stale on main (spec 02, #74)
+    target = s.get(decision_id)
+    if target and target.status != "stale":
+        raise HTTPException(409, f"decision is {target.status}, not stale")
     try:
         d = s.resolve(decision_id, req.action, req.login, req.superseded_by)
     except ValueError as e:

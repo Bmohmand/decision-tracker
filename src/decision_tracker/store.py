@@ -322,6 +322,25 @@ class Store:
             row.status = "stale"
             return True
 
+    def update_lines(self, repo: str, commit: str, lines: dict[str, int]) -> list[str]:
+        """A push moved these decisions' lines without changing them: store the new line
+        numbers, with one `main.lines` event for the whole push. Returns the ids updated."""
+        if not lines:
+            return []
+        with self.session() as s, s.begin():
+            repo_id = self._repo_id(s, repo)
+            rows = [r for r in (s.get(db.Decision, i) for i in lines) if r is not None]
+            s.add(
+                db.Event(
+                    repo_id=repo_id,
+                    type="main.lines",
+                    payload={"to": commit, "lines": {r.id: lines[r.id] for r in rows}},
+                )
+            )
+            for r in rows:
+                r.anchor = {**r.anchor, "line": lines[r.id]}
+            return [r.id for r in rows]
+
     def reactivate(self, decision_id: str, commit: str) -> bool:
         """A superseded or retired decision whose line is back on main (a revert): pending
         again, so it is checked and can be approved."""

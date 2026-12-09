@@ -178,8 +178,13 @@ def test_still_valid_on_a_decision_stale_on_main_sets_the_broken_assumption_asid
 
 
 def test_resolve_supersede_and_retire(seeded):
-    c, store, pin, _, _ = seeded
+    c, store, pin, held, _ = seeded
     other = next(d for d in store.list_decisions(REPO) if d.id != pin.id)
+    for d in (pin, other):  # retire and supersede only answer a stale decision (#74)
+        assert c.post(
+            f"/decisions/{d.id}/resolve", json={"login": "x", "action": "retire"}
+        ).status_code == (409)
+        assert store.mark_stale(d.id, held.id, "c0ffee", "was true", "now false")
     bad = c.post(f"/decisions/{pin.id}/resolve", json={"login": "x", "action": "supersede"})
     assert bad.status_code == 400
     r = c.post(
@@ -195,6 +200,27 @@ def test_resolve_supersede_and_retire(seeded):
     assert c.post(
         "/decisions/nope/resolve", json={"login": "x", "action": "retire"}
     ).status_code == (404)
+
+
+def test_approve_only_answers_a_pending_decision(seeded):
+    c, store, pin, held, _ = seeded
+    other = next(d for d in store.list_decisions(REPO) if d.id != pin.id)
+    ok = c.post(f"/decisions/{pin.id}/approve", json={"login": "NoahSabb"})
+    assert ok.status_code == 200 and ok.json()["status"] == "approved"
+    events = len(store.events(REPO))
+    again = c.post(f"/decisions/{pin.id}/approve", json={"login": "Bmohmand"})
+    assert again.status_code == 200 and again.json()["approved_by"] == "NoahSabb"
+    assert len(store.events(REPO)) == events  # repeating the answer writes nothing
+
+    store.mark_stale(pin.id, held.id, "c0ffee", "was true", "now false")
+    r = c.post(f"/decisions/{pin.id}/approve", json={"login": "NoahSabb"})
+    assert r.status_code == 409 and "stale" in r.json()["detail"]
+    store.resolve(pin.id, "supersede", "NoahSabb", superseded_by=other.id)
+    for approve in (True, False):
+        r = c.post(f"/decisions/{pin.id}/approve", json={"login": "x", "approve": approve})
+        assert r.status_code == 409
+    d = store.get(pin.id)
+    assert d is not None and d.status == "superseded"
 
 
 def test_review_pending_assumption(seeded):

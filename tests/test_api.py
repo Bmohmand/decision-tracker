@@ -97,6 +97,7 @@ def test_every_api_write_is_in_the_event_log(demo_repo: Path, tmp_path: Path):
         demo_repo, store.list_decisions(), "main", "agent/dependency-cleanup"
     )
     undo = store.record_flags("acme/demo", 1, report)[0]
+    store.mark_stale(did, proposal.id, "c0ffee", "was true", "now false")  # retire needs stale
     before = {e.id for e in store.events("acme/demo")}
 
     c.post(f"/assumptions/{proposal.id}/approve", json={"login": "NoahSabb"})

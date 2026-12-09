@@ -119,7 +119,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve */
+        /**
+         * Approve
+         * @description Approve or reject a pending decision. Any other status is a 409 (a stale one is
+         *     answered with /resolve), except repeating the answer it already has, which changes nothing.
+         */
         post: operations["approve_decisions__decision_id__approve_post"];
         delete?: never;
         options?: never;
@@ -140,7 +144,8 @@ export interface paths {
          * Resolve
          * @description Answer a stale decision (spec 01). "Still valid" works like the `/still-valid` comment
          *     command (spec 02, decision 0008): on a decision stale on main it approves it again and sets
-         *     the broken assumption aside; with `pr`, it answers only that PR's STALE flag.
+         *     the broken assumption aside; with `pr`, it answers only that PR's STALE flag. Retire and
+         *     supersede only answer a decision that is stale on main: otherwise 409.
          */
         post: operations["resolve_decisions__decision_id__resolve_post"];
         delete?: never;

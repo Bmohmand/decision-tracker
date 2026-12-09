@@ -217,7 +217,7 @@ runs:
         done < "$out/open.tsv"
         {
           echo "### decision-tracker: default branch synced"
-          jq -r '"recorded \(.recorded|length) · reactivated \(.reactivated|length) · moved \(.moved|length) · superseded \(.superseded|length) · retired \(.retired|length) · promoted \(.promoted|length) · stale \(.stale|length) · PR flags closed \(.closed_flags)"' "$out/sync.json"
+          jq -r '"recorded \(.recorded|length) · reactivated \(.reactivated|length) · moved \(.moved|length) · superseded \(.superseded|length) · retired \(.retired|length) · promoted \(.promoted|length) · stale \(.stale|length) · lines moved \(.relined|length) · PR flags closed \(.closed_flags)"' "$out/sync.json"
           echo "issues opened $opened · issues closed $closed"
         } >> "$GITHUB_STEP_SUMMARY"
 

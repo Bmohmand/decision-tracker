@@ -40,6 +40,7 @@ class SyncResult:
     moved: list[tuple[str, str]] = field(default_factory=list)  # (old, new): file renamed
     promoted: list[int] = field(default_factory=list)
     stale: list[StaleItem] = field(default_factory=list)
+    relined: list[str] = field(default_factory=list)  # ids whose line number moved
     closed_flags: int = 0
 
     def summary(self) -> dict[str, Any]:
@@ -53,6 +54,7 @@ class SyncResult:
             "moved": [list(p) for p in self.moved],
             "promoted": self.promoted,
             "stale": [s.decision.id for s in self.stale],
+            "relined": self.relined,
             "closed_flags": self.closed_flags,
         }
 
@@ -108,6 +110,7 @@ def sync(
     known = {d.id: d for d in store.list_decisions(repo_id)}
     new: list[Decision] = []
     seen: set[str] = set()  # ids detected at `to` on the changed paths
+    lines: dict[str, int] = {}  # known decisions whose line moved (#74)
     rename_targets = set(renamed.values())
     revived: list[Decision] = []  # closed decisions back on a rename target: moved, see below
     for path in changed:
@@ -115,9 +118,12 @@ def sync(
         if text is None:
             continue
         for d in detect_text(path, text):
+            first = d.id not in seen  # two identical lines share an id: keep the first one's
             seen.add(d.id)
             old = known.get(d.id)
             if old is not None:
+                if first and old.line != d.line:
+                    lines[d.id] = d.line
                 # a revert brings back a line whose decision was superseded or retired
                 if old.status in ("superseded", "retired"):
                     if path in rename_targets:
@@ -136,6 +142,7 @@ def sync(
         )
         store.upsert_decisions(repo_id, new)
         result.recorded = [d.id for d in new]
+    result.relined = store.update_lines(repo_id, to, lines)
     changed_set = set(changed)
     context = {"commit": to, "merged_prs": sorted(merged)}
     moved_onto: set[str] = set()
