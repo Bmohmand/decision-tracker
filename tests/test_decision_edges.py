@@ -141,7 +141,7 @@ def test_the_same_edge_is_pinned_once_and_wrong_typed_params_are_a_bad_check(wor
     again = _comment(store, work, edge)
     [pinned] = store.list_assumptions(a.id)
     assert not again.ok and "already relies on" in again.message
-    assert f"approved assumption #{pinned.id}" in again.message and "/still-valid" in again.message
+    assert f"approved assumption {pinned.id}" in again.message and "/still-valid" in again.message
     assert "already relies on" in mcp.propose_assumption(a.id, "x", f"decision:{b.id}")["error"]
     with pytest.raises(ValueError, match="already relies on"):
         cli.pinned_check(store, REPO, a.id, f"decision:{b.id}")
@@ -211,9 +211,9 @@ def test_a_pending_proposal_never_blocks_the_edge_but_an_approved_one_does(world
     [approved] = [x for x in store.list_assumptions(a.id) if x.status == "approved"]
     # once approved, it does block, naming the assumption that holds it
     again = _comment(store, work, edge)
-    assert not again.ok and f"approved assumption #{approved.id}" in again.message
+    assert not again.ok and f"approved assumption {approved.id}" in again.message
     refused = mcp.propose_assumption(a.id, "x", f"decision:{b.id}")["error"]
-    assert f"approved assumption #{approved.id}" in refused
+    assert f"approved assumption {approved.id}" in refused
 
 
 def test_dt_assume_and_mcp_store_the_same_edge(

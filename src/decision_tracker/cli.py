@@ -284,7 +284,7 @@ def resolve_decision_check(
             same = a.check_type == "decision" and (a.check_params or {}).get("decision_id") == b_id
             if same and a.status == "approved":
                 raise ValueError(
-                    f"decision {a_id} already relies on {b_id} (approved assumption #{a.id}); "
+                    f"decision {a_id} already relies on {b_id} (approved assumption {a.id}); "
                     f"once {a_id} is stale, `/still-valid {a_id}` sets it aside if it went "
                     "false, or pin the edge to another decision"
                 )
