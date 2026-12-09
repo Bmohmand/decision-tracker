@@ -66,8 +66,8 @@ def _brief(d: Decision) -> dict[str, Any]:
 @mcp.tool
 def get_decisions(path: str) -> list[dict[str, Any]]:
     """Decisions that apply to a file: ones in that file, module-level ones for its folder
-    and repo-level ones. Call this
-    before editing a file so you know which choices were deliberate."""
+    and repo-level ones. Call this before editing a file so you know which choices were
+    deliberate."""
     out = []
     for d in _known():
         if pipeline.applies_to(d, path):

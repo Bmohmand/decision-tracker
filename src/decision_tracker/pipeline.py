@@ -10,7 +10,7 @@ from typing import Any
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import checks, git, reasons
-from decision_tracker.detectors import detect_repo, detect_text
+from decision_tracker.detectors import detect_repo, detect_text, norm_path
 from decision_tracker.models import (
     Assumption,
     Decision,
@@ -38,10 +38,19 @@ def scan(repo: Path) -> list[Decision]:
 # --- decision tree ----------------------------------------------------------
 
 
+def query_path(path: str) -> str:
+    """A file path as a caller (API, MCP agent) spelled it, in the form the scan stores:
+    `./a/b.py` and `a\\b.py` (Windows) both become `a/b.py`. Scanned paths come from git and
+    never need the backslash step, so this is for lookups only."""
+    return norm_path(path.replace("\\", "/"))
+
+
 def applies_to(d: Decision, path: str) -> bool:
     """Does `d` apply to the file at `path`? Its own file always; repo-level ones everywhere;
     module-level ones anywhere under their folder, `dirname(d.path)` (spec 03 section 5).
-    The one rule behind `in_scope`, `GET /decisions?path=` and MCP `get_decisions`."""
+    The one rule behind `in_scope`, `GET /decisions?path=` and MCP `get_decisions`.
+    `path` goes through `query_path` first, so `./x` or `a\\b` can't drop module-level pins."""
+    path = query_path(path)
     if d.level is Level.REPO or d.path == path:
         return True
     return d.level is Level.MODULE and path.startswith(posixpath.dirname(d.path) + "/")
