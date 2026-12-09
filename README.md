@@ -1,35 +1,83 @@
 # decision-tracker
 
 Codebases are full of deliberate choices (a pinned version, a suppressed warning, a hardcoded
-timeout) whose reasons live in old PR threads or someone's head. decision-tracker finds them,
-recovers *why* from git history, turns each into a check, and posts **one PR comment** when a
-change undoes one.
+timeout) whose reasons live in old PR threads or in someone's head. decision-tracker finds them,
+recovers *why* from git history, records what has to stay true for each one, and tells a pull
+request when it undoes a decision or makes one pointless.
 
-CS146S Aut26 · Bahram Mohmand & Noah Sabbavarapu · **alpha (v0.1.0a1)**
+CS146S Aut26 · Bahram Mohmand & Noah Sabbavarapu
 
-## Try it in 30 seconds
+## Try it
+
+Needs Python 3.12 or newer and git, on macOS or Linux (WSL on Windows).
+
 ```bash
 python -m venv .venv && source .venv/bin/activate && pip install -e ".[dev,mcp,llm]"
-make demo        # builds a demo repo with history, scans it, checks an agent's "cleanup" branch
-dt serve         # http://127.0.0.1:8000 — decision tree web view (after `dt scan <repo>`)
+make demo                                  # a PR that undoes two decisions
+make demo DEMO_HEAD=deps/bump-botocore     # a PR that makes a decision stale
 ```
 
-`make demo` prints the comment the tool would post on the PR:
+`make demo` builds a small git repo with history, scans it, and prints the comment a pull request
+would get. The second run is the interesting one. Nobody touches the `urllib3<2` pin, but the PR
+upgrades the package the pin was there for:
+
 ```
-### decision-tracker
-**2 past decision(s) this PR may undo**
-- **version pin** at `requirements.txt:3`: urllib3 changed from `<2` to `==2.2.3`
-  - why it was made: Pin urllib3<2: botocore 1.29 breaks on urllib3 2.0 (commit 014d918)
-  - decided by: Alice Chen
-...
+**1 past decision(s) this PR makes stale**
+
+- **STALE version pin** at `requirements.txt:3`: `urllib3<2`
+    - assumed: botocore is below 1.31
+    - was: botocore declared ==1.29.0 in requirements.txt; assumption <1.31
+    - now: botocore declared ==1.31.0 in requirements.txt; assumption <1.31
+    - why it was made: Pin urllib3<2: botocore 1.29 breaks on urllib3 2.0 _(commit 4e59986)_
+    - decided by: Alice Chen
+    - the decision may no longer be needed: keep, supersede or retire it
 ```
+
+## The two flags
+
+| Flag | Means | Example |
+|---|---|---|
+| **UNDO** | The PR changes the code that *is* the decision | `urllib3<2` becomes `urllib3==2.2.3` |
+| **STALE** | The PR leaves the decision alone but breaks the thing it relied on | botocore goes to 1.31, so the `urllib3<2` pin may no longer be needed |
+
+A STALE flag needs an **assumption**: a statement that has to stay true for the decision to be
+right, with a check that plain code can evaluate at any commit. A person pins one with
+`dt assume`, or a coding agent proposes one and a person approves it. An assumption nobody
+approved never flags, and neither does a check that can't tell (unknown).
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    GH[GitHub PR or push to main] -.-> ACT[GitHub Action]
+    ACT -.-> PIPE
+    CLI[dt CLI] --> PIPE
+    AG[Coding agent] --> HOOK[pre-commit hook]
+    AG --> MCP[MCP server]
+    HOOK --> PIPE
+    MCP --> PIPE
+
+    subgraph PIPE["Pipeline (plain code)"]
+        DET[Detectors] --> REA[Reason finder]
+        REA --> CHK[Checks]
+    end
+
+    PIPE --> STORE[("Event log and tables<br/>Postgres or SQLite")]
+    STORE --> API[REST API]
+    API --> DASH[Next.js dashboard]
+    PIPE --> COM[One PR comment]
+```
+
+Dashed arrows are not built yet (see [What works](#what-works)). The reason finder is the only
+part that may call an LLM, and only when `ANTHROPIC_API_KEY` is set. Detectors, checks and
+approvals are plain code. The design is in [docs/specs/01-assumptions.md](docs/specs/01-assumptions.md).
 
 ## Dashboard
 
 `web/` is a Next.js dashboard on top of the API: a repo overview, a page per decision, and an
-inbox of open UNDO and STALE flags. To see it with the demo data:
+inbox of flags to answer. To see it with the demo data:
 
-```
+```bash
 python scripts/seed_dashboard.py && dt --db sqlite:///.dt-run/dashboard.db serve
 cd web && npm install && npm run dev      # second terminal, then open http://localhost:3000
 ```
@@ -38,77 +86,53 @@ cd web && npm install && npm run dev      # second terminal, then open http://lo
 
 Settings, tests and known gaps are in [web/README.md](web/README.md).
 
-## What works in the alpha
-| Feature (proposal MVP #) | State |
+## Use it on your own repo
+
+```bash
+dt scan path/to/repo                            # find decisions and their reasons
+dt assume <decision-id> "botocore is below 1.31" \
+    --check "dependency:botocore<1.31" --repo path/to/repo
+dt check path/to/repo --base main --head my-branch    # the comment a PR would get
+dt serve                                        # the API, for the dashboard
+```
+
+Check types are `dependency`, `pattern`, `config_value` and `symbol`. The store is SQLite by
+default (`decisions.db`). Set `DATABASE_URL` for Postgres.
+
+## For coding agents
+
+The PR comment arrives after the work is done. A Claude Code pre-commit hook and an MCP server
+tell an agent the same thing while it can still change course: the hook blocks a `git commit`
+that would raise a flag, and the MCP tools let the agent look up decisions and propose
+assumptions. Setup and limits are in [docs/agents.md](docs/agents.md).
+
+## What works
+
+| Part | State |
 |---|---|
-| Detectors: pins, suppressions, skipped tests, tuning constants, HACK/NOTE (#2) | ✅ |
-| Reason finder: inline comment → introducing commit (#2) | ✅ · LLM pass optional · PR threads ⏳ |
-| Checks: version constraint, config value, line-present; validated at origin commit (#3) | ✅ · Semgrep ⏳ |
-| Decision tree levels repo / file / function, PR scoping (#4) | ✅ · module level + depends_on ⏳ |
-| One PR comment (#6) | ✅ via CLI · posting through GitHub App ⏳ |
-| Event log, approvals, origin from git author (#1, #7) | ✅ · replay ⏳ |
-| REST API from the tech spec | ✅ |
-| MCP server (#5) | ✅ get / explain / check_change / propose_assumption · propose_decision ⏳ |
-| Claude Code pre-commit hook | ✅ blocks a commit that would undo a decision or make one stale |
-| Web view (#8) | placeholder server-rendered page; Next.js ⏳ |
+| Detectors: version pins (including ranges like `>=1,<2`), lint suppressions, skipped tests, tuning constants, HACK/NOTE comments | works |
+| Reason finder: inline comment, then the commit that introduced the line | works, LLM pass optional |
+| Assumptions and the four check types, validated where they are pinned | works |
+| UNDO and STALE flags in one PR comment | works from the CLI |
+| REST API with a frozen contract ([docs/api/openapi.json](docs/api/openapi.json)) | works |
+| Dashboard | works locally |
+| MCP server and Claude Code pre-commit hook | works |
+| GitHub Action that posts the comment on real PRs (#34) | not built yet |
+| Marking a decision stale on a push to main and opening an issue (#36) | not built yet |
+| LLM that turns a recorded reason into a checkable assumption (#40) | not built yet |
+| Hosted API and dashboard (#43) | not deployed yet |
 
-## Stop an agent before it commits
-The PR comment arrives after the work is done. The hook and the MCP server tell a coding agent
-the same thing while it can still change course.
+## How well it works
 
-**Hook.** `.claude/hooks/dt-precommit.sh` is a Claude Code `PreToolUse` hook. When Claude is
-about to run `git commit`, it runs `dt check --staged` (or `--worktree` when the same command
-also stages files). If the commit would undo a decision or make one stale, the commit is blocked
-and Claude is told which decision, why it was made and who made it.
-
-1. Install `dt` and scan the repo once: `dt scan .`
-2. Copy `.claude/hooks/dt-precommit.sh` into the repo and `chmod +x` it.
-3. Register it in the repo's `.claude/settings.json`, then restart Claude Code:
-   ```json
-   {
-     "hooks": {
-       "PreToolUse": [
-         {
-           "matcher": "Bash",
-           "hooks": [
-             {
-               "type": "command",
-               "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/dt-precommit.sh",
-               "timeout": 60
-             }
-           ]
-         }
-       ]
-     }
-   }
-   ```
-
-When the change is intended, Claude reruns the commit as `DT_ACK=1 git commit ...`. The hook
-then asks *you* to allow it, with the flags in the prompt, so the acknowledgement alone doesn't
-let Claude through. In headless runs (`claude -p`, the GitHub agents) there is no one to ask, so
-an acknowledged commit is denied there.
-
-The hook is a guardrail for a cooperating agent, not a security boundary. It reads the command
-with `shlex` and recognises `git commit` (also `/usr/bin/git`, `git -C <dir>`, inside `( )`, after
-`&&`), and checks the working tree instead of the index for `-a`, `-i`/`-o`, a pathspec or an
-earlier `git add`. It doesn't see a commit run through `sh -c`, a git alias or a script.
-
-The hook fails open: no Python, no `dt`, no scan, or a crash in the check (a bad `DT_DB`, the
-database unreachable) lets the commit proceed. A hook that times out (`timeout: 60`) doesn't
-block either, so keep it that way. Set `DT_DB` if the store isn't `decisions.db` in the repo root
-(or `DATABASE_URL`). It looks for `dt` on `PATH`, then `.venv/bin/dt`, then
-`.venv/Scripts/dt.exe` (Windows); set `DT_BIN` to override.
-
-**MCP server.** `claude mcp add decision-tracker -- python -m decision_tracker.mcp_server`
-
-| Tool | What it does |
-|---|---|
-| `get_decisions(path)` | decisions on a file plus repo-level ones, with their assumptions |
-| `explain_decision(id)` | the full record: reason, source, origin, check, assumptions |
-| `check_change(diff)` | the UNDO / STALE flags a diff against HEAD would raise. Applied to a scratch index, never to the checkout |
-| `propose_assumption(decision_id, statement, check)` | saves a pending assumption on the current branch. Refused if the check isn't true at the branch head. Never flags until a human approves it and a push to main finds it true |
+We replayed the history of httpx, requests and fastapi and compared what the tool would have
+said with what later happened to each version pin. The UNDO check fires on nearly every pin
+change, which is true almost by construction. Predicting that a pin will be given up is much
+harder: a naive stand-in for assumptions caught 6 of fastapi's 161 given-up pins ahead of time.
+The numbers and what they do and don't show are in [docs/bench/results.md](docs/bench/results.md).
 
 ## Working on this repo
-Read [CLAUDE.md](CLAUDE.md) and [docs/WORKFLOW.md](docs/WORKFLOW.md). Short version: work starts
+
+`make check` runs ruff, pyright and the tests with an 85% coverage floor. Read
+[CLAUDE.md](CLAUDE.md) and [docs/WORKFLOW.md](docs/WORKFLOW.md) first. Short version: work starts
 from an issue, agents (`@claude-bahram`, `@claude-noah`) only build `agent:approved` issues, big
 calls go to a `needs-decision` issue and end up in [docs/decisions/](docs/decisions/).
