@@ -34,14 +34,16 @@ def test_charge_shape():
 EOF
 git add -A && git commit -q -m "Initial payments client"
 
-# Decision 1: pin urllib3 below 2 (reason lives in the commit message)
-echo "urllib3<2" >> requirements.txt
-git add -A && git commit -q -m "Pin urllib3<2: botocore 1.29 breaks on urllib3 2.0" \
-  -m "botocore vendors an old urllib3 API (DEFAULT_CIPHERS) that 2.0 removed. Unpin once we are on botocore >= 1.31. See incident #41."
-
-# botocore itself, declared so an assumption about its version can be checked (spec 01)
+# botocore first: the urllib3 pin below exists because of it, so botocore is declared at the
+# pin's origin commit and an assumption about its version can be checked there (spec 01)
 echo "botocore==1.29.0" >> requirements.txt
 git add -A && git commit -q -m "Add botocore==1.29.0 for receipt uploads to S3"
+
+# Decision 1: pin urllib3 below 2 (reason lives in the commit message). Inserted above botocore,
+# so the pin is line 3 and botocore line 4, and blame still gives each line its own commit.
+perl -pi -e 'print "urllib3<2\n" if /^botocore==/' requirements.txt
+git add -A && git commit -q -m "Pin urllib3<2: botocore 1.29 breaks on urllib3 2.0" \
+  -m "botocore vendors an old urllib3 API (DEFAULT_CIPHERS) that 2.0 removed. Unpin once we are on botocore >= 1.31. See incident #41."
 
 # Decision 2: tuning constant (reason inline)
 git config user.name "Bob Okafor"; git config user.email "bob@example.com"

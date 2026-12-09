@@ -16,6 +16,8 @@ cat requirements.txt; git log -3 --format='%h %s%n%b' -- requirements.txt
 
 **Output:**
 
+_Recorded before #62, which declares botocore **before** the urllib3 pin in the demo history (so the LLM compiler can validate a botocore check at the pin's origin). The log order below differs today; everything the hook does is the same._
+
 ````
 fastapi==0.115.0
 requests>=2.31

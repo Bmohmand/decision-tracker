@@ -43,6 +43,11 @@ def _scan(store: Store, repo: str, root: Path, args: argparse.Namespace, label: 
     decisions = pipeline.scan(root)
     store.append_event(repo, "scan", {"path": label, "found": len(decisions)})
     store.upsert_decisions(repo, decisions)
+    # LLM path (#40): propose an assumption from each recorded reason; only with
+    # ANTHROPIC_API_KEY set, and every proposal is pending until a human approves it
+    from decision_tracker.assumptions.compile import compile_all
+
+    compiled = compile_all(store, root, decisions, repo)
     if args.json:
         print(json.dumps([d.model_dump(mode="json") for d in decisions], indent=2))
         return 0
@@ -59,6 +64,9 @@ def _scan(store: Store, repo: str, root: Path, args: argparse.Namespace, label: 
         why = (d.reason or "unknown").splitlines()[0]
         print(f"      why: {why}  ({d.reason_source or 'no source'})")
         print(f"      check: {d.check.description if d.check else 'none'}\n")
+    for o in compiled:
+        if o.assumption:
+            print(f"  proposed for {o.decision_id}: {o.assumption.statement} ({o.note}, pending)")
     return 0
 
 

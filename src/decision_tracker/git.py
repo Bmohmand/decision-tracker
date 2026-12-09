@@ -70,6 +70,14 @@ def blame_line(repo: Path, path: str, line: int, rev: str = "HEAD") -> BlameInfo
     )
 
 
+def commit_message(repo: Path, rev: str) -> str | None:
+    """Full message (subject + body) of one commit, or None if `rev` doesn't resolve."""
+    try:
+        return _git(repo, "show", "-s", "--format=%B", rev).strip()
+    except GitError:
+        return None
+
+
 def show_file(repo: Path, rev: str, path: str) -> str | None:
     try:
         return _git(repo, "show", f"{rev}:{path}")
@@ -119,6 +127,35 @@ class GitTree:
         if self._paths is None:
             self._paths = ls_files(self.repo, self.rev)
         return self._paths
+
+
+def worktree_files(root: Path) -> list[str] | None:
+    """Files under `root` that git would see: tracked plus untracked-but-not-ignored, as POSIX
+    paths relative to `root` (which may be a subfolder of the checkout). Submodule contents and
+    nested repos are not listed. None if `root` isn't inside a git work tree; GitError if it is
+    and listing fails (e.g. git's "dubious ownership" check)."""
+    try:
+        inside = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:  # no git on PATH
+        return None
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        return None
+    proc = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise GitError(proc.stderr.decode("utf-8", "replace").strip() or "git ls-files failed")
+    # git writes paths as UTF-8 bytes; decoding with the locale (cp1252 on Windows) would mangle
+    # or reject non-ASCII names, so decode explicitly and keep any odd bytes round-trippable
+    paths = proc.stdout.decode("utf-8", "surrogateescape").split("\0")
+    return sorted({p for p in paths if p})
 
 
 def config_value(repo: Path, key: str) -> str | None:
