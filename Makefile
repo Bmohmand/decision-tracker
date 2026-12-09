@@ -1,4 +1,4 @@
-.PHONY: check lint type test demo serve openapi
+.PHONY: check lint type test demo serve openapi eval-compile
 # relative paths so this works the same on macOS, Linux, WSL and Git Bash on Windows
 DEMO ?= .dt-run/demo-repo
 DEMO_DB ?= .dt-run/dt-demo.db
@@ -35,3 +35,7 @@ serve:
 # regenerate the frozen API contract (#33) after an approved API change
 openapi:
 	python -m decision_tracker.openapi
+
+# live LLM assumption compiler over the demo repo (#40); needs ANTHROPIC_API_KEY
+eval-compile:
+	python scripts/eval_compile.py
