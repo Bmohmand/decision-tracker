@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from decision_tracker import commands, git, main_sync, pipeline
+from decision_tracker import cli, commands, git, main_sync, pipeline
 from decision_tracker.models import Decision
 from decision_tracker.store import Store
 
@@ -65,6 +65,7 @@ def _edge_params(b: Decision) -> dict[str, object]:
 
 def test_a_change_to_timeout_is_one_undo_and_one_stale_then_stale_on_main(world) -> None:
     work, store, a, b = world
+    assert b.status == "pending"  # B needn't be approved for A to rely on it
     main_sync.sync(store, work, REPO, "main")
     reply = _comment(store, work, f'/assume {a.id} "relies on the timeout" --check decision:{b.id}')
     assert reply.ok, reply.message
@@ -107,6 +108,52 @@ def test_assume_command_refuses_what_the_resolver_refuses(world) -> None:
     reply = _comment(store, work, f'/assume {a.id} "relies on it" --check decision:{b.id}', head)
     assert not reply.ok and "TIMEOUT changed from 30 to 5" in reply.message
     assert store.list_assumptions(a.id) == []
+
+
+def _flags(work: Path, store: Store, head: str) -> tuple[list[str], list[str]]:
+    report = pipeline.check_pr(
+        work, store.list_decisions(REPO), "main", head, store.list_assumptions()
+    )
+    return [f.decision.id for f in report.broken], [f.decision.id for f in report.stale]
+
+
+def test_moving_b_flags_nothing_and_deleting_b_flags_both(world) -> None:
+    work, store, a, b = world
+    assert _comment(store, work, f'/assume {a.id} "relies on it" --check decision:{b.id}').ok
+    _git(work, "checkout", "-q", "-b", "docs/config")
+    _commit(work, "Document the config", {"payments/config.py": '"""Gateway."""\n\nTIMEOUT = 30\n'})
+    assert _flags(work, store, "docs/config") == ([], [])
+    _git(work, "checkout", "-q", "-b", "agent/drop-config", "main")
+    _git(work, "rm", "-q", "payments/config.py")
+    _git(work, "commit", "-q", "-m", "Drop the unused config module")
+    assert _flags(work, store, "agent/drop-config") == ([b.id], [a.id])
+
+
+def test_the_same_edge_is_pinned_once_and_wrong_typed_params_are_a_bad_check(world, mcp) -> None:
+    work, store, a, b = world
+    edge = f'/assume {a.id} "relies on it" --check decision:{b.id}'
+    assert _comment(store, work, edge).ok
+    again = _comment(store, work, edge)
+    assert not again.ok and "already relies on" in again.message
+    assert "already relies on" in mcp.propose_assumption(a.id, "x", f"decision:{b.id}")["error"]
+    with pytest.raises(ValueError, match="already relies on"):
+        cli.pinned_check(store, REPO, a.id, f"decision:{b.id}")
+    assert len(store.list_assumptions(a.id)) == 1
+    # other kinds are not deduplicated
+    for _ in range(2):
+        assert _comment(store, work, f'/assume {a.id} "x" --check dependency:botocore<1.31').ok
+    for typed in (
+        'pattern:{"regex":5,"globs":"x"}',
+        'pattern:{"regex":"x","globs":[5]}',
+        'pattern:{"regex":"x","globs":{"a":1}}',
+        'dependency:{"package":"botocore","specifier":5}',
+        'symbol:{"file":["a.py"],"qualname":"f"}',
+        'config_value:{"file":"a.py","name":{"x":1},"value":1}',
+        "pattern:[1]",
+    ):
+        reply = _comment(store, work, f"/assume {a.id} \"x\" --check '{typed}'")
+        assert not reply.ok and reply.message.startswith("Bad check:"), typed
+        assert "bad check" in mcp.propose_assumption(a.id, "x", typed)["error"], typed
 
 
 @pytest.fixture
