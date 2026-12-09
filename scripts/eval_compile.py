@@ -13,7 +13,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from decision_tracker import pipeline
+from decision_tracker import git, pipeline
 from decision_tracker.assumptions.compile import compile_all
 from decision_tracker.store import Store
 
@@ -26,11 +26,15 @@ def main() -> int:
         return 2
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp) / "demo"
-        subprocess.run(
-            ["bash", (ROOT / "scripts" / "make_demo_repo.sh").as_posix(), repo.as_posix()],
-            check=True,
+        # Git for Windows' bash, not WSL's (which can't read E:/ paths)
+        proc = subprocess.run(
+            [git.bash(), (ROOT / "scripts" / "make_demo_repo.sh").as_posix(), repo.as_posix()],
             capture_output=True,
+            text=True,
         )
+        if proc.returncode != 0:
+            print(f"make_demo_repo.sh failed:\n{proc.stderr}", file=sys.stderr)
+            return 1
         store = Store(f"sqlite:///{(Path(tmp) / 'eval.db').as_posix()}")
         decisions = pipeline.scan(repo)
         store.upsert_decisions("demo", decisions)
