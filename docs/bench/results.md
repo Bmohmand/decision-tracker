@@ -157,3 +157,122 @@ dependencies: Black, HTTPX, databases", which name packages without depending on
   cap removed because its reason went away look the same to it. STALE flags in the last
   `--window` commits can't come true inside the window, and pins still live at HEAD are never
   scored as given up, so recent history counts against recall.
+
+## Reasons from PR threads (#91, spec 04) — 2026-12-09
+
+Spec 04 added the PR behind a commit, its review comments and the issues it closes as places to
+look for a reason. This section is the measurement the spec asks for ("Measuring it"). Same
+three repos, same commits as above, the code of slices 04-1 to 04-4 (`f5aab51`), no LLM.
+
+**Short version. It did not work well enough.** Every pin that needed a lookup got one, and
+only 42 of 820 pins got a reason from a thread. Read one by one, 20 of a sample of 30 do not
+say why the line exists. That is 67% "no" against the spec's limit of 20%, so by the spec's own
+rule **the PR source should stay behind `DT_PR_REASONS=1` until it is fixed.** The default was
+not changed in this PR; that is a call for a person. The "real reason" column goes up by 1.7 to
+6.2 points, and most of that rise is noise that the column can't see.
+
+```bash
+git clone https://github.com/encode/httpx && git -C httpx checkout e347fb5
+# token in the environment as GH_TOKEN or GITHUB_TOKEN; it is never printed or stored
+DT_GITHUB_MAX=1200 PYTHONPATH=src python scripts/bench/replay.py httpx \
+    --name encode/httpx --github --json httpx.json
+# requests at 76dfda3d with DT_GITHUB_MAX=700, fastapi at 0124309ed with DT_GITHUB_MAX=2800
+python scripts/bench/replay.py --sample 30 --seed 91 --sample-from httpx.json requests.json fastapi.json
+```
+
+With `--github` each pin's reason is found twice at the same commit, without and with GitHub,
+so "before" and "after" come from one run. The "before" numbers equal the "with the range-pin
+fix" table above, and a run without `--github` still prints exactly those.
+
+### Before and after
+
+| | encode/httpx | psf/requests | fastapi/fastapi |
+|---|---|---|---|
+| Pins found | 277 | 174 | 369 |
+| With a reason, before → after | 165 → 172 (59.6% → 62.1%) | 22 → 25 (12.6% → 14.4%) | 226 → 247 (61.2% → 66.9%) |
+| With a real reason, before → after | 32 → 46 (11.6% → 16.6%) | 19 → 22 (10.9% → 12.6%) | 96 → 119 (26.0% → 32.2%) |
+| Pins that needed a GitHub lookup / answered | 240 / 240 | 152 / 152 | 200 / 200 |
+| GitHub API calls (budget) | 433 (1200) | 35 (700) | 257 (2800) |
+
+"Real" here is still only "the first line is not a bump subject" (`is_routine`). It counts 40
+of the 42 thread reasons as real. The sample check below says about one in five is.
+
+### Where reasons came from
+
+| | httpx before | httpx after | requests before | requests after | fastapi before | fastapi after |
+|---|---|---|---|---|---|---|
+| none | 112 | 105 | 152 | 149 | 143 | 122 |
+| inline comment | 18 | 18 | 2 | 2 | 34 | 34 |
+| commit message | 147 | 139 | 20 | 20 | 192 | 189 |
+| PR (title, body, conversation) | 0 | 13 | 0 | 3 | 0 | 22 |
+| PR review comment | 0 | 2 | 0 | 0 | 0 | 2 |
+| issue closed by the PR | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Of the 42 thread reasons, 31 filled a pin that had no reason and 11 replaced a commit message
+that was only a bump (httpx 8, fastapi 3). No reason came from an issue on any repo.
+
+### The 30-sample check (checked by Claude, not yet by a person)
+
+30 of the 42 thread reasons, drawn with seed 91 (httpx 8, requests 2, fastapi 20). Each was
+read against the question "does it actually say why this line exists?", strictly. All 30 rows,
+with one line of justification each, are in [pr-reasons-sample.md](pr-reasons-sample.md).
+**This is an AI reviewer's judgement. Issue #91 asks for a human hand check, which is still to
+do.**
+
+| | yes | partly | no |
+|---|---|---|---|
+| Count (of 30) | 6 | 4 | 20 |
+| Share | 20% | 13% | 67% |
+
+What the 20 "no" rows are:
+- **Lists copied from the diff or the PR body** (8): a bullet list of package names or of the
+  pins themselves. It names the package, so it passes `_mentions_snippet`, and says nothing.
+- **A word that happens to be a package name** (4): "build backends" for `build`, "coverage
+  data" for `coverage`, a `graphql` directory for `strawberry-graphql`, "docs preview for
+  commit ..." for `pre-commit`.
+- **Pasted output or code** (3): a pip install log, the top of a Python script, a review
+  `suggestion` block that holds only the pin.
+- **Titles and one-liners** (3): "Starlette up version", "see also" plus a link, a title
+  about another package.
+- **Talk about what the upgrade broke** (2): a mypy error after the bump, a note that nobody
+  checked the docs site. A consequence, not a reason.
+
+The 6 "yes" rows are what spec 04 hoped for. requests PR #6069: "We're still stuck on Flask<2.0
+because our test suite broke when it was released and never got fixed." fastapi PR #16285, in
+a review comment: "Ruff 0.16.0 starts linting code inside markdown files. [...] Pinned it to
+`<0.16.0` until then." Neither is in the commit message.
+
+### Effect on the stand-in assumptions
+
+More reasons means more text for the stand-in to find package names in. Pins with a stand-in
+assumption went 20 → 23 (httpx), 5 → 7 (requests), 36 → 45 (fastapi). STALE flags went 5 → 6 on
+httpx and stayed 0 and 11 on the others. STALE recall (0/31, 0/133, 6/161) and strict
+precision (0, n/a, 3/11) did not move. Thread reasons bought nothing downstream on these repos.
+
+### How to read this, and limits
+
+- **The mention test is too weak for thread text.** `_mentions_snippet` asks whether a passage
+  names something on the line. Commit messages are short and about the change, so that mostly
+  works. PR threads hold lists, logs and chatter that name packages all the time. Fixing it
+  means making the test stricter for thread passages (hard rule 5 allows stricter), for
+  example skipping passages that are only a list, a code block or a `suggestion`. That needs its
+  own issue and a rerun of this check; nothing was tuned here.
+- **The yield is low even when it works.** 592 pins needed a lookup and all were answered; 42
+  got a thread reason, and by the sample about a fifth of those are good. That is roughly 8
+  useful reasons for 725 API calls. Version pins in these repos are mostly bot bumps whose PRs
+  say nothing, and bot text is skipped on purpose.
+- **Small numbers.** The pool is 42, the sample 30, and requests contributes 3 reasons from one
+  PR. The 67% is clear of the 20% limit by a wide margin, but the split between yes and partly
+  would shift with another reader.
+- **One reader, and not a person.** See above. Several rows share a passage, so 30 rows are 24
+  distinct texts.
+- **In-sample still.** The same three repos as every table above. Only version pins. Only the
+  deterministic path: the LLM pass over the thread (slice 04-3) was not run, and it may well
+  read these threads better than a substring test does.
+- **Coverage and rate limits.** Nothing was cut off: no run reached its `DT_GITHUB_MAX` or a
+  rate limit (725 calls in total, authenticated limit 5,000 an hour). The client reads the
+  first page of each thread (100 review comments, 20 conversation comments), so a reason deep
+  in a long thread is not seen. Squash merges are found by commit; a pin whose commit GitHub
+  can't map to a PR counts as answered with nothing there.
+- **Threads change.** PR text can be edited or deleted, so a rerun at the same commits can
+  give slightly different numbers. The raw API answers are not kept in the repo.
