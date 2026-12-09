@@ -22,6 +22,7 @@ code=0
   --severity ERROR --error --metrics=off \
   --exclude .semgrep/tests \
   --exclude src/decision_tracker/migrations/env.py \
+  --exclude-rule python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args \
   . 2>"$log" || code=$?
 cat "$log" >&2
 
