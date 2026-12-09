@@ -286,7 +286,8 @@ class SubprocessRunner:
         found = shutil.which(name)
         if found is None:
             raise SemgrepMissing(
-                f"{name} is not installed (pip install 'decision-tracker[semgrep]')"
+                f"{name} is not installed (install Semgrep in its own venv and set "
+                "DT_SEMGREP_BIN, or pip install 'decision-tracker[semgrep]')"
             )
         binary = os.path.abspath(found)  # the run changes directory
         if not configured and sys.platform == "win32" and _in_cwd(binary):
@@ -616,7 +617,10 @@ def _one_by_one(
     """After a batch run that failed as a whole: each of its rules on its own (only its own
     files staged, its own run, its own timeout), so only the rules that really fail stay
     unknown. All of it takes at most FALLBACK_TIMEOUTS timeouts per tree: a rule starts only
-    while a whole timeout is left, and the ones not reached keep no answer."""
+    while a whole timeout is left, and the ones not reached keep no answer. That budget is on
+    top of the failed batch run's own timeout, so the worst case is FALLBACK_TIMEOUTS + 1 = 5
+    timeouts per tree (150 s at the default 30 s). A PR check evaluates two trees (base and the
+    merge commit), about 300 s, which fits the comment job's 10-minute limit."""
     timeout = float(getattr(held.using, "timeout", DEFAULT_TIMEOUT_S))
     budget = FALLBACK_TIMEOUTS * timeout
     for rule in again:

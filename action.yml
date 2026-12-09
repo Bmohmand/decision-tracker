@@ -100,7 +100,11 @@ runs:
         DT_REPO_ID: ${{ github.repository }}
       run: |
         # a database that can't be read yet is handled by the steps below; here it means "none"
-        kinds=$(dt check-kinds "$GITHUB_WORKSPACE" 2>/dev/null) || kinds=""
+        if ! kinds=$(dt check-kinds "$GITHUB_WORKSPACE" 2>"$RUNNER_TEMP/dt-check-kinds.err"); then
+          kinds=""
+          # visible in the log, so a database error doesn't silently read as "no semgrep"
+          echo "::notice title=decision-tracker::dt check-kinds failed, so Semgrep is not installed in this run: $(tail -c 300 "$RUNNER_TEMP/dt-check-kinds.err" | tr '\n' ' ')"
+        fi
         if printf '%s\n' "$kinds" | grep -qx semgrep; then
           echo "semgrep=true" >> "$GITHUB_OUTPUT"
         else
@@ -108,23 +112,26 @@ runs:
         fi
 
     # its own step, without the database URL or a token: pip runs code from the packages it
-    # installs. The package is the one at ACTION_PATH; with `uses: ./` that is the checkout
-    # itself, so in pull_request mode it is the PR's code. What this step does guarantee is that
-    # Python never loads a module from the checkout by accident: it runs from a neutral
-    # directory, in isolated mode (-I: no current directory, no user site, no PYTHON* variables
-    # on sys.path), so a `pip.py` at the root of a PR can't stand in for pip
+    # installs. Semgrep goes into its own venv, never dt's interpreter: its pins (click,
+    # opentelemetry-*) would otherwise downgrade dt's own dependencies (#103), and dt's package
+    # (the one at ACTION_PATH; with `uses: ./` that is the checkout itself) is not reinstalled.
+    # dt finds Semgrep through DT_SEMGREP_BIN. Python never loads a module from the checkout by
+    # accident: it runs from a neutral directory, in isolated mode (-I: no current directory, no
+    # user site, no PYTHON* variables on sys.path), so a `pip.py` or `venv.py` at the root of a
+    # PR can't stand in for pip or venv
     - name: Install Semgrep for the semgrep checks
       if: steps.guard.outputs.run == 'true' && steps.kinds.outputs.semgrep == 'true'
       shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
       run: |
         # never fails the job: without Semgrep these checks are unknown, and unknown neither
         # raises a flag nor closes one
         cd "$RUNNER_TEMP" || cd /
+        venv="$RUNNER_TEMP/semgrep"
         # the one version the runner's flags and the extension map were checked on, the same
         # pin as the semgrep job in .github/workflows/ci.yml (a test compares the two)
-        if python -I -m pip install --quiet "${ACTION_PATH}[semgrep]" "semgrep==1.188.0"; then
+        if python -I -m venv "$venv" \
+          && "$venv/bin/python" -I -m pip install --quiet "semgrep==1.188.0"; then
+          echo "DT_SEMGREP_BIN=$venv/bin/semgrep" >> "$GITHUB_ENV"
           echo "Installed Semgrep for this repo's semgrep checks."
         else
           echo "::warning title=decision-tracker::Semgrep could not be installed; this repo's semgrep checks are unknown in this run."

@@ -114,22 +114,46 @@ small `SemgrepRunner` Protocol so tests can fake it):
 
    Rule ids are `dt-a<assumption_id>`, and matches are split back out by rule id.
 
+   **Known divergence, one way only.** A batch that mixes languages adds one `dt-seen-<lang>`
+   rule per language (a `pattern-regex` that matches every file) to learn which files each
+   language scanned. That rule makes Semgrep parse files its prefilter would otherwise skip, so
+   a file that doesn't parse (e.g. broken JavaScript) can show up as a gap for a rule that,
+   alone, never looked at it. A batched rule can then be **unknown where the same rule alone
+   has an answer** (3 of ~42 comparisons with the real binary in the review of #111). It never
+   goes the other way: a batch never answers where the rule alone is unknown, and never answers
+   true where the rule alone says false or the reverse (a fake-runner test holds this). Unknown
+   never flags, so the cost is a missed flag, never a wrong one.
+
 **Validity** (spec 01's rules, unchanged): a human's check must be true at the pin commit, an
 agent's at the branch head, and the LLM's at the decision's origin commit, or it is kept as prose
 only (hard rule 4).
 
 **Engine.** It runs on `semgrep` from `PATH`, or `DT_SEMGREP_BIN`. That lets a team point it at
-**Opengrep** (an LGPL fork of the same engine) if they prefer. It ships as an optional extra:
-`pip install "decision-tracker[semgrep]"`.
+**Opengrep** (an LGPL fork of the same engine) if they prefer. It ships as an optional extra,
+`pip install "decision-tracker[semgrep]"`, for a local install where sharing one environment is
+fine. Semgrep pins some of its dependencies (`click`, `opentelemetry-*`) and can downgrade dt's
+own, so the Action and CI never use the extra: they install Semgrep into a venv of its own and
+point `DT_SEMGREP_BIN` at it (section 2). That is the recommended setup anywhere dt and Semgrep
+would otherwise share an interpreter.
 
 ## 2. Where it runs
 - **PR check and push sync:** through the existing funnel. No new step.
-- **The Action:** installs the `semgrep` extra **only if the repo has any `semgrep`
+- **The Action:** installs Semgrep **only if the repo has any `semgrep`
   assumptions**, in **every mode that evaluates checks**: PR, push, and the comment job's
-  re-render, which runs `dt check --pr` again. A new `dt check-kinds` prints the check kinds in use, so the step can
-  decide. That keeps the common case fast. If it can't install, those checks are unknown and the job summary says so.
-  The step installs `semgrep==1.188.0`, the same pin as the `semgrep` CI job (section 5): the
-  runner's flags and the extension map were checked on that version.
+  re-render, which runs `dt check --pr` again. A new `dt check-kinds` prints the check kinds in
+  use by assumptions that can be evaluated (`approved` or `pending`), so the step can decide.
+  That keeps the common case fast. If `dt check-kinds` fails (e.g. the database can't be read
+  yet), the log gets a `::notice` and nothing is installed. If it can't install, those checks
+  are unknown and the job summary says so.
+  - **Its own venv.** The step runs `python -I -m venv "$RUNNER_TEMP/semgrep"`, installs
+    `semgrep==1.188.0` there with that venv's own pip (`-I`, from `$RUNNER_TEMP`), and writes
+    `DT_SEMGREP_BIN=$RUNNER_TEMP/semgrep/bin/semgrep` to `$GITHUB_ENV` for the later steps. dt's
+    interpreter is never touched: installing the extra next to dt downgraded `click` and
+    `opentelemetry-api` under it (review of #111, the same coupling as #103).
+  - **The pin** is the same as the `semgrep` CI job's (section 5): the runner's flags and the
+    extension map were checked on that version. CI's `check` job installs the same pin the same
+    way, so the real-binary tests run on every PR (their skip condition honours
+    `DT_SEMGREP_BIN`).
 - **Windows (`make check` on Bahram's machine):** Semgrep says its CLI now runs natively on
   Windows. Tests that need the real binary are marked and skipped when it's missing; every other
   test uses the fake runner.

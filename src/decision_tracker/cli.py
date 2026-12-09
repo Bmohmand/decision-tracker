@@ -150,15 +150,20 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 1 if (report.broken or report.stale) and args.fail_on_break else 0
 
 
+EVALUATED = ("approved", "pending")  # the assumption statuses a check is ever evaluated for
+
+
 def cmd_check_kinds(args: argparse.Namespace) -> int:
     """The check kinds this repo's assumptions use, one per line. The Action reads it to install
-    Semgrep only for a repo that has `semgrep` checks (spec 05 §2)."""
+    Semgrep only for a repo that has `semgrep` checks (spec 05 §2). Only assumptions that can be
+    evaluated count: `approved` (the funnel) and `pending` (promotion on main). A rejected one,
+    or any status added later, never triggers an install."""
     store = Store(args.db)
     ids = {d.id for d in store.list_decisions(_repo_name(Path(args.path)))}
     kinds = {
         a.check_type
         for a in store.list_assumptions()
-        if a.decision_id in ids and a.check_type and a.status != "rejected"
+        if a.decision_id in ids and a.check_type and a.status in EVALUATED
     }
     for kind in sorted(kinds):
         print(kind)

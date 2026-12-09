@@ -2,6 +2,7 @@
 flags open, `dt check-kinds`, and the Action's conditional install."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +19,10 @@ from decision_tracker.assumption_checks import CheckKind, MemoryTree, Truth
 from decision_tracker.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
+# the real binary: DT_SEMGREP_BIN (how CI and the Action install it, in a venv of its own) or
+# `semgrep` from PATH, the way SubprocessRunner looks it up
+SEMGREP_BIN = shutil.which(os.environ.get("DT_SEMGREP_BIN") or "semgrep")
+needs_semgrep = pytest.mark.skipif(SEMGREP_BIN is None, reason="semgrep not installed")
 REPO = "acme/payments"
 GET = "requests.get(...)"
 CLIENT = "payments/client.py"
@@ -344,6 +349,71 @@ def test_one_process_per_tree_whatever_the_number_of_assumptions(
 # ---------------------------------------------------------------- a batch that fails whole
 
 HOSTILE = "web/deep.js"
+
+
+class Prefilter:
+    """Stands in for Semgrep's prefilter (review of #111): a rule parses only the files that
+    hold its pattern's first word, so a file that doesn't parse is an error only for a run that
+    parses it. Our `dt-seen-<lang>` rule (a regex) parses every file of its language, so in a
+    batch that mixes languages the broken file is an error for every rule of that language."""
+
+    def __init__(self, broken: set[str]) -> None:
+        self.broken = broken
+
+    def run(self, rule: Any, files: Any) -> sg.RunOutput:
+        hits: dict[int | str, list[tuple[str, int]]] = {}
+        seen: dict[str, list[str]] = {}
+        parsed: set[str] = set()
+        for r in rule["rules"]:
+            [lang] = r["languages"]
+            mine = [p for p in sorted(files) if p.endswith(sg.EXTENSIONS[lang])]
+            if r["id"].startswith(sg.SEEN_ID):
+                seen[lang] = mine
+                parsed |= set(mine)
+                continue
+            word = r["pattern"].split("(")[0]
+            ours = [p for p in mine if word in files[p]]
+            parsed |= set(ours)
+            hits[r["id"]] = [(p, 1) for p in ours if p not in self.broken]
+        errors = [
+            {"level": "warn", "type": "Syntax error", "path": p}
+            for p in sorted(parsed & self.broken)
+        ]
+        return output(hits, sorted(files), errors=errors, seen=seen)
+
+
+def test_a_mixed_language_batch_is_at_most_less_sure_than_a_rule_alone() -> None:
+    """The one divergence spec 05 §1.4 allows: a batched rule may be unknown where it alone has
+    an answer (our per-language rule makes Semgrep parse a file the rule's prefilter would
+    skip). Never the other way, and never a different true/false."""
+    tree = {
+        "a/x.py": BARE_GET,
+        "c/app.js": "function f( {\n fetch(2)\n",  # doesn't parse; holds `fetch` only
+        "c/ok.js": "fetch(1);\n",
+    }
+    js = {"language": "javascript", "globs": ["c/**"]}
+    checks: dict[int, dict[str, Any]] = {
+        1: check("a/*.py"),
+        2: {**js, "expect": "present", "pattern": "fetch(...)"},
+        3: {**js, "expect": "absent", "pattern": "fetch(...)"},
+        4: {**js, "expect": "present", "pattern": "axios.get(...)"},
+        5: {**js, "expect": "absent", "pattern": "axios.get(...)"},
+    }
+    runner = Prefilter({"c/app.js"})
+    alone = {k: sg.evaluate(p, MemoryTree(tree), runner) for k, p in checks.items()}
+    diverged = set()
+    for picked in ([1, 2, 3, 4, 5], [1, 4], [1, 5], [2, 3, 4, 5], [4, 5]):
+        got = sg.evaluate_many({k: checks[k] for k in picked}, MemoryTree(tree), runner)
+        for k in picked:
+            if got[k] != alone[k]:
+                assert got[k].value is Truth.UNKNOWN, (picked, k, got[k], alone[k])
+                assert alone[k].value is not Truth.UNKNOWN, (picked, k)
+                diverged.add(k)
+    # it does happen, and only in a batch that mixes languages (with python here)
+    assert diverged == {4, 5}
+    assert sg.evaluate_many({k: checks[k] for k in (4, 5)}, MemoryTree(tree), runner) == {
+        k: alone[k] for k in (4, 5)
+    }
 
 
 class Whole:
@@ -811,6 +881,17 @@ def test_check_kinds_prints_the_kinds_in_use(
     store.review_assumption(proposed.id, "NoahSabb", approve=False)
     assert cli.main(["--db", url, "check-kinds", str(work)]) == 0
     assert capsys.readouterr().out == "dependency\nsemgrep\n"
+    # only the statuses a check is evaluated for count: any other (one added later, say) never
+    # triggers an install
+    listed = Store.list_assumptions
+
+    def with_other_status(self: Store) -> list[Any]:
+        rows = listed(self)
+        return [*rows, rows[-1].model_copy(update={"status": "retired"})]
+
+    monkeypatch.setattr(Store, "list_assumptions", with_other_status)
+    assert cli.main(["--db", url, "check-kinds", str(work)]) == 0
+    assert capsys.readouterr().out == "dependency\nsemgrep\n"
     monkeypatch.setenv("DT_REPO_ID", "acme/other")
     assert cli.main(["--db", url, "check-kinds", str(work)]) == 0
     assert capsys.readouterr().out == ""
@@ -831,9 +912,12 @@ def test_the_action_installs_semgrep_only_when_used_in_every_mode() -> None:
     assert kinds["if"] == "steps.guard.outputs.run == 'true'"
     assert install["if"] == f"{kinds['if']} && steps.kinds.outputs.semgrep == 'true'"
     assert "dt check-kinds" in kinds["run"] and "pip" not in kinds["run"]
-    # pip gets no secret, and installs this action's own package, never the PR's
-    assert list(install["env"]) == ["ACTION_PATH"]
-    assert '"${ACTION_PATH}[semgrep]"' in install["run"]
+    # pip gets no secret, and Semgrep gets a venv of its own: dt's interpreter and package are
+    # never touched (installing it next to dt downgraded click and opentelemetry-api)
+    run = install["run"]
+    assert "env" not in install and "ACTION_PATH" not in run and "[semgrep]" not in run
+    assert 'venv="$RUNNER_TEMP/semgrep"' in run and 'python -I -m venv "$venv"' in run
+    assert 'echo "DT_SEMGREP_BIN=$venv/bin/semgrep" >> "$GITHUB_ENV"' in run
     # and the one Semgrep version CI's own semgrep job pins (tests/test_semgrep_ci.py)
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     [pin] = [
@@ -842,7 +926,15 @@ def test_the_action_installs_semgrep_only_when_used_in_every_mode() -> None:
         if (m := re.search(r'"semgrep==[0-9.]+"', s.get("run", "")))
     ]
     assert pin == '"semgrep==1.188.0"'
-    assert f'"${{ACTION_PATH}}[semgrep]" {pin};' in install["run"]
+    assert f'"$venv/bin/python" -I -m pip install --quiet {pin};' in run
+    # CI's check job installs the same pin the same way, before `make check`, so the
+    # real-binary tests below run on every PR
+    steps = ci["jobs"]["check"]["steps"]
+    runs = [s.get("run", "") for s in steps]
+    [at] = [i for i, r in enumerate(runs) if '"$RUNNER_TEMP/semgrep"' in r]
+    assert f"-I -m pip install --quiet {pin}" in runs[at]
+    assert 'DT_SEMGREP_BIN=$RUNNER_TEMP/semgrep/bin/semgrep" >> "$GITHUB_ENV"' in runs[at]
+    assert at < runs.index("make check")
     for step in (kinds, install):
         assert "${{" not in step["run"]
     names = [
@@ -851,21 +943,65 @@ def test_the_action_installs_semgrep_only_when_used_in_every_mode() -> None:
     assert names.index(install["name"]) < names.index("Check the PR")
 
 
-@pytest.mark.parametrize(("pip_ok", "said"), [(True, ""), (False, "**unknown** in this run")])
-def test_a_failed_semgrep_install_never_fails_the_job(
-    tmp_path: Path, pip_ok: bool, said: str
-) -> None:
-    summary = tmp_path / "summary.md"
+@pytest.mark.parametrize("fails_at", ["", "venv", "pip"])
+def test_a_failed_semgrep_install_never_fails_the_job(tmp_path: Path, fails_at: str) -> None:
+    summary, github_env = tmp_path / "summary.md", tmp_path / "github_env"
     summary.write_text("")
+    github_env.write_text("")
+    # `python -I -m venv DIR` makes DIR/bin/python, whose pip install exits as asked
     script = (
-        f"python() {{ return {0 if pip_ok else 1}; }}\n"
-        + _step("Install Semgrep for the semgrep checks")["run"]
+        "python() {\n"
+        f'  [ "{fails_at}" = venv ] && return 1\n'
+        '  mkdir -p "${@: -1}/bin"\n'
+        f"  printf '#!/bin/sh\\nexit {int(fails_at == 'pip')}\\n' > \"${{@: -1}}/bin/python\"\n"
+        '  chmod +x "${@: -1}/bin/python"\n'
+        "}\n" + _step("Install Semgrep for the semgrep checks")["run"]
     )
-    env = {"PATH": "/usr/bin:/bin", "GITHUB_STEP_SUMMARY": summary.as_posix(), "ACTION_PATH": "."}
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "GITHUB_STEP_SUMMARY": summary.as_posix(),
+        "GITHUB_ENV": github_env.as_posix(),
+        "RUNNER_TEMP": tmp_path.as_posix(),
+    }
     proc = subprocess.run([git.bash(), "-c", script], env=env, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
-    assert said in summary.read_text() and bool(summary.read_text()) is not pip_ok
-    assert ("::warning" in proc.stdout) is not pip_ok
+    ok = not fails_at
+    assert bool(summary.read_text()) is not ok and ("::warning" in proc.stdout) is not ok
+    if ok:
+        assert (
+            github_env.read_text() == f"DT_SEMGREP_BIN={tmp_path.as_posix()}/semgrep/bin/semgrep\n"
+        )
+    else:
+        # no DT_SEMGREP_BIN: dt looks for `semgrep` on PATH, and without it the checks are unknown
+        assert "**unknown** in this run" in summary.read_text() and github_env.read_text() == ""
+
+
+@pytest.mark.parametrize(
+    ("dt", "semgrep", "notice"),
+    [
+        ("echo dependency; echo semgrep", "true", False),
+        ("echo dependency", "false", False),
+        ("echo 'could not connect to server' >&2; return 1", "false", True),
+    ],
+)
+def test_a_failed_check_kinds_lookup_says_so_in_the_log(
+    tmp_path: Path, dt: str, semgrep: str, notice: bool
+) -> None:
+    """A database error must not read as "no semgrep" with nothing in the log."""
+    out = tmp_path / "out"
+    script = f"dt() {{ {dt}; }}\n" + _step("Look up the check kinds in use")["run"]
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "GITHUB_OUTPUT": out.as_posix(),
+        "GITHUB_WORKSPACE": tmp_path.as_posix(),
+        "RUNNER_TEMP": tmp_path.as_posix(),
+    }
+    proc = subprocess.run([git.bash(), "-e", "-c", script], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert out.read_text() == f"semgrep={semgrep}\n"
+    assert ("::notice" in proc.stdout) is notice
+    if notice:
+        assert "could not connect to server" in proc.stdout
 
 
 # ---------------------------------------------------------------- the real binary
@@ -880,13 +1016,12 @@ class Counting(sg.SubprocessRunner):
 
 
 @pytest.mark.semgrep
-@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+@needs_semgrep
 def test_real_semgrep_a_get_without_a_timeout_gives_one_stale_flag(
     world, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     work, store, _, hack, a, main = world
-    monkeypatch.delenv("DT_SEMGREP_BIN", raising=False)
-    real = Counting()
+    real = _real(monkeypatch)
     monkeypatch.setattr(sg, "runner", real)
     # two more approved checks the PR touches and keeps true, one in another language
     _pin(
@@ -922,7 +1057,9 @@ def test_real_semgrep_a_get_without_a_timeout_gives_one_stale_flag(
 
 
 def _real(monkeypatch: pytest.MonkeyPatch, timeout: float = sg.DEFAULT_TIMEOUT_S) -> Counting:
-    monkeypatch.delenv("DT_SEMGREP_BIN", raising=False)
+    """The binary the skip condition found, whichever way it was found."""
+    assert SEMGREP_BIN is not None
+    monkeypatch.setenv("DT_SEMGREP_BIN", SEMGREP_BIN)
     return Counting(timeout=timeout)
 
 
@@ -930,7 +1067,7 @@ BARE_GET = "import requests\nrequests.get(u)\n"
 
 
 @pytest.mark.semgrep
-@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+@needs_semgrep
 def test_real_semgrep_a_file_that_hangs_one_rule_leaves_the_other_its_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -946,12 +1083,16 @@ def test_real_semgrep_a_file_that_hangs_one_rule_leaves_the_other_its_answer(
         Truth.FALSE,
         "semgrep matched at a/x.py:2 (expect absent)",
     )
-    assert (got[2].value, got[2].detail) == (Truth.UNKNOWN, "semgrep timed out after 10 s")
-    assert real.runs == 3  # the batch, then each rule alone
+    # unknown either way, but which timeout fires first is a race: Semgrep's own per-file
+    # timeout (one run, a per-file error for b/y.js) or our 10 s process timeout (the batch
+    # fails as a whole, then each rule runs alone)
+    assert got[2].value is Truth.UNKNOWN
+    assert "b/y.js" in got[2].detail or "timed out after 10 s" in got[2].detail, got[2].detail
+    assert real.runs in (1, 3)
 
 
 @pytest.mark.semgrep
-@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+@needs_semgrep
 def test_real_semgrep_a_rejected_rule_or_a_file_clash_costs_only_its_own_rule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -972,7 +1113,7 @@ def test_real_semgrep_a_rejected_rule_or_a_file_clash_costs_only_its_own_rule(
 
 
 @pytest.mark.semgrep
-@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+@needs_semgrep
 def test_real_semgrep_a_broken_file_or_a_readme_costs_no_rule_of_a_batch_its_match(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
