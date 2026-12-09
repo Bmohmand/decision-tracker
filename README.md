@@ -9,7 +9,8 @@ CS146S Aut26 · Bahram Mohmand & Noah Sabbavarapu
 
 ## Try it
 
-Needs Python 3.12 or newer and git, on macOS or Linux (WSL on Windows).
+Needs Python 3.12 or newer and git, on macOS, Linux, or Windows with Git Bash (activate with
+`source .venv/Scripts/activate` there).
 
 ```bash
 python -m venv .venv && source .venv/bin/activate && pip install -e ".[dev,mcp,llm]"
@@ -19,7 +20,7 @@ make demo DEMO_HEAD=deps/bump-botocore     # a PR that makes a decision stale
 
 `make demo` builds a small git repo with history, scans it, and prints the comment a pull request
 would get. The second run is the interesting one. Nobody touches the `urllib3<2` pin, but the PR
-upgrades the package the pin was there for:
+upgrades the package the pin was there for. An excerpt of its comment:
 
 ```
 **1 past decision(s) this PR makes stale**
@@ -51,6 +52,7 @@ approved never flags, and neither does a check that can't tell (unknown).
 flowchart LR
     PR[Pull request] --> ACT[GitHub Action]
     MAIN[Push to main] --> ACT
+    CMT[PR or issue comment] --> ACT
     ACT --> PIPE
     CLI[dt CLI] --> PIPE
     AG[Coding agent] --> HOOK[pre-commit hook]
@@ -58,21 +60,22 @@ flowchart LR
     HOOK --> PIPE
     MCP --> PIPE
 
-    subgraph PIPE["Pipeline (plain code)"]
+    subgraph PIPE["Pipeline: scan, PR check, main sync"]
         DET[Detectors] --> REA[Reason finder]
         REA --> CHK[Checks]
+        REA -.->|"optional LLM"| COMP[Assumption compiler]
     end
 
-    PIPE --> STORE[("Event log and tables<br/>Postgres or SQLite")]
+    PIPE -->|"event first"| STORE[("Event log and tables<br/>Postgres or SQLite")]
     STORE --> API[REST API]
     API --> DASH[Next.js dashboard]
     PIPE --> COM[One PR comment]
     PIPE --> ISS[One issue per stale decision]
 ```
 
-Two parts may call an LLM,
-and only when `ANTHROPIC_API_KEY` is set: the reason finder, and the compiler that proposes an
-assumption from a recorded reason. Detectors, checks and approvals are plain code. The design is in [docs/specs/01-assumptions.md](docs/specs/01-assumptions.md).
+Two parts may call an LLM, and only when `ANTHROPIC_API_KEY` is set: the reason finder, and the
+compiler that proposes an assumption from a recorded reason. Detectors, checks and approvals are
+plain code. The design is in [docs/specs/01-assumptions.md](docs/specs/01-assumptions.md).
 
 ## Dashboard
 
@@ -99,9 +102,12 @@ dt serve                                        # the API, for the dashboard
 ```
 
 Check types are `dependency`, `pattern`, `config_value` and `symbol`. The store is SQLite by
-default (`decisions.db`). Set `DATABASE_URL` for Postgres.
+default (`decisions.db`). For Postgres, install `.[postgres]`, set `DATABASE_URL` and `DT_SCHEMA`
+(`dt_dev` by default, `dt` for the demo; never `public`), then run
+`DT_SCHEMA=dt_dev alembic upgrade head`.
 
 ## GitHub Action
+
 `action.yml` at the repo root checks every pull request and keeps **one** comment on it up to
 date: decisions the PR may undo (UNDO), decisions it makes stale (STALE), and new decisions to
 approve. The flags are saved to the store, so the dashboard shows them too.
@@ -127,6 +133,11 @@ jobs:
           schema: dt
 ```
 
+`@v1` is the first release and does PR checks only. Push sync and comment commands (below) need
+`@main` until the next release tag. If you add `push`, give pushes their own concurrency group
+that doesn't cancel, as this repo's [workflow](.github/workflows/decision-tracker.yml) does, so a
+sync is never killed halfway.
+
 - **First run:** scans the PR's base commit once to record the repo's decisions
   (`dt scan --at <base> --if-empty`); a repo with none is not rescanned on every run. Pin
   assumptions afterwards with `dt assume` so STALE flags have something to check.
@@ -140,7 +151,8 @@ jobs:
   the answer), promotes approved pending assumptions that hold on main, closes the merged PRs'
   flags, and marks a decision `stale` when an assumption goes true to false. Each stale decision
   gets one `decision:stale` issue; answering it in the dashboard closes the issue on the next
-  push. Syncs from the last synced commit, so a skipped run is caught up. Spec 02.
+  push. Syncs from the last synced commit, so a skipped run is caught up. See
+  [spec 02](docs/specs/02-main-and-commands.md).
 - **Comment commands** (`.github/workflows/decision-tracker-commands.yml`): in a PR or
   `decision:stale` issue, owners, members and collaborators can reply `/approve <id>`,
   `/approve-assumption <n>`, `/still-valid <id>`, `/retire <id>`, `/supersede <id> <by id>` or
@@ -177,7 +189,7 @@ assumptions. Setup and limits are in [docs/agents.md](docs/agents.md).
 | MCP server and Claude Code pre-commit hook | works |
 | LLM compiler: proposes a pending assumption from a recorded reason during `dt scan` | works, needs `ANTHROPIC_API_KEY`; not measured on live runs yet |
 | Push to main: marks a decision stale and opens one `decision:stale` issue for it | works |
-| Answering from a PR or issue comment: `/approve`, `/approve-assumption`, `/still-valid`, `/retire`, `/supersede`, `/assume` | works, owners and collaborators only |
+| Answering from a PR or issue comment: `/approve`, `/approve-assumption`, `/still-valid`, `/retire`, `/supersede`, `/assume` | works, owners, members and collaborators only |
 | Hosted API and dashboard (#43) | not deployed yet |
 
 ## How well it works
