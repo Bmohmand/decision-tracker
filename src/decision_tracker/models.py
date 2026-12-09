@@ -16,8 +16,9 @@ Provenance = Literal["human", "agent", "llm"]
 Truth = Literal["true", "false", "unknown"]
 FlagKind = Literal["undo", "stale"]
 FlagState = Literal["open", "dismissed", "resolved"]
-# the four spec 01 assumption check kinds (assumption_checks.CheckKind)
-AssumptionCheck = Literal["dependency", "pattern", "config_value", "symbol"]
+# the four spec 01 assumption check kinds plus spec 03's `decision`
+# (assumption_checks.CheckKind)
+AssumptionCheck = Literal["dependency", "pattern", "config_value", "symbol", "decision"]
 
 
 class DecisionKind(StrEnum):

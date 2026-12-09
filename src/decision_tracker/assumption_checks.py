@@ -1,5 +1,6 @@
-"""The four spec 01 check types (`dependency`, `pattern`, `config_value`, `symbol`) as pure
-functions over a file tree at one commit. Plain code, no LLM, no git, no database.
+"""The four spec 01 check types (`dependency`, `pattern`, `config_value`, `symbol`) and spec
+03's `decision` ("decision B is still in place") as pure functions over a file tree at one
+commit. Plain code, no LLM, no git, no database.
 
 A check evaluates to true / false / unknown. Unknown never flags. Each check's `reads` (the
 paths it looks at) is derived from its type + params, never typed by hand; the staleness funnel
@@ -23,6 +24,10 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
+from pydantic import ValidationError
+
+from decision_tracker import checks
+from decision_tracker.models import Check
 
 
 class CheckKind(StrEnum):
@@ -30,6 +35,7 @@ class CheckKind(StrEnum):
     PATTERN = "pattern"
     CONFIG_VALUE = "config_value"
     SYMBOL = "symbol"
+    DECISION = "decision"
 
 
 class Truth(StrEnum):
@@ -97,8 +103,16 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
             raise ValueError(f"bad regex: {e}") from e
     elif kind is CheckKind.CONFIG_VALUE:
         need("file", "name", "value")
-    else:
+    elif kind is CheckKind.SYMBOL:
         need("file", "qualname")
+    elif kind is CheckKind.DECISION:
+        need("decision_id", "anchor")
+        try:
+            Check.model_validate(params["anchor"])
+        except ValidationError as e:
+            raise ValueError("decision check's anchor is not a stored anchor check") from e
+    else:
+        raise ValueError(f"no validation for check type {kind!r}")
 
 
 def _globs(params: Mapping[str, Any]) -> list[str]:
@@ -112,7 +126,12 @@ def reads(kind: CheckKind, params: Mapping[str, Any]) -> list[str]:
         return list(_DEP_FILES)
     if kind is CheckKind.PATTERN:
         return _globs(params)
-    return [params["file"]]
+    if kind in (CheckKind.CONFIG_VALUE, CheckKind.SYMBOL):
+        return [params["file"]]
+    if kind is CheckKind.DECISION:
+        # the other decision's file: the path lives in the anchor snapshot, not stored twice
+        return [params["anchor"]["path"]]
+    raise ValueError(f"no reads for check type {kind!r}")
 
 
 def _glob_re(glob: str) -> re.Pattern[str]:
@@ -152,7 +171,11 @@ def evaluate(kind: CheckKind, params: Mapping[str, Any], tree: Tree) -> Result:
         return _pattern(params["regex"], _globs(params), params.get("expect", "present"), tree)
     if kind is CheckKind.CONFIG_VALUE:
         return _config_value(params["file"], params["name"], str(params["value"]), tree)
-    return _symbol(params["file"], params["qualname"], tree)
+    if kind is CheckKind.SYMBOL:
+        return _symbol(params["file"], params["qualname"], tree)
+    if kind is CheckKind.DECISION:
+        return _decision(params, tree)
+    raise ValueError(f"no evaluation for check type {kind!r}")
 
 
 # dependency ------------------------------------------------------------------
@@ -386,3 +409,18 @@ def _symbol(file: str, qualname: str, tree: Tree) -> Result:
             return Result(Truth.FALSE, f"{qualname} not found in {file}")
         body = node.body
     return Result(Truth.TRUE, f"{qualname} defined in {file}")
+
+
+# decision --------------------------------------------------------------------
+
+
+def _decision(params: Mapping[str, Any], tree: Tree) -> Result:
+    """ "Decision B is still in place": B's anchor check, as snapshotted when the edge was
+    pinned, against B's file at this commit. No store lookup, so it means what an UNDO on B
+    means and gives the same answer for the same tree."""
+    try:
+        anchor = Check.model_validate(params.get("anchor"))
+    except ValidationError:
+        return Result(Truth.UNKNOWN, "the decision check has no anchor snapshot to evaluate")
+    found = checks.evaluate(anchor, tree.read(anchor.path))
+    return Result(Truth.TRUE if found.passed else Truth.FALSE, found.detail)
