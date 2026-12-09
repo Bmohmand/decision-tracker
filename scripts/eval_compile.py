@@ -24,7 +24,9 @@ def main() -> int:
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("ANTHROPIC_API_KEY is not set: nothing to evaluate.", file=sys.stderr)
         return 2
-    with tempfile.TemporaryDirectory() as tmp:
+    # ignore_cleanup_errors: on Windows a file still held open would crash the run after the
+    # model calls were made, before the report printed
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         repo = Path(tmp) / "demo"
         # Git for Windows' bash, not WSL's (which can't read E:/ paths)
         proc = subprocess.run(
@@ -39,6 +41,7 @@ def main() -> int:
         decisions = pipeline.scan(repo)
         store.upsert_decisions("demo", decisions)
         outcomes = compile_all(store, repo, decisions, "demo", max_calls=len(decisions))
+        store.engine.dispose()  # release eval.db so the temp folder can go (Windows)
     sent = [o for o in outcomes if o.status != "skipped"]
     by = Counter(o.status for o in sent)
     proposed = [o for o in sent if o.proposed_check]
