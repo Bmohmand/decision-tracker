@@ -8,8 +8,8 @@ DEMO_HEAD ?= agent/dependency-cleanup
 check: lint type test
 
 lint:
-	ruff check src tests
-	ruff format --check src tests
+	ruff check src tests scripts
+	ruff format --check src tests scripts
 
 type:
 	pyright --pythonpath "$$(python -c 'import sys; print(sys.executable)')"
