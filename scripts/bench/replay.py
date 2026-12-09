@@ -39,21 +39,26 @@ from decision_tracker.detectors import detect_version_pins
 from decision_tracker.models import Check, Decision
 
 PATHSPECS = [":(glob)**/requirements*.txt", ":(glob)**/pyproject.toml", ":(glob)**/setup.cfg"]
-# what counts as "the pin was given up" (the issue's "removed or loosened")
-GIVEN_UP = ("loosened", "cap_raised", "unpinned")
+# what counts as "the pin was given up" (the issue's "removed or loosened"). "dropped" (the
+# package left the file) is a removal, so it counts on both sides: recall and precision.
+GIVEN_UP = ("loosened", "cap_raised", "unpinned", "dropped")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-# a commit subject that says a version moved, not why the pin exists (dependabot and friends)
-_ROUTINE = re.compile(r"^\W*(bump|update|upgrade|pin|build\(deps|chore\(deps)", re.I)
+# a commit subject that says a version moved, not why the pin exists (dependabot and friends).
+# Whole words only, and not "pin": "Pin urllib3<2: botocore 1.29 breaks..." is a real reason,
+# and so are "Pinning numpy until..." and "Updated the cap because...".
+_ROUTINE = re.compile(r"^\W*(?:(?:bump|update|upgrade)\b|build\(deps\)|chore\(deps\))", re.I)
 
 
 def is_routine(reason: str | None) -> bool:
     return bool(reason) and bool(_ROUTINE.match(reason.splitlines()[0]))
 
 
-def _git(repo: Path, *args: str) -> str:
+def _git(repo: Path, *args: str, check: bool = False) -> str:
     proc = subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, errors="replace"
     )
+    if check and proc.returncode != 0:
+        raise SystemExit(f"git {' '.join(args)} failed in {repo}: {proc.stderr.strip()}")
     return proc.stdout if proc.returncode == 0 else ""
 
 
@@ -120,8 +125,10 @@ class Pin:
     born_commit: str
     check: Check | None
     assumption: dict[str, str] | None = None  # baseline: {"package":, "specifier":}
-    holds: bool = True  # last evaluation of the assumption was true
+    holds: bool = True  # last evaluation of the assumption was true (unknown counts as not)
     stale_at: list[int] = field(default_factory=list)
+    changed_at: list[int] = field(default_factory=list)  # history indexes where it changed
+    given_up_at: list[int] = field(default_factory=list)
 
 
 def _pins(path: str, text: str | None) -> dict[str, tuple[Decision, str]]:
@@ -183,8 +190,7 @@ def baseline_assumption(pin: Pin, names: set[str], files: dict[str, str]) -> dic
 
 
 def replay(repo: Path, window: int = 50, max_commits: int | None = None) -> dict[str, Any]:
-    os.environ.pop("ANTHROPIC_API_KEY", None)  # deterministic: no LLM pass in the reason finder
-    history = _git(repo, "rev-list", "--first-parent", "--reverse", "HEAD").split()
+    history = _git(repo, "rev-list", "--first-parent", "--reverse", "HEAD", check=True).split()
     index = {sha: i for i, sha in enumerate(history)}
     touching = _git(
         repo, "rev-list", "--first-parent", "--reverse", "HEAD", "--", *PATHSPECS
@@ -197,16 +203,17 @@ def replay(repo: Path, window: int = 50, max_commits: int | None = None) -> dict
     all_pins: list[Pin] = []
     events: list[dict[str, Any]] = []
     stale_flags: list[dict[str, Any]] = []
-    changes_by_pin: dict[int, list[int]] = {}  # id(pin) -> history indexes where it changed
-    given_up_by_pin: dict[int, list[int]] = {}
 
     for sha in touching:
         i = index[sha]
         parent = history[i - 1] if i else None
         if parent:
-            changed = _git(repo, "diff", "--name-only", parent, sha, "--", *PATHSPECS).split("\n")
+            # -z: without it git quotes non-ASCII paths, `git show` then fails, and the file
+            # looks deleted
+            out = _git(repo, "diff", "--name-only", "-z", parent, sha, "--", *PATHSPECS)
         else:
-            changed = _git(repo, "ls-tree", "-r", "--name-only", sha, "--", *PATHSPECS).split("\n")
+            out = _git(repo, "ls-tree", "-r", "-z", "--name-only", sha, "--", *PATHSPECS)
+        changed = out.split("\0")
         changed = [p for p in changed if p]
         before_names = _declared_names(files)
         old_text = {p: files.get(p) for p in changed}
@@ -256,9 +263,9 @@ def replay(repo: Path, window: int = 50, max_commits: int | None = None) -> dict
                             "pin_age_commits": i - pin.born,
                         }
                     )
-                    changes_by_pin.setdefault(id(pin), []).append(i)
-                    if what in GIVEN_UP or what == "dropped":
-                        given_up_by_pin.setdefault(id(pin), []).append(i)
+                    pin.changed_at.append(i)
+                    if what in GIVEN_UP:
+                        pin.given_up_at.append(i)
                     del live[(p, pkg)]
                 if pkg in new:
                     d, spec = new[pkg]
@@ -285,43 +292,72 @@ def replay(repo: Path, window: int = 50, max_commits: int | None = None) -> dict
                         "commit": sha,
                         "index": i,
                         "pin": f"{pin.path}: {pin.decision.snippet}",
-                        "pin_id": id(pin),
+                        "_pin": pin,
                         "assumed": f"{pin.assumption['package']}{pin.assumption['specifier']}",
                         "reason": (pin.decision.reason or "").splitlines()[0][:160],
                     }
                 )
-            if value is not ac.Truth.UNKNOWN:
-                pin.holds = value is ac.Truth.TRUE
+            # like pipeline.stale_assumptions: only true -> false flags; unknown in between
+            # resets it, so true -> unknown -> false is not a flag
+            pin.holds = value is ac.Truth.TRUE
         newly_named = names - before_names
         for pin in live.values():
             if pin.assumption is None and (pin in born or newly_named):
                 pin.assumption = baseline_assumption(pin, names, files)
 
-    # --- scores ---
+    return score(all_pins, events, stale_flags, len(history), len(touching), window)
+
+
+def score(
+    all_pins: list[Pin],
+    events: list[dict[str, Any]],
+    stale_flags: list[dict[str, Any]],
+    commits: int,
+    touching: int,
+    window: int,
+) -> dict[str, Any]:
+    """The numbers in docs/bench/results.md, from what `replay` recorded.
+
+    UNDO recall: given-up changes that the pin's UNDO check flagged. The check compares the
+    specifier, so this is close to 100% by construction; it tests the detector-to-check
+    plumbing, and the interesting UNDO number is how many flags are routine bumps.
+    STALE: a flag is scored against the `window` commits after it. A flag closer than that to
+    the end of history can't come true inside its window yet, so it is counted apart
+    (`stale_flags_too_recent`) and left out of both precision numbers.
+    """
     n = len(all_pins)
     given_up = [e for e in events if e["what"] in GIVEN_UP]
     by_what = Counter(e["what"] for e in events)
     undo_by_what = Counter(e["what"] for e in events if e["undo_flag"])
+    last = commits - 1
+    scored: list[dict[str, Any]] = []
     for f in stale_flags:
-        pin_id = f.pop("pin_id")
-        later = [j for j in changes_by_pin.get(pin_id, []) if 0 <= j - f["index"] <= window]
-        gone = [j for j in given_up_by_pin.get(pin_id, []) if 0 <= j - f["index"] <= window]
+        pin = f.pop("_pin")
+        later = [j for j in pin.changed_at if 0 <= j - f["index"] <= window]
+        gone = [j for j in pin.given_up_at if 0 <= j - f["index"] <= window]
         f["pin_given_up_within_window"] = bool(gone)
         f["pin_changed_within_window"] = bool(later)
         f["commits_until_change"] = (later[0] - f["index"]) if later else None
-    hits = sum(1 for f in stale_flags if f["pin_changed_within_window"])
-    strict_hits = sum(1 for f in stale_flags if f["pin_given_up_within_window"])
+        f["too_recent"] = f["index"] + window > last and not later
+        if not f["too_recent"]:
+            scored.append(f)
+    hits = sum(1 for f in scored if f["pin_changed_within_window"])
+    strict_hits = sum(1 for f in scored if f["pin_given_up_within_window"])
+    with_reason = sum(1 for p in all_pins if p.decision.reason)
     real = sum(1 for p in all_pins if p.decision.reason and not is_routine(p.decision.reason))
 
     def pct(a: int, b: int) -> float | None:
         return round(100 * a / b, 1) if b else None
 
     return {
-        "commits": len(history),
-        "commits_touching_dependency_files": len(touching),
+        "commits": commits,
+        "commits_touching_dependency_files": touching,
+        # every version of a pin is a pin here (a re-pin after a bump is a new decision);
+        # distinct_pins counts (file, package) once
         "pins": n,
-        "pins_with_reason": sum(1 for p in all_pins if p.decision.reason),
-        "reason_pct": pct(sum(1 for p in all_pins if p.decision.reason), n),
+        "distinct_pins": len({(p.path, p.package) for p in all_pins}),
+        "pins_with_reason": with_reason,
+        "reason_pct": pct(with_reason, n),
         "reason_sources": dict(
             Counter((p.decision.reason_source or "none").split()[0] for p in all_pins)
         ),
@@ -341,10 +377,11 @@ def replay(repo: Path, window: int = 50, max_commits: int | None = None) -> dict
         "given_up_with_stale_before": sum(1 for e in given_up if e["stale_before"]),
         "stale_recall_pct": pct(sum(1 for e in given_up if e["stale_before"]), len(given_up)),
         "stale_flags": len(stale_flags),
+        "stale_flags_too_recent": len(stale_flags) - len(scored),
         "stale_flags_followed_by_change": hits,
-        "stale_precision_pct": pct(hits, len(stale_flags)),
+        "stale_precision_pct": pct(hits, len(scored)),
         "stale_flags_followed_by_give_up": strict_hits,
-        "stale_strict_precision_pct": pct(strict_hits, len(stale_flags)),
+        "stale_strict_precision_pct": pct(strict_hits, len(scored)),
         "undo_flags_on_moves": undo_by_what["moved"],
         "window": window,
         "stale_flag_list": stale_flags,
@@ -353,7 +390,8 @@ def replay(repo: Path, window: int = 50, max_commits: int | None = None) -> dict
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    os.environ.pop("ANTHROPIC_API_KEY", None)  # deterministic: no LLM pass in the reason finder
+    ap = argparse.ArgumentParser(description=(__doc__ or "Replay benchmark").splitlines()[0])
     ap.add_argument("repo", type=Path)
     ap.add_argument("--name", default=None)
     ap.add_argument("--window", type=int, default=50, help="commits a STALE flag has to come true")
