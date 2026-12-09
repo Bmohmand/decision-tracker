@@ -30,7 +30,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +41,7 @@ from decision_tracker import assumption_checks as ac
 from decision_tracker import git
 from decision_tracker.models import Assumption, Decision
 from decision_tracker.store import Store
+from decision_tracker.untrusted import data_tag
 
 DEFAULT_MAX = 20
 # below this the model is guessing: keep the statement, drop the check
@@ -209,7 +209,7 @@ def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcom
     """Propose one assumption for `d` and store it as a pending LLM assumption."""
     msg, context, deps = _context(repo, d)
     prompt = _PROMPT.format(
-        tag=f"data-{secrets.token_hex(6)}",
+        tag=data_tag(),
         path=d.path,
         kind=d.kind.value,
         snippet=d.snippet,
