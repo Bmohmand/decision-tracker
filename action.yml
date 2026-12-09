@@ -221,11 +221,15 @@ runs:
           echo "issues opened $opened · issues closed $closed"
         } >> "$GITHUB_STEP_SUMMARY"
         # spec 04: reasons from PR threads for decisions that still have none, a few per push
-        # (DT_GITHUB_MAX calls each). Last and never fatal: the sync above is already saved
-        if dt reasons "$GITHUB_WORKSPACE" --refresh --only-unknown > "$out/reasons.txt"; then
-          tail -n 1 "$out/reasons.txt" >> "$GITHUB_STEP_SUMMARY"
-        else
-          echo "::warning title=decision-tracker::The reason backfill failed; the next push tries again."
+        # (DT_GITHUB_MAX calls each). Opt-in: nothing runs unless the workflow sets
+        # DT_PR_REASONS=1 (the benchmark's sample check failed, docs/bench/results.md).
+        # Last and never fatal: the sync above is already saved
+        if [ "${DT_PR_REASONS:-}" = "1" ]; then
+          if dt reasons "$GITHUB_WORKSPACE" --refresh --only-unknown > "$out/reasons.txt"; then
+            tail -n 1 "$out/reasons.txt" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning title=decision-tracker::The reason backfill failed; the next push tries again."
+          fi
         fi
 
     # NOTE: an issue_comment run gets the repo's secrets even on a fork's PR. So this job runs the

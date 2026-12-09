@@ -5,8 +5,9 @@ would have flagged with what actually happened to each version pin.
 
 With `--github` (spec 04, slice 04-5) the reason finder also reads the PR behind each pin and
 the issues it closes, through `github.RestClient` (token from GITHUB_TOKEN or GH_TOKEN, call
-budget from DT_GITHUB_MAX). Each pin's reason is then found twice, without and with GitHub, so
-one run reports both. Off by default: without the flag nothing touches the network.
+budget from DT_GITHUB_MAX; the flag turns DT_PR_REASONS on for its own run). Each pin's reason
+is then found twice, without and with GitHub, so one run reports both. Off by default: without
+the flag nothing touches the network.
 
     python scripts/bench/replay.py --sample 30 --seed 91 --sample-from a.json b.json c.json
 
@@ -544,7 +545,9 @@ def main() -> None:
         ap.error("give the path of a clone")
     client = None
     if args.github:
-        env = {**os.environ, **({"DT_REPO_ID": args.name} if args.name else {})}
+        env = {**os.environ, "DT_PR_REASONS": "1"}
+        if args.name:
+            env["DT_REPO_ID"] = args.name
         client = gh.client_from_env(args.repo, env)
         if client is None:
             raise SystemExit("--github needs GITHUB_TOKEN or GH_TOKEN, and --name owner/repo")

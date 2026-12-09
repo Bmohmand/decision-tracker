@@ -119,6 +119,7 @@ class _Opener:
 
 def _real_client(monkeypatch: pytest.MonkeyPatch, opener: _Opener) -> None:
     monkeypatch.setenv("GH_TOKEN", "ghs_secret")
+    monkeypatch.setenv("DT_PR_REASONS", "1")
     monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: opener)
 
 
