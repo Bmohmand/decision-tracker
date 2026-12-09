@@ -10,11 +10,15 @@ not parse, too many files) is `unknown`, and unknown never flags.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,6 +82,11 @@ class SemgrepParams(BaseModel):
         given = [x for x in (self.pattern, self.patterns, self.pattern_either) if x is not None]
         if len(given) != 1:
             raise ValueError("needs exactly one of pattern, patterns, pattern-either")
+        if self.patterns is not None and not any(
+            c.pattern is not None or c.pattern_inside is not None for c in self.patterns
+        ):
+            # Semgrep rejects such a rule, so the check would be unknown forever
+            raise ValueError("patterns needs at least one pattern or pattern-inside")
         if any(g.count("**") > 1 for g in self.globs):
             raise ValueError("a glob may use ** at most once")
         return self
@@ -98,6 +107,9 @@ def build_rule(p: SemgrepParams) -> dict[str, Any]:
     body = p.model_dump(
         by_alias=True, exclude_none=True, include={"pattern", "patterns", "pattern_either"}
     )
+    if p.pattern_either is not None:
+        # our params take plain strings; Semgrep's schema wants one object per alternative
+        body["pattern-either"] = [{"pattern": alt} for alt in p.pattern_either]
     rule = {"id": RULE_ID, "message": "match", "severity": "INFO", "languages": [p.language]}
     return {"rules": [{**rule, **body}]}
 
@@ -136,6 +148,17 @@ class SemgrepRunner(Protocol):
     def run(self, rule: Mapping[str, Any], files: Mapping[str, str]) -> RunOutput:
         """Run the one-rule config over `files` (repo-relative path → text)."""
         ...
+
+
+def _kill(proc: subprocess.Popen[str]) -> None:
+    """Stop the process and, where the platform has sessions, everything it started."""
+    if sys.platform != "win32":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.kill()
+    proc.communicate()
 
 
 class SubprocessRunner:
@@ -183,23 +206,27 @@ class SubprocessRunner:
             rule_file.write_text(json.dumps(rule), encoding="utf-8")
             env = {**os.environ, "SEMGREP_SEND_METRICS": "off", "SEMGREP_ENABLE_VERSION_CHECK": "0"}
             try:
-                done = subprocess.run(
+                # its own session, so a timeout can stop Semgrep's worker processes too
+                proc = subprocess.Popen(
                     self.command(binary, rule_file),
                     cwd=target,
                     env=env,
                     stdin=subprocess.DEVNULL,
-                    capture_output=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=self.timeout,
-                    check=False,
+                    start_new_session=True,
                 )
-            except subprocess.TimeoutExpired as e:
-                raise SemgrepUnavailable(f"semgrep timed out after {self.timeout:g} s") from e
             except OSError as e:
                 raise SemgrepUnavailable(f"semgrep could not start: {e}") from e
-        return RunOutput(done.returncode, done.stdout)
+            try:
+                stdout, _ = proc.communicate(timeout=self.timeout)
+            except subprocess.TimeoutExpired as e:
+                _kill(proc)
+                raise SemgrepUnavailable(f"semgrep timed out after {self.timeout:g} s") from e
+        return RunOutput(proc.returncode, stdout)
 
 
 @dataclass
@@ -230,11 +257,15 @@ def _locations(out: RunOutput, globs: list[str]) -> list[str] | str:
         data = None
     if not isinstance(data, dict):
         return f"semgrep gave no JSON output (exit {out.returncode})"
-    errors = data.get("errors") or []
-    if errors:
-        first = errors[0] if isinstance(errors[0], dict) else {}
-        what = " ".join(str(first[k]) for k in ("type", "path") if first.get(k))
-        return f"semgrep could not check every file ({what or 'error'})"
+    for e in data.get("errors") or []:
+        # a real run reports a (partly) unparsed target as level "warn" with its path, and a
+        # rule it rejects as level "error"; a warning that names no file says nothing about ours
+        err = e if isinstance(e, dict) else {"level": "error", "type": e}
+        if err.get("path") or err.get("level") != "warn":
+            kind = err.get("type")
+            kind = kind[0] if isinstance(kind, list) and kind else kind
+            what = " ".join(str(x) for x in (kind, err.get("path")) if x)
+            return f"semgrep could not check every file ({what or 'error'})"
     if out.returncode != 0:
         return f"semgrep exited with {out.returncode}"
     found: set[tuple[str, int]] = set()
@@ -245,13 +276,30 @@ def _locations(out: RunOutput, globs: list[str]) -> list[str] | str:
     return [f"{path}:{line}" for path, line in sorted(found)]
 
 
+def _unparsed_python(files: Mapping[str, str]) -> str | None:
+    """The first `.py` file that is not valid Python, if any."""
+    for path, text in files.items():
+        if path.endswith((".py", ".pyi")):
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    ast.parse(text)
+            except (SyntaxError, ValueError):
+                return path
+    return None
+
+
 def evaluate(params: Mapping[str, Any], tree: Tree, using: SemgrepRunner | None = None) -> Result:
     p = parse(params)
     files = select_files(tree, p.globs)
     if files is None:
         return Result(Truth.UNKNOWN, TOO_MANY)
     found: list[str] | str = []
-    if files:
+    broken = _unparsed_python(files) if p.language == "python" else None
+    if broken:
+        # Semgrep's Python parser recovers from some syntax errors without reporting them
+        found = f"{broken} does not parse"
+    elif files:
         try:
             found = _locations((using or runner).run(build_rule(p), files), p.globs)
         except SemgrepUnavailable as e:

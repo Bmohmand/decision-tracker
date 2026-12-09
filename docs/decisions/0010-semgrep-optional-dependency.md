@@ -29,7 +29,8 @@ lets a team point it at Opengrep). It is never imported and never a core depende
 - This stays a class project on our own repo, so Semgrep's licence terms don't constrain us.
 - The Semgrep CLI keeps the flags we use (`scan --config <file> --json --metrics=off
   --disable-version-check --max-target-bytes=0`) and its JSON `results` / `errors` shape
-  within the pinned major version (`semgrep>=1.80,<2`).
+  within the pinned range (`semgrep>=1.188,<2`; 1.188.0 is the version the flags and the
+  output mapping were tested against).
 - Starting Semgrep costs 1–2 s, which batching (slice 05-2) keeps to one run per tree.
 
 ## Alternatives considered
