@@ -19,14 +19,18 @@ import json
 import os
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import BaseModel, ValidationError
 
 from decision_tracker import git
 from decision_tracker.github import THREAD_COMMENTS, GitHub
 from decision_tracker.models import Decision
+
+if TYPE_CHECKING:
+    from decision_tracker.store import Store
 
 _INLINE = re.compile(r"(?:#|//)\s*(?:noqa[:\s][^\s]*\s*)?(.*)$")
 _MARKER_PREFIX = re.compile(r"^(HACK|NOTE|WORKAROUND|XXX|FIXME)[:\s]+", re.I)
@@ -351,3 +355,64 @@ def find_reason(
         d.reason = f"{llm.reason} (assumes: {llm.assumption})"
         d.reason_source = f"llm over {d.reason_source or 'code only'}"
     return d
+
+
+LOOKUP_EVENT = "reasons.looked_up"
+
+
+@dataclass
+class Refreshed:
+    updated: list[tuple[str, str | None, str | None]] = field(default_factory=list)
+    looked_up: list[str] = field(default_factory=list)  # decision ids, in order
+    not_reached: int = 0  # GitHub stopped answering first: these keep their reason
+
+
+def refresh(
+    store: Store, repo: Path, repo_id: str, github: GitHub | None, only_unknown: bool = False
+) -> Refreshed:
+    """Run the reason finder again for the stored, still open decisions of `repo_id`, on the
+    checkout at `repo` (`dt reasons --refresh`, spec 04). A reason that changed is saved with a
+    `decision.reason_updated` event first; a reason is never replaced by "unknown", and an LLM
+    reason never by a plain one.
+
+    `only_unknown` is the push job's backfill: decisions with no reason, and not those an
+    earlier run already looked up and found nothing for, so each run's budget goes to new ones.
+    When GitHub stops answering (budget, rate limit), the decisions not reached are left alone.
+    """
+    out = Refreshed()
+    seen: set[str] = set()
+    if only_unknown:
+        for e in store.events(repo_id):
+            if e.type == LOOKUP_EVENT:
+                seen.update(e.payload.get("looked_up", []))
+    todo = [
+        d
+        for d in store.list_decisions(repo_id)
+        if d.status not in ("superseded", "retired")
+        and not (only_unknown and (d.reason or d.id in seen))
+    ]
+    for n, d in enumerate(todo):
+        if github is not None and github.stopped:
+            out.not_reached = len(todo) - n
+            break
+        path = repo / d.path
+        text = path.read_text(errors="replace") if path.is_file() else ""
+        lines = [ln.strip() for ln in text.splitlines()]
+        at = d.line if 0 < d.line <= len(lines) and lines[d.line - 1] == d.snippet.strip() else 0
+        at = at or lines.index(d.snippet.strip()) + 1 if d.snippet.strip() in lines else at
+        if not at:
+            continue  # the line isn't in this checkout: nothing to blame
+        blank = d.model_copy(update={"line": at, "reason": None, "reason_source": None})
+        fresh = find_reason(repo, blank, text, github=github)
+        if github is not None and github.stopped:
+            out.not_reached = len(todo) - n  # this one's lookups were cut short
+            break
+        out.looked_up.append(d.id)
+        was_llm = (d.reason_source or "").startswith("llm")
+        if not fresh.reason or (was_llm and not (fresh.reason_source or "").startswith("llm")):
+            continue
+        if store.update_reason(d.id, fresh.reason, fresh.reason_source):
+            out.updated.append((d.id, d.reason_source, fresh.reason_source))
+    if github is not None and out.looked_up:
+        store.append_event(repo_id, LOOKUP_EVENT, {"looked_up": out.looked_up})
+    return out

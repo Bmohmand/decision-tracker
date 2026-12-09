@@ -62,6 +62,12 @@ class GitHub(Protocol):
         """`owner/name`, so a closing reference to another repo can be told apart."""
         ...
 
+    @property
+    def stopped(self) -> str | None:
+        """Why a lookup was refused this run (budget, rate limit, GitHub down), else None. Once
+        set, an empty answer means "not looked up", not "nothing there"."""
+        ...
+
     def pulls_for_commit(self, sha: str) -> list[Json]:
         """GET /commits/{sha}/pulls: the PRs that list the commit (title, body, user, ...)."""
         ...
@@ -229,30 +235,34 @@ def _dicts(data: Any) -> list[Json]:
 
 
 def client_from_env(
-    repo: Path, env: Mapping[str, str] | None = None, opener: Opener | None = None
+    repo: Path,
+    env: Mapping[str, str] | None = None,
+    opener: Opener | None = None,
+    *,
+    quiet: bool = False,
 ) -> RestClient | None:
     """The client for this run, or None (with one line on stderr) when there is no token or the
-    repo can't be mapped to `owner/name`. With None the reason finder behaves as without GitHub."""
+    repo can't be mapped to `owner/name`. With None the reason finder behaves as without GitHub.
+    DT_PR_REASONS=0 turns the lookups off. `quiet` leaves out the line on stderr."""
     env = os.environ if env is None else env
+    if env.get("DT_PR_REASONS", "").strip() == "0":
+        return None
     tok = token(env)
     if not tok:
-        print("github: no GITHUB_TOKEN or GH_TOKEN; PR and issue lookups skipped", file=sys.stderr)
-        return None
-    rid = repo_id(repo, env)
-    if not rid:
-        print(
-            "github: can't tell which GitHub repo this is (set DT_REPO_ID=owner/name); "
-            "PR and issue lookups skipped",
-            file=sys.stderr,
-        )
-        return None
-    return RestClient(rid, tok, max_calls=_budget(env), opener=opener)
+        why = "no GITHUB_TOKEN or GH_TOKEN"
+    elif (rid := repo_id(repo, env)) is None:
+        why = "can't tell which GitHub repo this is (set DT_REPO_ID=owner/name)"
+    else:
+        return RestClient(rid, tok, max_calls=_budget(env), opener=opener)
+    if not quiet:
+        print(f"github: {why}; PR and issue lookups skipped", file=sys.stderr)
+    return None
 
 
 @dataclass
 class FakeGitHub:
     """Recorded answers for tests and the demo, keyed like the real cache. `asked` records every
-    lookup in order."""
+    lookup in order. With `max_calls`, lookups past it are refused, as the real budget does."""
 
     pulls: dict[str, list[Json]] = field(default_factory=dict)  # by commit sha
     reviews: dict[int, list[Json]] = field(default_factory=dict)  # by PR number
@@ -260,20 +270,28 @@ class FakeGitHub:
     issues: dict[int, Json] = field(default_factory=dict)  # by issue number
     asked: list[tuple[str, str | int]] = field(default_factory=list)
     repo: str = "o/r"
+    max_calls: int | None = None
+    stopped: str | None = None
+
+    def _ask(self, kind: str, key: str | int) -> bool:
+        if self.stopped is None and self.max_calls is not None:
+            if len(self.asked) >= self.max_calls:
+                self.stopped = f"budget of {self.max_calls} reached"
+        if self.stopped is None:
+            self.asked.append((kind, key))
+        return self.stopped is None
 
     def pulls_for_commit(self, sha: str) -> list[Json]:
-        self.asked.append(("commit", sha))
-        return _dicts(self.pulls.get(sha, []))
+        return _dicts(self.pulls.get(sha, [])) if self._ask("commit", sha) else []
 
     def review_comments(self, number: int) -> list[Json]:
-        self.asked.append(("review", number))
-        return _dicts(self.reviews.get(number, []))
+        return _dicts(self.reviews.get(number, [])) if self._ask("review", number) else []
 
     def issue_comments(self, number: int) -> list[Json]:
-        self.asked.append(("comments", number))
+        if not self._ask("comments", number):
+            return []
         return _dicts(self.comments.get(number, []))[:THREAD_COMMENTS]
 
     def issue(self, number: int) -> Json | None:
-        self.asked.append(("issue", number))
-        got = self.issues.get(number)
+        got = self.issues.get(number) if self._ask("issue", number) else None
         return got if isinstance(got, dict) else None
