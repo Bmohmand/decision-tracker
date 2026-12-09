@@ -147,7 +147,10 @@ only (hard rule 4).
 - **Comment command:** `/assume A "…" --check '<type>:{…}'` on one line, as spec 02 requires.
   The JSON **must be single-quoted**: `commands.py` splits the line with `shlex`, which would
   otherwise strip the inner double quotes and split on spaces. The reply to a parse error says
-  so. Long rules are for the CLI or the dashboard.
+  so. A `'` inside the pattern would end the quoting, so it is written as the JSON escape
+  `'` (`"os.environ['X']"`); a single-quoted check that shlex did not keep
+  character for character is refused with a reply that says this, never pinned as changed.
+  Long rules are for the CLI or the dashboard.
 - **MCP:** `propose_assumption(..., check='semgrep:{...}')`. The tool takes `check` as a
   `<type>:<params>` string, as it does today. Pending, and must be true at the branch head.
 - **LLM compiler** (`compile.py`): a strict `SemgrepParams` model, with the same caps and

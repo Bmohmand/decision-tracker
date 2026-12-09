@@ -271,6 +271,59 @@ def test_slash_assume_single_quoted_bad_json_is_a_bad_check_not_a_quoting_error(
     )  # a whole check, then a stray word
 
 
+ENVIRON = {k: v for k, v in PARAMS.items() if k != "patterns"} | {"pattern": "os.environ['X']"}
+
+
+def test_slash_assume_refuses_a_single_quote_that_shlex_dropped(world, fake) -> None:
+    """Review of #112: `'...os.environ['X']...'` used to pin `os.environ[X]`, the identifier `X`,
+    which with expect absent is always true: an approved check that can never flag."""
+    store, _, repo, pin = world
+    runner = fake(output())
+    typed = "semgrep:" + json.dumps(ENVIRON)
+    reply = slash(store, repo, f"/assume {pin} \"no env X\" --check '{typed}'")
+    assert not reply.ok and reply.message == commands.APOSTROPHE
+    assert "\\u0027" in reply.message and "\n" not in reply.message
+    # a quote that also cuts the check at a space gets the same reply
+    spaced = typed.replace("'X'", "'X Y'")
+    reply = slash(store, repo, f"/assume {pin} \"no env X\" --check '{spaced}'")
+    assert not reply.ok and reply.message == commands.APOSTROPHE
+    assert store.list_assumptions(pin) == [] and runner.calls == []
+    # written as the escape it suggests, the pattern is pinned exactly as meant
+    escaped = typed.replace("'", "\\u0027")
+    reply = slash(store, repo, f"/assume {pin} \"no env X\" --check '{escaped}'")
+    assert reply.ok, reply.message
+    [a] = store.list_assumptions(pin)
+    assert a.check_params is not None and a.check_params["pattern"] == "os.environ['X']"
+
+
+def test_slash_assume_bad_json_in_escaped_double_quotes_is_a_bad_check(world) -> None:
+    """Review of #112: the double quotes survived shlex, so the JSON error is the real one."""
+    store, _, repo, pin = world
+    broken = '"symbol:' + json.dumps(SYMBOL)[:-1].replace('"', '\\"') + ',}"'
+    reply = slash(store, repo, f'/assume {pin} "x" --check {broken}')
+    assert not reply.ok and reply.message.startswith("Bad check: the params are not valid JSON")
+    assert store.list_assumptions(pin) == []
+
+
+def test_slash_assume_stray_word_after_an_invalid_check_is_not_a_quoting_error(world) -> None:
+    """Review of #112: a whole check that fails validation, then a stray `{` word."""
+    store, _, repo, pin = world
+    cobol = "semgrep:" + json.dumps({**PARAMS, "language": "cobol"})
+    reply = slash(store, repo, f"/assume {pin} \"x\" --check '{cobol}' {{stray")
+    assert not reply.ok and reply.message.startswith("Commands:")
+    assert store.list_assumptions(pin) == []
+
+
+def test_slash_assume_quoting_hint_ignores_a_check_flag_in_the_statement(world, fake) -> None:
+    """Review of #112: only the check as typed decides the quoting reply, not the statement."""
+    store, _, repo, pin = world
+    fake(output())
+    bare = CHECK.replace(" ", "")
+    reply = slash(store, repo, f"/assume {pin} \"pin with --check '...'\" --check {bare}")
+    assert not reply.ok and reply.message == commands.QUOTING
+    assert store.list_assumptions(pin) == []
+
+
 @pytest.mark.parametrize("depth", [2_000, 30_000])
 def test_deeply_nested_json_is_a_bad_check_everywhere(world, fake, capsys, depth: int) -> None:
     store, url, repo, pin = world

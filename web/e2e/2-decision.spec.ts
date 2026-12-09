@@ -34,3 +34,33 @@ test("decision: an unknown id is a 404", async ({ page }) => {
   const res = await page.goto("/acme/payments/decisions/000000000000");
   expect(res?.status()).toBe(404);
 });
+
+test("decision: a semgrep check is shown clause by clause, as text", async ({ page }) => {
+  await page.goto("/acme/payments");
+  await page.getByTestId("decision-row").filter({ hasText: "RETRY_TIMEOUT_S" }).click();
+  await expect(page).toHaveURL(/\/decisions\/[0-9a-f]+$/);
+
+  const timeout = page
+    .getByTestId("assumption")
+    .filter({ hasText: "payments GETs always pass a timeout" })
+    .getByTestId("semgrep-check");
+  await expect(timeout).toHaveText(
+    [
+      "language: python",
+      "globs: payments/**/*.py",
+      "expect: absent",
+      "pattern: requests.get(...)",
+      "pattern-not: requests.get(..., timeout=$T, ...)",
+    ].join("\n"),
+  );
+
+  // a pattern holding markup is shown literally, never rendered
+  const markup = page
+    .getByTestId("assumption")
+    .filter({ hasText: "nothing renders" })
+    .getByTestId("semgrep-check");
+  await expect(markup).toContainText('pattern: render("<img src=x>")');
+  await expect(markup).toContainText("pattern-not-inside: def test_$F(...): ...");
+  await expect(markup.locator("img")).toHaveCount(0);
+  await expect(page.getByTestId("assumption").locator("img")).toHaveCount(0);
+});

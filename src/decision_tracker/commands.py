@@ -9,6 +9,7 @@ evaluated on a git tree that is read as data (`git show`), so a PR's code is nev
 
 from __future__ import annotations
 
+import io
 import re
 import shlex
 from dataclasses import dataclass
@@ -25,12 +26,18 @@ ALLOWED = {"OWNER", "MEMBER", "COLLABORATOR"}
 _KINDS = ", ".join(k.value for k in ac.CheckKind if k is not ac.CheckKind.DECISION)
 # the line is split with shlex: without single quotes around it, a JSON check loses its double
 # quotes and is cut at its spaces (spec 05 section 3)
-_QUOTED_CHECK = re.compile(r"\s--check\s+'")
 QUOTING = (
     "Couldn't read the check, so nothing was saved: JSON params must be in single quotes, on "
     'one line, e.g. `/assume <id> "<statement>" --check \'semgrep:{"language": "python", '
     '"globs": ["src/**/*.py"], "expect": "absent", "pattern": "eval(...)"}\'`. Without the '
     "single quotes the double quotes inside the JSON are lost."
+)
+# inside single quotes, a `'` ends the quoting: shlex drops it and the rest is read unquoted, so
+# `os.environ['X']` would be pinned as `os.environ[X]`, a different check
+APOSTROPHE = (
+    "Couldn't read the check, so nothing was saved: a single quote inside the single-quoted "
+    "check ends the quoting and is lost. Write it as the JSON escape `\\u0027`, e.g. "
+    '`"pattern": "os.environ[\\u0027X\\u0027]"`.'
 )
 _DECISION_ID = re.compile(r"^[0-9a-f]{12}$")
 
@@ -38,6 +45,19 @@ _DECISION_ID = re.compile(r"^[0-9a-f]{12}$")
 def _line(text: object, limit: int = 300) -> str:
     """Text a commenter (or a repo) controls, for a reply: one line, no live @mention, no HTML."""
     return safe_text(" ".join(str(text).split())[:limit])
+
+
+def _raw_tail(line: str, index: int) -> str:
+    """The line as typed from its `index`th shlex word on (quotes and all), stripped; "" if it
+    has fewer words. Split the way `shlex.split` splits, so the words line up with it."""
+    stream = io.StringIO(line)
+    lexer = shlex.shlex(stream, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    for _ in range(index):
+        if lexer.get_token() is None:
+            return ""
+    return line[stream.tell() :].strip()
 
 
 @dataclass
@@ -152,14 +172,20 @@ def run(
         return Reply(True, f"`{d.snippet}` is superseded by `{by.snippet}`.")
 
     if cmd == "/assume" and len(args) > 4 and args[2] == "--check" and "{" in "".join(args[3:]):
-        # the check was cut into several words; if the first one is not a whole check, the
-        # JSON was split at its spaces
-        from decision_tracker.cli import parse_check
+        # the check was cut into several words. Only when its first word is not a whole check
+        # (JSON cut at its spaces, or `type: {...}`) is that a quoting problem; a whole check
+        # followed by a stray word gets the usage reply below
+        from decision_tracker.cli import NotJSON, parse_check
 
+        cut = not args[3].partition(":")[2].strip()
         try:
             parse_check(args[3])
+        except NotJSON:
+            cut = True
         except ValueError:
-            return Reply(False, QUOTING)
+            pass
+        if cut:
+            return Reply(False, APOSTROPHE if _raw_tail(first, 4).startswith("'") else QUOTING)
 
     if cmd == "/assume" and len(args) in (2, 4) and (len(args) == 2 or args[2] == "--check"):
         d, err = _decision(store, repo_id, args[0])
@@ -172,11 +198,16 @@ def run(
         if len(args) == 4:
             from decision_tracker.cli import NotJSON, parse_check
 
+            # the check as typed: in single quotes, shlex must have kept every character
+            raw = _raw_tail(first, 4)
+            if raw.startswith("'") and raw != f"'{args[3]}'":
+                return Reply(False, APOSTROPHE)
             try:
                 kind, params = parse_check(args[3])
             except NotJSON as e:
-                # JSON that survived shlex, however it was quoted, never gets here
-                if not _QUOTED_CHECK.search(first):
+                # shlex ate the JSON's double quotes: it was not in single quotes. Anything else
+                # (bad JSON in single quotes, or in escaped double quotes) is a bad check
+                if '"' in raw and '"' not in args[3]:
                     return Reply(False, QUOTING)
                 return Reply(False, f"Bad check: {_line(e)}")
             except ValueError as e:
