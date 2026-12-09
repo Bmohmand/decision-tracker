@@ -16,6 +16,8 @@ Provenance = Literal["human", "agent", "llm"]
 Truth = Literal["true", "false", "unknown"]
 FlagKind = Literal["undo", "stale"]
 FlagState = Literal["open", "dismissed", "resolved"]
+# the four spec 01 assumption check kinds (assumption_checks.CheckKind)
+AssumptionCheck = Literal["dependency", "pattern", "config_value", "symbol"]
 
 
 class DecisionKind(StrEnum):
@@ -97,7 +99,7 @@ class Assumption(BaseModel):
     id: int
     decision_id: str
     statement: str
-    check_type: str | None = None  # none = prose only
+    check_type: AssumptionCheck | None = None  # none = prose only
     check_params: dict[str, Any] | None = None
     reads: list[str] | None = None
     provenance: Provenance
@@ -130,6 +132,18 @@ class PRReport(BaseModel):
     new_decisions: list[Decision]
 
 
+class FlagDetail(BaseModel):
+    """What a PR check recorded with a flag (`flags.detail`, written by Store.record_flags)."""
+
+    pr_title: str | None = None
+    base: str | None = None
+    head: str | None = None
+    merge: str | None = None  # the tree-ish assumptions were evaluated at
+    detail: str | None = None  # UNDO: what the anchor check found
+    before: str | None = None  # STALE: the check's detail at base
+    after: str | None = None  # STALE: the check's detail at the merge commit
+
+
 class FlagRecord(BaseModel):
     """A stored flag (spec 01 `flags`), what the dashboard inbox lists."""
 
@@ -142,8 +156,7 @@ class FlagRecord(BaseModel):
     created_at: datetime
     decision: Decision
     assumption: Assumption | None = None  # stale flags only
-    # pr_title, base, head, merge; undo: detail; stale: before, after
-    detail: dict[str, Any] = Field(default_factory=dict)
+    detail: FlagDetail = Field(default_factory=FlagDetail)
 
 
 class EventRecord(BaseModel):

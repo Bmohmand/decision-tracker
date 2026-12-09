@@ -4,7 +4,7 @@ import { dismissFlag } from "@/app/actions";
 import { Badge, buttonClass, ErrorNote, Ticks } from "@/components/ui";
 import { getFlags, listDecisions } from "@/lib/api";
 import type { FlagRecord } from "@/lib/api";
-import { decisionHref, detailText, evidence, firstLine, kindLabel, when } from "@/lib/format";
+import { decisionHref, evidence, firstLine, kindLabel, when } from "@/lib/format";
 
 const TABS = [
   ["open", "All open", (f: FlagRecord) => f.state === "open"],
@@ -29,9 +29,9 @@ function Flag({ flag, repo, back }: { flag: FlagRecord; repo: string; back: stri
   const d = flag.decision;
   const stale = flag.kind === "stale";
   const where = `${d.path}:${d.line}`;
-  const before = evidence(detailText(flag, "before"));
-  const after = evidence(detailText(flag, "after"));
-  const change = detailText(flag, "detail");
+  const before = evidence(flag.detail?.before ?? null);
+  const after = evidence(flag.detail?.after ?? null);
+  const change = (flag.detail?.detail ?? null);
   return (
     <div
       data-testid={`flag-${flag.kind}`}
@@ -178,7 +178,7 @@ export default async function Inbox({
       )}
       {shown.length === 0 && tab[0] !== "stale" && <p className="text-muted">Nothing here.</p>}
       {[...prs].map(([number, group]) => {
-        const title = detailText(group[0], "pr_title");
+        const title = (group[0].detail?.pr_title ?? null);
         return (
           <section key={number} className="mb-4" data-testid="pr-group">
             <div className="mb-2 flex items-baseline gap-2.5">

@@ -169,3 +169,26 @@ def test_writes_need_the_token_when_set(seeded, monkeypatch: pytest.MonkeyPatch)
     ok = {"Authorization": "Bearer t0ken"}
     assert c.post(f"/decisions/{pin.id}/resolve", json=body, headers=ok).status_code == 200
     assert c.get(f"/decisions/{pin.id}").status_code == 200  # reads stay open
+
+
+def test_flags_filter_by_decision(seeded):
+    c, _, pin, _, _ = seeded
+    mine = c.get("/flags", params={"repo": REPO, "decision_id": pin.id}).json()
+    assert [f["kind"] for f in mine] == ["stale"]
+    assert all(f["decision"]["id"] == pin.id for f in mine)
+
+
+def test_a_humans_answer_survives_a_rerun_of_the_pr_check(seeded, demo_repo: Path):
+    c, store, pin, _, _ = seeded
+    c.post(f"/decisions/{pin.id}/resolve", json={"login": "Bmohmand", "action": "still_valid"})
+    # the PR gets a new push and its check runs again with the same STALE flag
+    report = pipeline.check_pr(
+        demo_repo,
+        store.list_decisions(REPO),
+        "main",
+        "deps/bump-botocore",
+        store.list_assumptions(),
+    )
+    store.record_flags(REPO, 2, report, pr_title="Bump botocore to 1.31.0")
+    [stale] = [f for f in store.list_flags(REPO) if f.kind == "stale"]
+    assert (stale.state, stale.resolved_by) == ("resolved", "Bmohmand")

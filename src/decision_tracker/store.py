@@ -27,6 +27,7 @@ from decision_tracker.models import (
     Decision,
     DecisionKind,
     EventRecord,
+    FlagDetail,
     FlagRecord,
     Level,
     PRReport,
@@ -394,8 +395,9 @@ class Store:
                 key = (row.kind, row.decision_id, row.assumption_id)
                 if key in found:
                     row.detail, seen = found[key], seen | {key}
-                    if row.state == "resolved":
-                        row.state, row.resolved_by = "open", None
+                    # reopen only what a re-run closed; a human's answer (resolved_by) stands
+                    if row.state == "resolved" and row.resolved_by is None:
+                        row.state = "open"
                 elif row.state == "open":
                     row.state = "resolved"
             for key, detail in found.items():
@@ -413,7 +415,11 @@ class Store:
         return self.list_flags(repo, pr_number=pr_number)
 
     def list_flags(
-        self, repo: str | None = None, state: str | None = None, pr_number: int | None = None
+        self,
+        repo: str | None = None,
+        state: str | None = None,
+        pr_number: int | None = None,
+        decision_id: str | None = None,
     ) -> list[FlagRecord]:
         """Newest first."""
         with self.session() as s:
@@ -424,6 +430,8 @@ class Store:
                 q = q.where(db.Flag.state == state)
             if pr_number is not None:
                 q = q.where(db.Flag.pr_number == pr_number)
+            if decision_id is not None:
+                q = q.where(db.Flag.decision_id == decision_id)
             q = q.order_by(db.Flag.created_at.desc(), db.Flag.id.desc())
             return [_flag(s, f, name) for f, name in s.execute(q)]
 
@@ -479,7 +487,7 @@ def _assumption(row: db.Assumption, ev: db.Evaluation | None) -> Assumption:
         id=row.id,
         decision_id=row.decision_id,
         statement=row.statement,
-        check_type=row.check_type,
+        check_type=_db(row.check_type) if row.check_type else None,
         check_params=row.check_params,
         reads=row.reads,
         provenance=_db(row.provenance),
@@ -514,5 +522,5 @@ def _flag(s: Session, row: db.Flag, repo: str) -> FlagRecord:
         created_at=row.created_at,
         decision=_from_row(decision),
         assumption=_assumption(assumption, _latest_eval(s, assumption.id)) if assumption else None,
-        detail=row.detail or {},
+        detail=FlagDetail.model_validate(row.detail or {}),
     )
