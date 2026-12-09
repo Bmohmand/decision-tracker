@@ -121,16 +121,33 @@ class GitTree:
         return self._paths
 
 
-def worktree_files(repo: Path) -> list[str] | None:
-    """Files in the working tree that git would see: tracked plus untracked-but-not-ignored, as
-    repo-relative POSIX paths. None if `repo` isn't the top of a git checkout."""
+def worktree_files(root: Path) -> list[str] | None:
+    """Files under `root` that git would see: tracked plus untracked-but-not-ignored, as POSIX
+    paths relative to `root` (which may be a subfolder of the checkout). Submodule contents and
+    nested repos are not listed. None if `root` isn't inside a git work tree; GitError if it is
+    and listing fails (e.g. git's "dubious ownership" check)."""
     try:
-        if Path(_git(repo, "rev-parse", "--show-toplevel").strip()).resolve() != repo.resolve():
-            return None
-        out = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    except (GitError, OSError):
+        inside = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:  # no git on PATH
         return None
-    return sorted({p for p in out.split("\0") if p})
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        return None
+    proc = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise GitError(proc.stderr.decode("utf-8", "replace").strip() or "git ls-files failed")
+    # git writes paths as UTF-8 bytes; decoding with the locale (cp1252 on Windows) would mangle
+    # or reject non-ASCII names, so decode explicitly and keep any odd bytes round-trippable
+    paths = proc.stdout.decode("utf-8", "surrogateescape").split("\0")
+    return sorted({p for p in paths if p})
 
 
 def config_value(repo: Path, key: str) -> str | None:

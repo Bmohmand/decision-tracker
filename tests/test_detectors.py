@@ -180,18 +180,32 @@ def test_scan_skips_what_git_ignores(tmp_path):
 
     from decision_tracker.detectors import detect_repo
 
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
     def git(*args: str) -> None:
-        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
     git("init", "-q")
-    (tmp_path / ".gitignore").write_text("build-out/\n.next/\n")
-    (tmp_path / "app.py").write_text("x = 1  # HACK: tracked\n")
-    (tmp_path / "new.py").write_text("y = 2  # HACK: untracked, not ignored\n")
-    for ignored in ("build-out/gen.py", ".next/types/validator.ts"):
-        (tmp_path / ignored).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / ignored).write_text("// @ts-ignore\nz = 3  # HACK: ignored\n")
+    (repo / ".gitignore").write_text("build-out/\n.next/\nsub/ign/\n")
+    (repo / "app.py").write_text("x = 1  # HACK: tracked\n")
+    (repo / "new.py").write_text("y = 2  # HACK: untracked, not ignored\n")
+    (repo / "ünï code.py").write_text("w = 4  # HACK: non-ASCII name with a space\n")
+    for path in ("build-out/gen.py", ".next/types/validator.ts", "sub/ok.py", "sub/ign/i.py"):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("z = 3  # HACK: somewhere\n")
     git("add", "app.py", ".gitignore")
-    assert sorted(d.path for d in detect_repo(tmp_path)) == ["app.py", "new.py"]
-    # not a git checkout: everything outside SKIP_DIRS, as before
-    plain = tmp_path / "build-out"
-    assert [d.path for d in detect_repo(plain)] == ["gen.py"]
+    assert sorted(d.path for d in detect_repo(repo)) == [
+        "app.py",
+        "new.py",
+        "sub/ok.py",
+        "ünï code.py",
+    ]
+    # a folder inside the checkout uses git too: its ignored files stay out
+    assert [d.path for d in detect_repo(repo / "sub")] == ["ok.py"]
+    # not a git checkout at all: every file outside SKIP_DIRS, as before
+    plain = tmp_path / "plain"
+    (plain / "build").mkdir(parents=True)
+    (plain / "a.py").write_text("x = 1  # HACK: here\n")
+    (plain / "build" / "b.py").write_text("x = 1  # HACK: skipped dir\n")
+    assert [d.path for d in detect_repo(plain)] == ["a.py"]

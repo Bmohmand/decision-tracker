@@ -9,10 +9,12 @@ from __future__ import annotations
 import ast
 import io
 import re
+import sys
 import tokenize
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
+from decision_tracker import git
 from decision_tracker.models import Decision, DecisionKind, Level
 
 Detector = Callable[[str, str], Iterator[Decision]]
@@ -194,12 +196,18 @@ def place(decision: Decision, text: str) -> Decision:
 
 
 def iter_files(root: Path) -> Iterable[Path]:
-    """Text files to scan. In a git checkout, only what git sees (tracked, or untracked and not
-    ignored), so build output and local scratch (`.next/`, `.dt-run/`) are never decisions.
-    Elsewhere, every file outside SKIP_DIRS."""
-    from decision_tracker import git  # git CLI only; no LLM in the detectors
-
-    listed = git.worktree_files(root)
+    """Text files to scan. In a git checkout (or a folder inside one), only what git sees:
+    tracked, or untracked and not ignored. So build output and local scratch (`.next/`,
+    `.dt-run/`) are never decisions, and submodules are left to their own scans. Outside git,
+    every file outside SKIP_DIRS."""
+    try:
+        listed = git.worktree_files(root)
+    except git.GitError as e:
+        print(
+            f"warning: git can't list {root} ({e}); scanning every file, ignored ones included",
+            file=sys.stderr,
+        )
+        listed = None
     if listed is None:
         candidates = sorted(p for p in root.rglob("*") if p.is_file())
     else:
