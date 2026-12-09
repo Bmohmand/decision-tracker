@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -242,9 +243,9 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     if not sep or not rest:
         raise ValueError("--check needs <type>:<params>")
     if kind is ac.CheckKind.DECISION:
-        if not rest.isalnum():
+        if not re.fullmatch(r"[0-9a-f]+", rest):
             # the snapshot of the other decision comes from its stored row, never typed text
-            raise ValueError("decision checks take a decision id: decision:<id>")
+            raise ValueError("decision checks take a decision id (hex): decision:<id>")
         return kind, {"decision_id": rest}
     if rest.startswith("{"):
         params = json.loads(rest)
@@ -271,6 +272,9 @@ def resolve_decision_check(
     the id plus a snapshot of its anchor check, read from its stored row. `repo_id` is the repo
     the edge is pinned in (its full name, as decisions are stored) and `a_id` the decision the
     edge is pinned on. ValueError if the edge can't be pinned."""
+    if not repo_id:
+        # an empty name would list every repo's decisions
+        raise ValueError("no repo to look the decision up in")
     if b_id == a_id:
         raise ValueError("a decision can't depend on itself")
     b = next((d for d in store.list_decisions(repo_id) if d.id == b_id), None)

@@ -27,7 +27,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import ValidationError
 
 from decision_tracker import checks
-from decision_tracker.models import Check
+from decision_tracker.models import Check, CheckType
 
 
 class CheckKind(StrEnum):
@@ -107,10 +107,9 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
         need("file", "qualname")
     elif kind is CheckKind.DECISION:
         need("decision_id", "anchor")
-        try:
-            Check.model_validate(params["anchor"])
-        except ValidationError as e:
-            raise ValueError("decision check's anchor is not a stored anchor check") from e
+        if not isinstance(params["decision_id"], str):
+            raise ValueError("decision check's decision_id must be a string")
+        _anchor(params)
     else:
         raise ValueError(f"no validation for check type {kind!r}")
 
@@ -130,7 +129,11 @@ def reads(kind: CheckKind, params: Mapping[str, Any]) -> list[str]:
         return [params["file"]]
     if kind is CheckKind.DECISION:
         # the other decision's file: the path lives in the anchor snapshot, not stored twice
-        return [params["anchor"]["path"]]
+        # (malformed params read nothing, so a bad row can't break the funnel for its repo)
+        try:
+            return [_anchor(params).path]
+        except ValueError:
+            return []
     raise ValueError(f"no reads for check type {kind!r}")
 
 
@@ -414,13 +417,42 @@ def _symbol(file: str, qualname: str, tree: Tree) -> Result:
 # decision --------------------------------------------------------------------
 
 
-def _decision(params: Mapping[str, Any], tree: Tree) -> Result:
-    """ "Decision B is still in place": B's anchor check, as snapshotted when the edge was
-    pinned, against B's file at this commit. No store lookup, so it means what an UNDO on B
-    means and gives the same answer for the same tree."""
+# what `checks.evaluate` reads from an anchor check's params, per type
+_ANCHOR_KEYS = {
+    CheckType.VERSION_CONSTRAINT: ("package", "specifier"),
+    CheckType.CONFIG_VALUE: ("name", "value"),
+    CheckType.PATTERN_PRESENT: ("line",),
+}
+
+
+def _anchor(params: Mapping[str, Any]) -> Check:
+    """The anchor snapshot of a `decision` check, or ValueError if `checks.evaluate` couldn't
+    run it: not a `Check`, a path outside the repo, or its own params missing or malformed."""
     try:
         anchor = Check.model_validate(params.get("anchor"))
-    except ValidationError:
-        return Result(Truth.UNKNOWN, "the decision check has no anchor snapshot to evaluate")
+    except ValidationError as e:
+        raise ValueError("decision check's anchor is not a stored anchor check") from e
+    parts = anchor.path.replace("\\", "/").split("/")
+    if not anchor.path or parts[0] == "" or ":" in parts[0] or ".." in parts:
+        raise ValueError(f"decision check's anchor path {anchor.path!r} is not inside the repo")
+    missing = [k for k in _ANCHOR_KEYS[anchor.type] if k not in anchor.params]
+    if missing:
+        raise ValueError(f"decision check's anchor needs {', '.join(missing)}")
+    if anchor.type is CheckType.VERSION_CONSTRAINT:
+        try:
+            SpecifierSet(anchor.params["specifier"])
+        except InvalidSpecifier as e:
+            raise ValueError(f"decision check's anchor has a bad specifier: {e}") from e
+    return anchor
+
+
+def _decision(params: Mapping[str, Any], tree: Tree) -> Result:
+    """Decision B is still in place: B's anchor check, as snapshotted when the edge was pinned,
+    against B's file at this commit. No store lookup, so it means what an UNDO on B means and
+    gives the same answer for the same tree. Params that can't be evaluated are unknown."""
+    try:
+        anchor = _anchor(params)
+    except ValueError as e:
+        return Result(Truth.UNKNOWN, str(e))
     found = checks.evaluate(anchor, tree.read(anchor.path))
     return Result(Truth.TRUE if found.passed else Truth.FALSE, found.detail)

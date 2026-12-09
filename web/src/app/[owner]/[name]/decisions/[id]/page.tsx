@@ -12,6 +12,14 @@ function checkText(a: Assumption): string {
   if (a.check_type === "dependency" && typeof p.package === "string") {
     return `dependency: ${p.package} ${typeof p.specifier === "string" ? p.specifier : ""}`;
   }
+  if (a.check_type === "decision" && typeof p.decision_id === "string") {
+    const anchor = p.anchor;
+    const path =
+      anchor && typeof anchor === "object" && "path" in anchor && typeof anchor.path === "string"
+        ? ` (${anchor.path})`
+        : "";
+    return `decision ${p.decision_id} still in place${path}`;
+  }
   return `${a.check_type}: ${JSON.stringify(p)}`;
 }
 

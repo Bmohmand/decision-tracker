@@ -55,11 +55,41 @@ def test_false_with_the_anchor_detail_or_when_the_file_is_gone() -> None:
     assert (r.value, r.detail) == (Truth.FALSE, "payments/config.py no longer exists")
 
 
-@pytest.mark.parametrize("params", [{"decision_id": "b" * 12}, {**EDGE, "anchor": {"type": "x"}}])
-def test_params_without_a_stored_anchor_are_unknown_and_invalid(params: dict[str, Any]) -> None:
-    assert ac.evaluate(CheckKind.DECISION, params, MemoryTree({})).value is Truth.UNKNOWN
+def _anchored(**changes: Any) -> dict[str, Any]:
+    return {**EDGE, "anchor": {**ANCHOR, **changes}}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"decision_id": "b" * 12},
+        {**EDGE, "anchor": None},
+        {**EDGE, "anchor": "payments/config.py"},
+        {**EDGE, "anchor": [ANCHOR]},
+        _anchored(type="x"),
+        _anchored(params={}),
+        _anchored(params={"name": "TIMEOUT"}),
+        _anchored(type="version_constraint", params={"specifier": "<2"}),
+        _anchored(type="version_constraint", params={"package": "urllib3", "specifier": "<<2"}),
+        _anchored(type="pattern_present", params={}),
+        _anchored(path="/etc/passwd"),
+        _anchored(path="../other/config.py"),
+        _anchored(path="payments/../../config.py"),
+        _anchored(path="C:\\repo\\config.py"),
+        _anchored(path=""),
+    ],
+)
+def test_malformed_params_are_unknown_invalid_and_read_nothing(params: dict[str, Any]) -> None:
+    tree = MemoryTree({"payments/config.py": "TIMEOUT = 30\n", "requirements.txt": "urllib3<2\n"})
+    assert ac.evaluate(CheckKind.DECISION, params, tree).value is Truth.UNKNOWN
+    assert ac.reads(CheckKind.DECISION, params) == []
     with pytest.raises(ValueError):
         ac.validate(CheckKind.DECISION, params)
+
+
+def test_decision_id_must_be_a_string() -> None:
+    with pytest.raises(ValueError, match="decision_id"):
+        ac.validate(CheckKind.DECISION, {**EDGE, "decision_id": 12})
 
 
 def test_parse_check_takes_an_id_and_refuses_typed_params() -> None:
@@ -67,8 +97,16 @@ def test_parse_check_takes_an_id_and_refuses_typed_params() -> None:
         CheckKind.DECISION,
         {"decision_id": "0123456789ab"},
     )
-    for bad in ("decision:", 'decision:{"decision_id": "x", "anchor": {}}', "decision:a b"):
-        with pytest.raises(ValueError):
+    typed = 'decision:{"decision_id": "x", "anchor": {}}'
+    for bad in (
+        "decision:",
+        typed,
+        "decision:a b",
+        "decision:xyz",
+        "decision:ABC123",
+        "decision:é",
+    ):
+        with pytest.raises(ValueError, match="decision id|needs <type>"):
             cli.parse_check(bad)
 
 
@@ -164,6 +202,8 @@ def test_refused_no_check_other_repo_retired_or_itself(world, capsys) -> None:
         assert why in capsys.readouterr().err
         with pytest.raises(ValueError, match="decision"):
             cli.resolve_decision_check(store, repo, target, a_id=a.id)
+    with pytest.raises(ValueError, match="no repo"):
+        cli.resolve_decision_check(store, "", b.id, a_id=a.id)
     raw = json.dumps({"decision_id": b.id, "anchor": ANCHOR})
     assert _assume(url, work, a.id, f"decision:{raw}") == 2
     assert "decision checks take a decision id" in capsys.readouterr().err
