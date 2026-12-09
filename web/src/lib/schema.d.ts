@@ -247,7 +247,7 @@ export interface components {
             /** Statement */
             statement: string;
             /** Check Type */
-            check_type?: ("dependency" | "pattern" | "config_value" | "symbol") | null;
+            check_type?: ("dependency" | "pattern" | "config_value" | "symbol" | "decision") | null;
             /** Check Params */
             check_params?: {
                 [key: string]: unknown;
