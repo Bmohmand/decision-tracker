@@ -83,6 +83,10 @@ def test_parse_check_file_spelling() -> None:
     ):
         with pytest.raises(ValueError):
             cli.parse_check(bad)
+    with pytest.raises(ValueError, match="use one @"):
+        cli.parse_check(f"dependency:h11<0.15@{MANIFEST}@{MANIFEST}")
+    with pytest.raises(ValueError, match="'h11 @ https://example.com/h11.whl' has no version"):
+        cli.parse_check("dependency:h11 @ https://example.com/h11.whl")
 
 
 class _Client:
@@ -97,17 +101,29 @@ class _Client:
         return type("Msg", (), {"content": [block]})()
 
 
-def test_llm_check_for_a_module_level_pin_reads_its_manifest(work: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("package", "specifier", "file"),
+    [
+        ("h11", "<0.15", MANIFEST),  # declared next to the pin: read there
+        ("botocore", "<1.31", None),  # declared only at the root: the root manifests, as before
+    ],
+)
+def test_llm_check_for_a_module_level_pin(
+    work: Path, tmp_path: Path, package: str, specifier: str, file: str | None
+) -> None:
     store, _, pin_id = _scanned(work, tmp_path)
     pin = store.get(pin_id)
     assert pin is not None
+    params = {"package": package, "specifier": specifier}
     answer = {
-        "statement": "h11 is below 0.15",
+        "statement": f"{package} is {specifier}",
         "check_type": "dependency",
-        "params": {"package": "h11", "specifier": "<0.15"},
+        "params": params,
         "confidence": 0.9,
     }
     [out] = compile_all(store, work, [pin], cli._repo_name(work), client=_Client(answer))
     assert out.status == "check" and out.assumption is not None
-    assert out.assumption.check_params == {"package": "h11", "specifier": "<0.15", "file": MANIFEST}
-    assert out.assumption.reads == [MANIFEST] and out.assumption.status == "pending"
+    a = out.assumption
+    assert a.check_params == (params if file is None else {**params, "file": file})
+    assert a.reads == ([file] if file else ["requirements*.txt", "pyproject.toml", "setup.cfg"])
+    assert (a.status, a.value) == ("pending", "true")

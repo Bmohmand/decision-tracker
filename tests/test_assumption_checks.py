@@ -233,6 +233,13 @@ def test_dependency_file_reads_only_that_manifest():
         "a//setup.cfg",
         "",
         3,
+        "services/*/requirements.txt",
+        "a/requirements?.txt",
+        "a/[ab]/setup.cfg",
+        " a/setup.cfg",
+        "a /setup.cfg",
+        "a/setup.cfg ",
+        "C:/repo/requirements.txt",
     ],
 )
 def test_dependency_file_must_be_a_manifest_inside_the_repo(file):

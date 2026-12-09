@@ -245,15 +245,27 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
         if not isinstance(params, dict):
             raise ValueError("check params must be a JSON object")
     elif kind is ac.CheckKind.DEPENDENCY:
-        rest, at, file = rest.partition("@")
+        file: str | None = None
         try:
+            # the whole text first, so `pkg @ https://...` keeps its own error below
             req = Requirement(rest)
         except InvalidRequirement as e:
-            raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            rest, at, file = rest.partition("@")
+            if not at:
+                raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            if "@" in file:
+                raise ValueError(
+                    "use one @: dependency:<requirement>@<manifest path>, e.g. "
+                    "dependency:httpx<0.28@services/api/requirements.txt"
+                ) from None
+            try:
+                req = Requirement(rest)
+            except InvalidRequirement as e2:
+                raise ValueError(f"bad requirement {rest!r}: {e2}") from e2
         if not str(req.specifier):
             raise ValueError(f"{rest!r} has no version specifier")
         params = {"package": req.name, "specifier": str(req.specifier)}
-        if at:
+        if file is not None:
             params["file"] = file.strip()
     else:
         raise ValueError(f"{kind} checks take JSON params: {kind}:{{...}}")

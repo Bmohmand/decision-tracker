@@ -70,13 +70,13 @@ _DEP_FILES = ("requirements*.txt", "pyproject.toml", "setup.cfg")
 
 
 def is_manifest(path: str) -> bool:
-    """A dependency manifest the `dependency` check can read, in any folder: its `file` param."""
+    """A dependency manifest the `dependency` check can read, in any folder: its `file` param.
+    One literal repo-relative path: no `..`, no globs, no drive letter, no padded parts."""
     parts = path.split("/")
     return (
-        bool(path)
-        and not path.startswith("/")
-        and "\\" not in path
-        and not any(p in ("", ".", "..") for p in parts)
+        not path.startswith("/")
+        and not re.search(r"[*?\[\\:]", path)
+        and not any(p in ("", ".", "..") or p != p.strip() for p in parts)
         and any(matches(g, parts[-1]) for g in _DEP_FILES)
     )
 
@@ -217,6 +217,11 @@ def _declared(package: str, tree: Tree, file: str | None = None) -> list[tuple[s
         if canonicalize_name(req.name) == want:
             found.append((path, req))
     return found
+
+
+def declares(package: str, tree: Tree, file: str | None = None) -> bool:
+    """Is `package` declared at all, in the root manifests or in `file`?"""
+    return bool(_declared(package, tree, file))
 
 
 def _ver(text: str) -> Version | None:
