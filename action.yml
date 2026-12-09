@@ -122,7 +122,9 @@ runs:
         # never fails the job: without Semgrep these checks are unknown, and unknown neither
         # raises a flag nor closes one
         cd "$RUNNER_TEMP" || cd /
-        if python -I -m pip install --quiet "${ACTION_PATH}[semgrep]"; then
+        # the one version the runner's flags and the extension map were checked on, the same
+        # pin as the semgrep job in .github/workflows/ci.yml (a test compares the two)
+        if python -I -m pip install --quiet "${ACTION_PATH}[semgrep]" "semgrep==1.188.0"; then
           echo "Installed Semgrep for this repo's semgrep checks."
         else
           echo "::warning title=decision-tracker::Semgrep could not be installed; this repo's semgrep checks are unknown in this run."

@@ -236,7 +236,7 @@ def test_a_pip_module_in_the_checkout_does_not_run_in_the_install_step(tmp_path:
     assert "Installed Semgrep" in proc.stdout and not summary.exists()
     cwd, *argv = seen.read_text().splitlines()
     assert Path(cwd).resolve() == (tmp_path / "rt").resolve()
-    assert argv == ["-I", "-m", "pip", "install", "--quiet", f"{ws}[semgrep]"]
+    assert argv == ["-I", "-m", "pip", "install", "--quiet", f"{ws}[semgrep]", "semgrep==1.188.0"]
     assert not marker.exists()
     # the same call the way the step was first written does run the checkout's pip.py
     step('python -m pip install --quiet "${ACTION_PATH}[semgrep]" || true')

@@ -99,8 +99,10 @@ small `SemgrepRunner` Protocol so tests can fake it):
      gets its own `paths.include` from its globs, and matches are also post-filtered with
      `ac.matches`, so a rule never sees another rule's files.
    - **Per-rule failure.** A parse error is attributed by path: only rules whose globs cover the
-     failing file can become unknown, and then only if they have no match (step 3). The file cap is counted per rule too, so one rule with broad
-     globs can't make every other rule unknown.
+     failing file can become unknown, and then only if they have no match (step 3). Step 3
+     holds for each rule of a batch and for each rule run alone after a failed batch: its own
+     files by its language's extensions, its own matches, its own unchecked files. The file cap
+     is counted per rule too, so one rule with broad globs can't make every other rule unknown.
    - **A run that fails as a whole falls back to one run per rule.** A timeout, an error exit
      that doesn't name the rule, no output, or files that can't be staged together are no
      answer for any rule of the batch. Each rule is then run on its own (its own files, its own
@@ -126,6 +128,8 @@ only (hard rule 4).
   assumptions**, in **every mode that evaluates checks**: PR, push, and the comment job's
   re-render, which runs `dt check --pr` again. A new `dt check-kinds` prints the check kinds in use, so the step can
   decide. That keeps the common case fast. If it can't install, those checks are unknown and the job summary says so.
+  The step installs `semgrep==1.188.0`, the same pin as the `semgrep` CI job (section 5): the
+  runner's flags and the extension map were checked on that version.
 - **Windows (`make check` on Bahram's machine):** Semgrep says its CLI now runs natively on
   Windows. Tests that need the real binary are marked and skipped when it's missing; every other
   test uses the fake runner.

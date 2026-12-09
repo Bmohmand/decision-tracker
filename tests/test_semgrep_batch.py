@@ -834,6 +834,15 @@ def test_the_action_installs_semgrep_only_when_used_in_every_mode() -> None:
     # pip gets no secret, and installs this action's own package, never the PR's
     assert list(install["env"]) == ["ACTION_PATH"]
     assert '"${ACTION_PATH}[semgrep]"' in install["run"]
+    # and the one Semgrep version CI's own semgrep job pins (tests/test_semgrep_ci.py)
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    [pin] = [
+        m.group(0)
+        for s in ci["jobs"]["semgrep"]["steps"]
+        if (m := re.search(r'"semgrep==[0-9.]+"', s.get("run", "")))
+    ]
+    assert pin == '"semgrep==1.188.0"'
+    assert f'"${{ACTION_PATH}}[semgrep]" {pin};' in install["run"]
     for step in (kinds, install):
         assert "${{" not in step["run"]
     names = [
