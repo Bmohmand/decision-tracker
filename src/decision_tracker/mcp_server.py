@@ -22,7 +22,7 @@ from fastmcp import FastMCP
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import cli, git, pipeline
-from decision_tracker.models import Decision, Level
+from decision_tracker.models import Decision
 from decision_tracker.store import Store
 
 mcp = FastMCP("decision-tracker")
@@ -65,11 +65,12 @@ def _brief(d: Decision) -> dict[str, Any]:
 
 @mcp.tool
 def get_decisions(path: str) -> list[dict[str, Any]]:
-    """Decisions that apply to a file: ones in that file plus repo-level ones. Call this
+    """Decisions that apply to a file: ones in that file, module-level ones for its folder
+    and repo-level ones. Call this
     before editing a file so you know which choices were deliberate."""
     out = []
     for d in _known():
-        if d.path == path or d.level is Level.REPO:
+        if pipeline.applies_to(d, path):
             out.append(
                 {
                     **_brief(d),
@@ -136,10 +137,11 @@ def propose_assumption(
     """Record something that must stay true for a decision to be right, e.g. on the
     `urllib3<2` pin: "botocore is below 1.31", with check `dependency:botocore<1.31`.
 
-    `check` is `dependency:<requirement>`, `decision:<id>` when this decision relies on
-    another one staying in place (an id from `get_decisions`), or `<type>:{json params}` for
-    the types pattern, config_value and symbol. Leave it out for a prose-only assumption (kept,
-    never flagged).
+    `check` is `dependency:<requirement>` (add `@<path>` for a subfolder manifest, e.g.
+    `dependency:httpx<0.28@services/api/requirements.txt`), `decision:<id>` when this decision
+    relies on another one staying in place (an id from `get_decisions`), or
+    `<type>:{json params}` for the types pattern, config_value and symbol. Leave it out for a
+    prose-only assumption (kept, never flagged).
 
     The proposal is saved as pending on the current branch, and pending never flags. It starts
     to count only after a human approves it and a push to main finds it true there (spec 01).

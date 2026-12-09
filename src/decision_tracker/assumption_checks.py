@@ -75,6 +75,18 @@ class MemoryTree:
 _DEP_FILES = ("requirements*.txt", "pyproject.toml", "setup.cfg")
 
 
+def is_manifest(path: str) -> bool:
+    """A dependency manifest the `dependency` check can read, in any folder: its `file` param.
+    One literal repo-relative path: no `..`, no globs, no drive letter, no padded parts."""
+    parts = path.split("/")
+    return (
+        not path.startswith("/")
+        and not re.search(r"[*?\[\\:]", path)
+        and not any(p in ("", ".", "..") or p != p.strip() for p in parts)
+        and any(matches(g, parts[-1]) for g in _DEP_FILES)
+    )
+
+
 # ---------------------------------------------------------------- params + reads
 
 
@@ -101,6 +113,11 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
             SpecifierSet(params["specifier"])
         except InvalidSpecifier as e:
             raise ValueError(f"bad specifier {params['specifier']!r}") from e
+        file = params.get("file")
+        if file is not None and not (isinstance(file, str) and is_manifest(file)):
+            raise ValueError(
+                f"file must be a repo-relative path to one of {', '.join(_DEP_FILES)}, not {file!r}"
+            )
     elif kind is CheckKind.PATTERN:
         need("regex", "globs")
         text("regex")
@@ -138,7 +155,8 @@ def _globs(params: Mapping[str, Any]) -> list[str]:
 def reads(kind: CheckKind, params: Mapping[str, Any]) -> list[str]:
     """Paths / globs the check looks at, derived from type + params."""
     if kind is CheckKind.DEPENDENCY:
-        return list(_DEP_FILES)
+        # the root manifests, or the one subfolder manifest named by `file` (spec 03 section 5)
+        return [params["file"]] if params.get("file") else list(_DEP_FILES)
     if kind is CheckKind.PATTERN:
         return _globs(params)
     if kind in (CheckKind.CONFIG_VALUE, CheckKind.SYMBOL):
@@ -185,7 +203,7 @@ def touches(read_globs: Iterable[str], changed: Iterable[str]) -> bool:
 
 def evaluate(kind: CheckKind, params: Mapping[str, Any], tree: Tree) -> Result:
     if kind is CheckKind.DEPENDENCY:
-        return _dependency(params["package"], params["specifier"], tree)
+        return _dependency(params["package"], params["specifier"], tree, params.get("file"))
     if kind is CheckKind.PATTERN:
         return _pattern(params["regex"], _globs(params), params.get("expect", "present"), tree)
     if kind is CheckKind.CONFIG_VALUE:
@@ -202,16 +220,18 @@ def evaluate(kind: CheckKind, params: Mapping[str, Any], tree: Tree) -> Result:
 Bound = tuple[Version, bool]  # (version, inclusive)
 
 
-def _declared(package: str, tree: Tree) -> list[tuple[str, Requirement]]:
+def _declared(package: str, tree: Tree, file: str | None = None) -> list[tuple[str, Requirement]]:
+    """Where `package` is declared: in the root manifests, or only in `file` when given."""
     want = canonicalize_name(package)
     lines: list[tuple[str, str]] = []
-    for path in sorted(tree.paths()):
+    for path in sorted(tree.paths()) if file is None else [file]:
         text = tree.read(path)
         if text is None:
             continue
-        if matches("requirements*.txt", path):
+        name = path if file is None else path.rsplit("/", 1)[-1]
+        if matches("requirements*.txt", name):
             lines += [(path, ln.split("#", 1)[0].strip()) for ln in text.splitlines()]
-        elif path == "pyproject.toml":
+        elif name == "pyproject.toml":
             try:
                 proj = tomllib.loads(text).get("project", {})
             except tomllib.TOMLDecodeError:
@@ -220,7 +240,7 @@ def _declared(package: str, tree: Tree) -> list[tuple[str, Requirement]]:
             for extra in proj.get("optional-dependencies", {}).values():
                 deps += extra
             lines += [(path, d) for d in deps]
-        elif path == "setup.cfg":
+        elif name == "setup.cfg":
             cfg = configparser.ConfigParser()
             try:
                 cfg.read_string(text)
@@ -239,6 +259,11 @@ def _declared(package: str, tree: Tree) -> list[tuple[str, Requirement]]:
         if canonicalize_name(req.name) == want:
             found.append((path, req))
     return found
+
+
+def declares(package: str, tree: Tree, file: str | None = None) -> bool:
+    """Is `package` declared at all, in the root manifests or in `file`?"""
+    return bool(_declared(package, tree, file))
 
 
 def _ver(text: str) -> Version | None:
@@ -304,10 +329,10 @@ def _fmt(lo: Bound | None, hi: Bound | None) -> str:
     return f"{left}, {right}"
 
 
-def _dependency(package: str, specifier: str, tree: Tree) -> Result:
-    found = _declared(package, tree)
+def _dependency(package: str, specifier: str, tree: Tree, file: str | None = None) -> Result:
+    found = _declared(package, tree, file)
     if not found:
-        return Result(Truth.UNKNOWN, f"{package} is not declared")
+        return Result(Truth.UNKNOWN, f"{package} is not declared" + (f" in {file}" if file else ""))
     declared = SpecifierSet()
     for _, req in found:
         declared &= req.specifier

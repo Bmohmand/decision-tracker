@@ -26,7 +26,6 @@ from decision_tracker.models import (
     EventRecord,
     FlagRecord,
     FlagState,
-    Level,
 )
 from decision_tracker.store import Store
 
@@ -225,6 +224,8 @@ def list_decisions(
 ) -> list[Decision]:
     """`repo` is owner/name. With `path`: decisions at that file (or function, with `symbol`)
     and every level above it, i.e. repo-level ones too."""
+    # the docstring is the frozen OpenAPI description; "every level above" includes module-level
+    # decisions for the path's folder (spec 03 section 5)
     ds = store().list_decisions(repo)
     if status is not None:
         ds = [d for d in ds if d.status == status]
@@ -233,8 +234,8 @@ def list_decisions(
     return [
         d
         for d in ds
-        if d.level is Level.REPO
-        or (d.path == path and (symbol is None or d.symbol in (None, symbol)))
+        if pipeline.applies_to(d, path)
+        and (d.path != path or symbol is None or d.symbol in (None, symbol))
     ]
 
 
