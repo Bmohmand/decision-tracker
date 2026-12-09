@@ -135,7 +135,9 @@ function describe(
         ? { text: `Assumption pinned: "${p.statement}"`, tone: "good" }
         : { text: `${p.provenance === "agent" ? "Agent" : "LLM"} proposed "${p.statement}"` };
     case "decision.approval":
-      return { text: p.approval === "approved" ? "Approved" : `Marked ${p.approval}`, tone: "good" };
+      return p.approval === "approved"
+        ? { text: "Approved", tone: "good" }
+        : { text: p.approval === "rejected" ? "Marked not a decision" : `Marked ${p.approval}` };
     case "assumption.reviewed":
       return { text: p.approve ? "Proposed assumption approved" : "Proposed assumption rejected" };
     case "decision.resolved":
@@ -177,7 +179,7 @@ function describe(
       return { text: `First seen on main${typeof p.to === "string" ? ` at commit ${shortSha(p.to)}` : ""}` };
     case "decision.reactivated":
       return { text: `The line is back on main${at}, so this is pending again` };
-    case "decision.moved":
+    case "decision.moved": // written by the rename handling from #71
       return {
         text:
           p.superseded_by === id
@@ -251,7 +253,6 @@ export default async function DecisionPage({
   const onMain = d.status === "stale";
   const first = staleFlags[0];
   const kind = kindLabel(d.kind);
-  // only live decisions can replace this one
   // history lines name other decisions by what they are, not by id
   const nameOf = (other: unknown) => others.find((o) => o.id === other)?.snippet ?? String(other);
   // why it is stale on main: the push sync's last decision.stale event (spec 02)
@@ -261,6 +262,7 @@ export default async function DecisionPage({
         | undefined)
     : undefined;
   const brokeOnMain = d.assumptions.find((a) => a.id === cause?.assumption_id);
+  // only live decisions can replace this one
   const replacements = others.filter(
     (o) => o.id !== id && (o.status === "approved" || o.status === "pending"),
   );
@@ -305,9 +307,6 @@ export default async function DecisionPage({
           </span>
           <button name="approve" value="true" className={buttonClass("primary", true)}>
             Approve decision
-          </button>
-          <button name="approve" value="false" className={buttonClass("plain", true)}>
-            Not a decision
           </button>
         </form>
       )}
