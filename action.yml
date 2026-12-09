@@ -2,7 +2,8 @@ name: decision-tracker
 description: >-
   On a pull request, check the change against the repo's recorded decisions and post one comment:
   decisions it may undo (UNDO), decisions it makes stale (STALE), and new ones to approve. On a
-  push to the default branch, mark decisions stale and open one issue for each.
+  push to the default branch, mark decisions stale and open one issue for each. On a comment,
+  run /approve, /retire, /still-valid, /supersede, /assume or /approve-assumption.
 author: Bmohmand
 branding:
   icon: git-pull-request
@@ -54,6 +55,7 @@ runs:
         HAS_DB: ${{ inputs.database-url != '' }}
         REF: ${{ github.ref }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        COMMENT: ${{ github.event.comment.body }}
       run: |
         skip() { echo "::notice title=decision-tracker::$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
         if [ "$EVENT" = push ]; then
@@ -61,7 +63,12 @@ runs:
           [ "$HAS_DB" = true ] || skip "No database-url (secret not set?): nothing to sync."
           echo "mode=push" >> "$GITHUB_OUTPUT"; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
         fi
-        [ "$EVENT" = pull_request ] || skip "Runs on pull_request and push (got $EVENT)."
+        if [ "$EVENT" = issue_comment ]; then
+          case "$COMMENT" in /*) ;; *) echo "run=false" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
+          [ "$HAS_DB" = true ] || skip "No database-url (secret not set?): can't run the command."
+          echo "mode=comment" >> "$GITHUB_OUTPUT"; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+        fi
+        [ "$EVENT" = pull_request ] || skip "Runs on pull_request, push and issue_comment (got $EVENT)."
         # NOTE: a fork's PR gets no secrets and a read-only token, so there is nothing to read
         # and no way to comment: say so in the job summary instead of failing
         [ "$HEAD_REPO" = "$REPO" ] || skip "PR from a fork ($HEAD_REPO): decision-tracker can't run on forks."
@@ -213,6 +220,68 @@ runs:
           jq -r '"recorded \(.recorded|length) · reactivated \(.reactivated|length) · superseded \(.superseded|length) · retired \(.retired|length) · promoted \(.promoted|length) · stale \(.stale|length) · PR flags closed \(.closed_flags)"' "$out/sync.json"
           echo "issues opened $opened · issues closed $closed"
         } >> "$GITHUB_STEP_SUMMARY"
+
+    # NOTE: an issue_comment run gets the repo's secrets even on a fork's PR. So this job runs the
+    # tool from the default branch (the workflow's checkout) and only fetches the PR's merge
+    # commit as data for `git show`: PR code is never checked out, installed or run (spec 02)
+    - name: Run the comment command
+      if: steps.guard.outputs.run == 'true' && steps.guard.outputs.mode == 'comment'
+      shell: bash
+      env:
+        DATABASE_URL: ${{ inputs.database-url }}
+        DT_SCHEMA: ${{ inputs.schema }}
+        DT_REPO_ID: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        NUMBER: ${{ github.event.issue.number }}
+        IS_PR: ${{ github.event.issue.pull_request != null }}
+        COMMENT_ID: ${{ github.event.comment.id }}
+        BODY: ${{ github.event.comment.body }}
+        LOGIN: ${{ github.event.comment.user.login }}
+        ASSOCIATION: ${{ github.event.comment.author_association }}
+        AUTHOR: ${{ inputs.comment-author }}
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/dt"
+        mkdir -p "$out"
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        db=0
+        dt db-status || db=$?
+        [ "$db" -eq 0 ] || { echo "::warning title=decision-tracker::database not ready ($db)"; exit 0; }
+        at=()
+        if [ "$IS_PR" = true ]; then
+          # data only: the merge commit's objects, read with git show, never checked out
+          git fetch -q --no-tags origin "+refs/pull/$NUMBER/merge:refs/dt/pr-merge"
+          at=(--at "$(git rev-parse refs/dt/pr-merge)")
+        fi
+        dt command "$GITHUB_WORKSPACE" --login "$LOGIN" --association "$ASSOCIATION" \
+          --text "$BODY" ${at[@]+"${at[@]}"} > "$out/reply.json"
+        silent=$(jq -r .silent "$out/reply.json")
+        [ "$silent" = false ] || { echo "Not a command for us, or not allowed: nothing done."; exit 0; }
+        ok=$(jq -r .ok "$out/reply.json")
+        jq -r .message "$out/reply.json" > "$out/message.txt"
+        reaction=$([ "$ok" = true ] && echo "+1" || echo "confused")
+        gh api "repos/$REPO/issues/comments/$COMMENT_ID/reactions" -f content="$reaction" --silent
+        if [ "$ok" != true ] && [ -s "$out/message.txt" ]; then
+          gh api "repos/$REPO/issues/$NUMBER/comments" -F body=@"$out/message.txt" --silent
+        fi
+        # after a change, the PR's decision-tracker comment shows the new state
+        if [ "$ok" = true ] && [ "$IS_PR" = true ]; then
+          base=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .base.sha)
+          git fetch -q --no-tags origin "$base"
+          title=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .title)
+          dt check "$GITHUB_WORKSPACE" --base "$base" --head refs/dt/pr-merge --pr "$NUMBER" \
+            --pr-title "$title" > "$out/comment.md"
+          marker='<!-- decision-tracker -->'
+          id=$(gh api "repos/$REPO/issues/$NUMBER/comments" --paginate \
+                 --jq ".[] | select(.user.login == \"$AUTHOR\" and (.body | startswith(\"$marker\"))) | .id" \
+               | head -n1)
+          if [ -n "$id" ]; then
+            { echo "$marker"; cat "$out/comment.md"; echo
+              echo "<sub>updated after a command by @$LOGIN</sub>"; } > "$out/body.md"
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$out/body.md" --silent
+          fi
+        fi
 
     - name: Post or update the comment
       if: steps.guard.outputs.run == 'true' && steps.check.outputs.post == 'true'

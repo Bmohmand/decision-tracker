@@ -1,0 +1,34 @@
+# Comment commands (#36, spec 02 section 2): /approve, /retire, /still-valid, /supersede,
+# /assume, /approve-assumption in a PR or decision:stale issue comment.
+#
+# issue_comment runs the workflow from the default branch with the repo's secrets, even for a
+# comment on a fork's PR. So this job checks out the DEFAULT BRANCH (actions/checkout's default
+# for this event) and runs the action from it. The PR's merge commit is fetched as data only.
+name: decision-tracker commands
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  command:
+    # cheap filter; the action also checks the commenter's association
+    if: startsWith(github.event.comment.body, '/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: decision-tracker-command-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}  # never the PR
+          fetch-depth: 0
+      - uses: ./
+        with:
+          database-url: ${{ secrets.DATABASE_URL }}
+          schema: dt

@@ -119,3 +119,34 @@ def test_cli_prints_json(world, monkeypatch, capsys) -> None:
     argv = ["--db", url, "command", str(repo), "--login", "NoahSabb"]
     assert cli.main([*argv, "--association", "MEMBER", "--text", f"/approve {pin.id}"]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_pr_comment_lists_proposed_assumptions_to_approve(world) -> None:
+    store, repo, pin = world
+    a = store.add_assumption(
+        pin.id,
+        "S3 uploads still go through botocore",
+        check_type=None,
+        check_params=None,
+        reads=None,
+        provenance="llm",
+        status="pending",
+        actor_login=None,
+        commit=None,
+        value=None,
+        detail=None,
+    )
+    assert a is not None
+    report = pipeline.check_pr(
+        repo, store.list_decisions(REPO), "main", "deps/bump-botocore", store.list_assumptions()
+    )
+    out = pipeline.render_comment(report)
+    assert "proposed assumption(s) to approve" in out
+    assert f"#{a.id} on `urllib3<2`: S3 uploads still go through botocore" in out
+    assert "/approve-assumption" in out
+    # once a human approved it, it waits for main and isn't listed again
+    run(store, repo, f"/approve-assumption {a.id}")
+    report = pipeline.check_pr(
+        repo, store.list_decisions(REPO), "main", "deps/bump-botocore", store.list_assumptions()
+    )
+    assert report.to_approve == []
