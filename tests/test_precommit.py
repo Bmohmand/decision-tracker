@@ -178,14 +178,16 @@ def test_propose_assumption_refusals(work, mcp) -> None:
 # --- the Claude Code hook -------------------------------------------------------------
 
 
-def _hook(repo: Path, url: str, command: str) -> subprocess.CompletedProcess[str]:
+def _hook(
+    repo: Path, url: str, command: str, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     from conftest import _bash
 
     event = {
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
-        "cwd": str(repo),
+        "cwd": str(cwd or repo),
     }
     dt = f'"{sys.executable}" -m decision_tracker.cli'
     wrapper = repo.parent / "dt-for-hook"
@@ -239,3 +241,41 @@ def test_hook_asks_the_human_once_the_agent_acknowledges(work) -> None:
     out = json.loads(asked.stdout)["hookSpecificOutput"]
     assert (out["hookEventName"], out["permissionDecision"]) == ("PreToolUse", "ask")
     assert "assumed: botocore is below 1.31" in out["permissionDecisionReason"]
+
+
+def test_hook_fails_open_when_dt_crashes(work) -> None:
+    repo, _, _, _ = work
+    _bump_botocore(repo)
+    # dt exits 1 on an uncaught exception too; with no report that must not block
+    broken = "sqlite:///" + (repo.parent / "no" / "such" / "dir" / "x.db").as_posix()
+    crashed = _hook(repo, broken, "git commit -am x")
+    assert crashed.returncode == 0 and crashed.stderr == ""
+
+
+def test_hook_reads_the_command_not_just_its_text(work) -> None:
+    repo, url, _, _ = work
+    _bump_botocore(repo)  # edited, not staged
+    # an `-a` in another command isn't `git commit -a`
+    assert _hook(repo, url, "ls -la && git commit -m unrelated").returncode == 0
+    assert _hook(repo, url, 'git commit -m "a -a in the message"').returncode == 0
+    # these commit the edited file, so they're checked against the working tree
+    for command in (
+        "git commit -m bump requirements.txt",
+        "git commit -m bump -- requirements.txt",
+        "git commit -qam bump",
+        "/usr/bin/git commit -a -m bump",
+        "(git commit --all -m bump)",
+    ):
+        assert _hook(repo, url, command).returncode == 2, command
+    # `git -C <repo>` from somewhere else checks that repo
+    blocked = _hook(repo, url, f'git -C "{repo.as_posix()}" commit -am bump', cwd=repo.parent)
+    assert blocked.returncode == 2
+
+
+def test_hook_marks_the_report_as_data(work) -> None:
+    repo, url, _, _ = work
+    _bump_botocore(repo)
+    err = _hook(repo, url, "git commit -am bump").stderr
+    start, end = err.index("<decision-tracker-report>"), err.index("</decision-tracker-report>")
+    assert "why it was made" in err[start:end]
+    assert "DT_ACK=1" in err[end:]  # the instructions sit outside the quoted data

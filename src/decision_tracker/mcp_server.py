@@ -8,7 +8,8 @@ directory) and the git checkout in `DT_REPO` (default: the working directory). R
 there first.
 
 Nothing here calls an LLM, and nothing here approves anything: `propose_assumption` saves a
-pending row, and only a human's approval makes it count (hard rule 2).
+pending row. It counts only once a human has approved it and it is true on main after the merge
+(spec 01; that promotion runs on push to main, #36). Hard rule 2.
 """
 
 from __future__ import annotations
@@ -178,7 +179,8 @@ def propose_assumption(
         detail=result.detail if result else None,
         branch=git.current_branch(root),
     )
-    assert a is not None  # the decision exists, checked above
+    if a is None:  # deleted between the check above and the write
+        return {"error": f"no decision {decision_id} stored for this repo"}
     return {
         "saved": a.model_dump(mode="json"),
         "note": "pending: it flags nothing until a human approves it and it is true on main",
