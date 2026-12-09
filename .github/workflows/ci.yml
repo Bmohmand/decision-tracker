@@ -16,6 +16,11 @@ jobs:
       - run: pip install -e ".[dev,mcp,llm]"
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: make check
+      - name: Coverage table (the 85% floor itself is enforced by make check)
+        if: always()
+        run: |
+          echo "### Coverage" >> "$GITHUB_STEP_SUMMARY"
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
       - name: Demo PR comment (shows the tool running on its own fixture)
         run: make demo >> "$GITHUB_STEP_SUMMARY"
 

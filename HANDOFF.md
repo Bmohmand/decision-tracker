@@ -185,7 +185,7 @@ Noah's reflection, a real backlog screenshot. Export it and submit.
 - **`git blame` reasons were often wrong** ("Initial payments client" given as the reason for a
   pin), which is what led to decision 0002. Don't loosen `_mentions_snippet` to raise coverage.
 - **The demo numbers are self-graded,** since we wrote both the demo repo and the detectors. Say
-  so in the write-up. The real measure is the replay benchmark (#12).
+  so in the write-up. The real measure is the replay benchmark (#42, `docs/bench/results.md`).
 - **`docs/specs/00-architecture.md` is the original proposal + tech spec, converted from PDF.**
   Several parts are overridden (storage, proposals-as-files); its header lists which.
 - **`Dockerfile` / `docker-compose.yml` have never been built,** since there was no Docker in the

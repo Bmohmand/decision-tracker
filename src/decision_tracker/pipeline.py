@@ -120,6 +120,34 @@ def check_pr(
     assumptions: list[Assumption] | None = None,
 ) -> PRReport:
     changed = git.changed_files(repo, base, head)
+    # assumptions are judged at the merge commit, so the result includes what's already on base
+    merge, _ = git.merge_tree(repo, base, head)
+    return _report(repo, known, base, head, merge, changed, assumptions or [])
+
+
+def check_tree(
+    repo: Path,
+    known: list[Decision],
+    tree: str,
+    changed: list[str],
+    assumptions: list[Assumption] | None = None,
+    base: str = "HEAD",
+) -> PRReport:
+    """The PR check for a change that isn't a commit yet: staged files, the working tree or a
+    diff (see `git.staged_tree` and friends). `tree` sits directly on `base`, so it is its own
+    merge result."""
+    return _report(repo, known, base, tree, tree, changed, assumptions or [])
+
+
+def _report(
+    repo: Path,
+    known: list[Decision],
+    base: str,
+    head: str,
+    merge: str,
+    changed: list[str],
+    assumptions: list[Assumption],
+) -> PRReport:
     scoped = in_scope(known, changed)
 
     broken: list[Flag] = []
@@ -130,7 +158,7 @@ def check_pr(
         if not result.passed:
             broken.append(Flag(decision=d, result=result))
 
-    # new decisions introduced by this PR: detected at head in changed files, unknown before
+    # new decisions introduced by this change: detected at head in changed files, unknown before
     known_ids = {d.id for d in known}
     new: list[Decision] = []
     for path in changed:
@@ -141,9 +169,7 @@ def check_pr(
             if d.id not in known_ids:
                 new.append(d)
 
-    # assumptions are judged at the merge commit, so the result includes what's already on base
-    merge, _ = git.merge_tree(repo, base, head)
-    stale = stale_assumptions(repo, known, assumptions or [], changed, base, merge)
+    stale = stale_assumptions(repo, known, assumptions, changed, base, merge)
 
     return PRReport(
         base=base,
@@ -174,18 +200,19 @@ def _why(d: Decision) -> str:
     return "    - why it was made: unknown, please confirm it no longer applies"
 
 
-def render_comment(report: PRReport) -> str:
-    """The one PR comment. Deterministic template for the alpha; LLM wording is backlog."""
+def render_comment(report: PRReport, subject: str = "this PR") -> str:
+    """The one PR comment. Deterministic template for the alpha; LLM wording is backlog.
+    `subject` is what is being checked: "this PR", or "this commit" for the pre-commit hook."""
     lines = ["### decision-tracker", ""]
     if not report.broken and not report.stale and not report.new_decisions:
         lines.append(
-            f"Checked {len(report.in_scope)} past decisions on the code this PR touches. "
+            f"Checked {len(report.in_scope)} past decisions on the code {subject} touches. "
             "Nothing undone, nothing stale, nothing new to approve."
         )
         return "\n".join(lines)
 
     if report.broken:
-        lines.append(f"**{len(report.broken)} past decision(s) this PR may undo (UNDO)**")
+        lines.append(f"**{len(report.broken)} past decision(s) {subject} may undo (UNDO)**")
         lines.append("")
         for f in report.broken:
             d = f.decision
@@ -198,7 +225,7 @@ def render_comment(report: PRReport) -> str:
         lines.append("")
 
     if report.stale:
-        lines.append(f"**{len(report.stale)} past decision(s) this PR makes stale**")
+        lines.append(f"**{len(report.stale)} past decision(s) {subject} makes stale**")
         lines.append("")
         for sf in report.stale:
             d, a = sf.decision, sf.assumption

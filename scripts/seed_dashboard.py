@@ -83,7 +83,7 @@ def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str = "bash
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(description=(__doc__ or "Seed the dashboard").splitlines()[0])
     p.add_argument("--db", default=".dt-run/dashboard.db", help="SQLite file to (re)create")
     p.add_argument("--demo", default=".dt-run/dashboard-repo", help="where to build the demo repo")
     p.add_argument("--repo", default="acme/payments", help="owner/name to store it under")

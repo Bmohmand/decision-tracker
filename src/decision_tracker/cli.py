@@ -53,8 +53,18 @@ def cmd_check(args: argparse.Namespace) -> int:
         print("No decisions stored for this repo yet. Run `dt scan` first.", file=sys.stderr)
         return 2
     assumptions = [a for d in known for a in store.list_assumptions(d.id)]
-    report = pipeline.check_pr(root, known, args.base, args.head, assumptions)
-    print(pipeline.render_comment(report))
+    if args.staged or args.worktree:
+        # a change that isn't a commit yet, checked as if it were committed on top of HEAD
+        try:
+            tree, changed = git.staged_tree(root) if args.staged else git.worktree_tree(root)
+        except git.GitError as e:
+            print(f"Can't read the pending change: {e}", file=sys.stderr)
+            return 2
+        report = pipeline.check_tree(root, known, tree, changed, assumptions)
+        print(pipeline.render_comment(report, subject="this commit"))
+    else:
+        report = pipeline.check_pr(root, known, args.base, args.head, assumptions)
+        print(pipeline.render_comment(report))
     return 1 if (report.broken or report.stale) and args.fail_on_break else 0
 
 
@@ -192,6 +202,15 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("path")
     c.add_argument("--base", default="main")
     c.add_argument("--head", default="HEAD")
+    pending = c.add_mutually_exclusive_group()
+    pending.add_argument(
+        "--staged", action="store_true", help="check what `git commit` would record, against HEAD"
+    )
+    pending.add_argument(
+        "--worktree",
+        action="store_true",
+        help="check what `git add -A && git commit` would record, against HEAD",
+    )
     c.add_argument("--fail-on-break", action="store_true")
     c.set_defaults(func=cmd_check)
 

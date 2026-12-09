@@ -13,6 +13,87 @@ def test_requirements_pins():
     assert all(d.level is Level.REPO for d in ds)
 
 
+def test_a_cap_after_a_floor_is_a_pin():
+    # found by the replay benchmark (#42): fastapi's `starlette>=0.40.0,<0.47.0` was invisible
+    reqs = "starlette>=0.40.0,<0.47.0\nrequests>=2.31\nhttpx >=0.23.0, <0.29.0  # cap\nx>=1,>0.5\n"
+    ds = detect_text("requirements.txt", reqs)
+    assert [d.snippet for d in ds] == [
+        "starlette>=0.40.0,<0.47.0",
+        "httpx >=0.23.0, <0.29.0  # cap",
+    ]
+    toml = (
+        'dependencies = [\n  "starlette>=0.40.0,<0.47.0",\n  "pydantic>=1.7.4,!=1.8,<3.0.0",\n'
+        '  "typing-extensions>=4.8.0",\n  "anyio >=3.6.2",\n]\nrequires-python = ">=3.8"\n'
+    )
+    assert [d.line for d in detect_text("pyproject.toml", toml)] == [2, 3]
+
+
+def test_range_pins_get_an_undo_check():
+    from decision_tracker.checks import build_check, evaluate
+
+    [d] = detect_text("pyproject.toml", '  "starlette>=0.40.0,<0.47.0",\n')
+    check = build_check(d)
+    assert check is not None and check.params["package"] == "starlette"
+    assert evaluate(check, '  "starlette>=0.40.0,<0.47.0",\n').passed
+    raised = evaluate(check, '  "starlette>=0.40.0,<0.48.0",\n')
+    assert not raised.passed and "<0.48.0" in raised.detail
+
+
+def test_raising_only_the_floor_is_not_an_undo():
+    # Dependabot-style floor bumps keep the cap, which is the decision
+    from decision_tracker.checks import build_check, evaluate
+
+    [d] = detect_text("requirements.txt", "starlette>=0.40.0,<0.47.0\n")
+    check = build_check(d)
+    assert check is not None
+    assert evaluate(check, "starlette>=0.41.0,<0.47.0\n").passed
+    assert evaluate(check, "starlette>=0.41.0,<0.47.0,!=0.45.1\n").passed  # tighter is fine
+    assert not evaluate(check, "starlette>=0.40.0\n").passed  # cap dropped
+    [exact] = detect_text("requirements.txt", "botocore==1.29.0\n")
+    exact_check = build_check(exact)
+    assert exact_check is not None
+    assert not evaluate(exact_check, "botocore==1.31.0\n").passed
+
+
+def test_check_targets_the_package_that_is_held_back():
+    from decision_tracker.checks import build_check, evaluate
+
+    line = 'deps = ["requests>=2", "b>=1,<2"]\n'
+    [d] = detect_text("pyproject.toml", line)
+    check = build_check(d)
+    assert check is not None and check.params["package"] == "b"
+    assert evaluate(check, line).passed
+    assert not evaluate(check, 'deps = ["requests>=2", "b>=1,<3"]\n').passed
+
+
+def test_exclusions_count_the_same_in_both_file_styles():
+    assert kinds("requirements.txt", "a>=1,!=1.5\n") == [DecisionKind.VERSION_PIN]
+    assert kinds("pyproject.toml", '  "a>=1,!=1.5",\n') == [DecisionKind.VERSION_PIN]
+
+
+def test_continuation_line_still_gets_a_check():
+    from decision_tracker.checks import build_check
+
+    [d] = detect_text("requirements.txt", "a>=1,<2 \\\n")
+    assert d.snippet == "a>=1,<2 \\"  # snippet (and so the id) unchanged
+    check = build_check(d)
+    assert check is not None and check.params["specifier"] == "<2,>=1"
+
+
+def test_long_lines_do_not_backtrack():
+    import time
+
+    for path, line in [
+        ("pyproject.toml", '"a>=1' + " " * 50_000),
+        ("pyproject.toml", '"a<1' + " " * 50_000),
+        ("requirements.txt", "a>=" + " " * 50_000 + "x"),
+        ("requirements.txt", "a<" + " " * 50_000 + "x"),
+    ]:
+        start = time.perf_counter()
+        list(detect_text(path, line + "\n"))
+        assert time.perf_counter() - start < 1, path
+
+
 def test_pyproject_pins():
     text = 'dependencies = [\n  "pydantic<3",\n  "httpx>=0.27",\n]\n'
     assert kinds("pyproject.toml", text) == [DecisionKind.VERSION_PIN]

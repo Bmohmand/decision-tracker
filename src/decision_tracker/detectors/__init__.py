@@ -43,10 +43,18 @@ TEXT_SUFFIXES = {
 
 # --- version pins -----------------------------------------------------------
 
+# A pin is a requirement that holds a version back: an exact version or an upper bound
+# somewhere in its specifier. `name>=1` alone is a floor, not a pin. The cap can come after a
+# floor (`name>=1,<2`), which is how most hand-written caps look. An exclusion (`!=1.5`) counts
+# too: someone ruled a release out on purpose. Same rule for both file styles (HOLDS_BACK).
+# _SPEC ends on a non-space character instead of a lazy `+?` before `\s*`: the lazy form
+# backtracked quadratically on long runs of spaces (a 50k-char line took 20+ s).
+_SPEC = r"((?:==|<=|>=|<|>|~=|!=)[^#;\"']*[^#;\"'\s])"
+HOLDS_BACK = re.compile(r"==|~=|!=|<=?")
 # requirements.txt style: name==1.2, name<2, name~=1.4, name>=1,<2
-_REQ_LINE = re.compile(r"^\s*([A-Za-z0-9_.\-\[\]]+)\s*((?:==|<=|<|~=|!=)[^#;]+?)\s*(?:#.*)?$")
-# pyproject / setup.cfg style: "name<2", "name==1.2"
-_QUOTED_REQ = re.compile(r"""["']([A-Za-z0-9_.\-\[\]]+)\s*((?:==|<=|<|~=)[^"';]+)["']""")
+_REQ_LINE = re.compile(r"^\s*([A-Za-z0-9_.\-\[\]]+)\s*" + _SPEC + r"\s*(?:#.*)?$")
+# pyproject / setup.cfg style: "name<2", "name==1.2", "name>=1,<2"
+_QUOTED_REQ = re.compile(r"""["']([A-Za-z0-9_.\-\[\]]+)\s*""" + _SPEC + r"""\s*["']""")
 
 
 def _mk(kind: DecisionKind, path: str, lineno: int, line: str) -> Decision:
@@ -66,11 +74,12 @@ def detect_version_pins(path: str, text: str) -> Iterator[Decision]:
         for i, line in enumerate(text.splitlines(), 1):
             if line.strip().startswith(("#", "-")):
                 continue
-            if _REQ_LINE.match(line):
+            m = _REQ_LINE.match(line)
+            if m and HOLDS_BACK.search(m.group(2)):
                 yield _mk(DecisionKind.VERSION_PIN, path, i, line)
     elif name in {"pyproject.toml", "setup.cfg"}:
         for i, line in enumerate(text.splitlines(), 1):
-            if _QUOTED_REQ.search(line):
+            if any(HOLDS_BACK.search(m.group(2)) for m in _QUOTED_REQ.finditer(line)):
                 yield _mk(DecisionKind.VERSION_PIN, path, i, line)
 
 

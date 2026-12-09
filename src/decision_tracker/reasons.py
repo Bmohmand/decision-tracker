@@ -108,10 +108,11 @@ def _llm_reason(d: Decision, commit_msg: str, context: str) -> LLMReason | None:
         return None
 
 
-def find_reason(repo: Path, d: Decision, file_text: str) -> Decision:
+def find_reason(repo: Path, d: Decision, file_text: str, rev: str = "HEAD") -> Decision:
+    """`file_text` is the file at `rev`. The scan uses HEAD; the replay benchmark walks history."""
     lines = file_text.splitlines()
     prev = lines[d.line - 2] if d.line >= 2 else None
-    blame = git.blame_line(repo, d.path, d.line)
+    blame = git.blame_line(repo, d.path, d.line, rev)
     if blame:
         d.commit = blame.commit
         d.origin = blame.author  # from git, not from any agent's claim
