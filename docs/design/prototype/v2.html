@@ -78,8 +78,8 @@
 <header><b>decision-tracker</b>
   <nav>
     <a href="#overview" class="n-overview">Overview</a>
-    <a href="#decision" class="n-decision">Decisions</a>
-    <a href="#inbox" class="n-inbox">Stale inbox <span class="pill">1</span></a>
+    <a href="#decision" class="n-decision">Decision</a>
+    <a href="#inbox" class="n-inbox">Inbox <span class="pill" title="open STALE flags">1</span></a>
   </nav>
   <span style="margin-left:auto;color:var(--muted)">acme/payments · main @ <code>ce87b63</code></span>
 </header>
@@ -88,25 +88,25 @@
 <!-- 1. Repo overview -->
 <section class="screen" id="overview">
   <div class="banner">
-    <div class="grow"><div class="t">1 decision is stale</div>
-      The pin <code>urllib3&lt;2</code> relied on "botocore is below 1.31". PR #2 makes that false, so the pin may no longer be needed.</div>
+    <div class="grow"><div class="t">PR #2 would make 1 decision stale</div>
+      The pin <code>urllib3&lt;2</code> relies on "botocore is below 1.31". PR #2 (open) makes that false, so if it merges the pin may no longer be needed.</div>
     <a class="btn danger" href="#decision">Review it</a>
   </div>
   <div class="cards">
-    <div class="card alert"><div class="n">1</div><div class="l">stale decision</div><div class="legend">3 more PR changes undo a decision</div></div>
+    <div class="card alert"><div class="n">1</div><div class="l">open STALE flag</div><div class="legend">3 open UNDO flags · 0 decisions stale on main</div></div>
     <div class="card"><div class="n">7</div><div class="l">decisions tracked</div><div class="legend">3 pins · 1 constant · 1 skip · 1 suppression · 1 hack</div></div>
     <div class="card"><div class="n">5 <span style="font-size:14px;color:var(--muted);font-weight:400">of 7</span></div><div class="l">have a recorded reason</div>
       <div class="bar"><i class="b-ok" style="width:71%"></i></div><div class="legend">2 unknown: ask the author</div></div>
-    <div class="card"><div class="n">2</div><div class="l">assumptions</div>
-      <div class="bar"><i class="b-ok" style="width:0%"></i><i class="b-stale" style="width:50%"></i><i class="b-unk" style="width:50%"></i></div>
-      <div class="legend">0 holding · 1 broken · 1 unknown</div></div>
+    <div class="card"><div class="n">1</div><div class="l">assumption, on main</div>
+      <div class="bar"><i class="b-ok" style="width:100%"></i></div>
+      <div class="legend">1 holding · 0 broken · 0 unknown · 1 pending proposal</div></div>
   </div>
 
   <h2>Decisions, where they live in the code</h2>
   <div class="card tree" style="padding:0">
-    <div class="row dir">requirements.txt <span class="right"><span class="dot"></span> 1 stale · 3 decisions</span></div>
+    <div class="row dir">requirements.txt <span class="right"><span class="dot"></span> 1 STALE flag · 3 decisions</span></div>
     <div class="row dec"><span class="kind">version pin</span><code>fastapi==0.115.0</code><span class="why noreason">no reason recorded</span><span class="right"><span class="badge unk">pending</span></span></div>
-    <div class="row dec is-stale"><span class="kind">version pin</span><code>urllib3&lt;2</code><span class="why">botocore 1.29 breaks on urllib3 2.0 · Alice Chen</span><span class="right"><span class="badge stale">STALE</span></span></div>
+    <div class="row dec is-stale"><span class="kind">version pin</span><code>urllib3&lt;2</code><span class="why">botocore 1.29 breaks on urllib3 2.0 · Alice Chen</span><span class="right"><span class="badge stale">STALE in PR #2</span> <span class="badge ok">approved</span></span></div>
     <div class="row dec"><span class="kind">version pin</span><code>botocore==1.29.0</code><span class="why">for receipt uploads to S3 · Alice Chen</span><span class="right"><span class="badge undo">PR #2 changes it</span></span></div>
     <div class="row dir">payments/ <span class="right">2 decisions</span></div>
     <div class="row file">client.py <span class="right">2</span></div>
@@ -122,13 +122,13 @@
 <!-- 2. Decision detail -->
 <section class="screen" id="decision">
   <p class="sub"><a href="#overview">acme/payments</a> / requirements.txt / line 3</p>
-  <h1>Pin <code style="font-size:17px">urllib3&lt;2</code> <span class="badge stale">STALE</span></h1>
+  <h1>Pin <code style="font-size:17px">urllib3&lt;2</code> <span class="badge ok">approved</span> <span class="badge stale">STALE in PR #2</span></h1>
   <p class="sub">version pin · repo level · applies to every file</p>
 
   <div class="banner">
-    <div class="grow"><div class="t">This pin may no longer be needed</div>
-      It was made because of old botocore. <a href="#inbox">PR #2</a> upgrades botocore to 1.31.0, so the reason is gone. The pin's own line is untouched, which is why no one would have noticed.</div>
-    <div><span class="btn">Still valid</span><span class="btn">Supersede</span><span class="btn danger" style="margin-right:0">Retire the pin</span></div>
+    <div class="grow"><div class="t">If PR #2 merges, this pin may no longer be needed</div>
+      It was made because of old botocore. <a href="#inbox">PR #2</a> (open) upgrades botocore to 1.31.0, so the reason may be gone. The pin's own line is untouched, which is why no one would have noticed. Removing the pin belongs in that PR; here you record the answer.</div>
+    <div><span class="btn">Still valid</span><span class="btn">Supersede</span><span class="btn" style="margin-right:0">Retire</span></div>
   </div>
 
   <div class="two">
@@ -141,7 +141,7 @@
 
       <h2>What has to stay true</h2>
       <div class="assume broken">
-        <div class="head"><span class="badge stale">BROKEN</span> botocore is below 1.31 <span class="right">pinned by NoahSabb</span></div>
+        <div class="head"><span class="badge stale">FALSE IN PR #2</span> botocore is below 1.31 <span class="right">pinned by NoahSabb</span></div>
         <dl class="evidence">
           <dt>check</dt><dd><code>dependency: botocore &lt; 1.31</code>, reads <code>requirements*.txt</code>, <code>pyproject.toml</code>, <code>setup.cfg</code></dd>
           <dt>main</dt><dd><span class="badge ok">true</span> botocore declared <code>==1.29.0</code></dd>
@@ -149,10 +149,10 @@
         </dl>
       </div>
       <div class="assume">
-        <div class="head"><span class="badge unk">UNKNOWN</span> S3 uploads still go through botocore <span class="right">proposed by an agent on <code>agent/tidy</code></span></div>
+        <div class="head"><span class="badge unk">PENDING</span> S3 uploads still go through botocore <span class="right">proposed by an agent on <code>agent/tidy</code></span></div>
         <dl class="evidence">
           <dt>check</dt><dd>none. Prose only, so it is never flagged.</dd>
-          <dt></dt><dd style="margin-top:6px"><span class="btn small primary">Approve</span><span class="btn small">Reject</span> <span style="color:var(--muted)">Pending: does not count until a person approves it.</span></dd>
+          <dt></dt><dd style="margin-top:6px"><span class="btn small primary">Approve</span><span class="btn small">Reject</span> <span style="color:var(--muted)">Counts only once a person approves it and it is true on main after the merge.</span></dd>
         </dl>
       </div>
     </div>
@@ -162,12 +162,14 @@
       <div class="card"><dl class="kv">
         <dt>File</dt><dd><code>requirements.txt:3</code></dd>
         <dt>Line</dt><dd><code>urllib3&lt;2</code></dd>
-        <dt>Undo check</dt><dd>urllib3 stays constrained to <code>&lt;2</code> <span class="badge ok">holds</span></dd>
+        <dt>Undo check</dt><dd>urllib3 stays constrained to <code>&lt;2</code> <span class="badge ok">holds on main</span></dd>
+        <dt>Open flags</dt><dd><a href="#inbox">PR #1</a> <span class="badge undo">UNDO</span> changes it to <code>==2.2.3</code><br><a href="#inbox">PR #2</a> <span class="badge stale">STALE</span> breaks "botocore is below 1.31"</dd>
         <dt>Id</dt><dd><code>57124bef3163</code></dd>
       </dl></div>
       <h2>History</h2>
       <div class="card"><ul class="timeline">
-        <li class="bad"><b>Went stale</b> in PR #2: "botocore is below 1.31" is false at the merge commit<span class="when">Dec 8 · decision-tracker</span></li>
+        <li class="bad"><b>Flagged STALE</b> by PR #2 (open): "botocore is below 1.31" is false at its merge commit<span class="when">Dec 8 · decision-tracker</span></li>
+        <li><b>Flagged UNDO</b> by PR #1 (open): the pin changes to <code>==2.2.3</code><span class="when">Dec 7 · decision-tracker</span></li>
         <li>Agent proposed "S3 uploads still go through botocore"<span class="when">Dec 8 · branch agent/tidy · pending</span></li>
         <li class="good">Assumption pinned: "botocore is below 1.31"<span class="when">Dec 7 · NoahSabb · true at ce87b63</span></li>
         <li class="good">Approved<span class="when">Dec 7 · NoahSabb</span></li>
@@ -180,12 +182,17 @@
 
 <!-- 3. Stale inbox -->
 <section class="screen" id="inbox">
-  <h1>Stale inbox</h1>
+  <h1>Inbox</h1>
   <p class="sub">Open flags, newest first. STALE: something a decision relied on changed. UNDO: the decision's own line changed.</p>
   <div class="tabs"><span class="tab on">All open 4</span><span class="tab">Stale 1</span><span class="tab">Undo 3</span><span class="tab">Resolved 0</span></div>
 
   <div class="pr">
-    <div class="prhead"><b>PR #2 · Upgrade botocore to 1.31.0</b><span class="sub" style="margin:0">deps/bump-botocore · opened Dec 8</span><a href="#" style="margin-left:auto">Open PR</a></div>
+    <div class="prhead"><b>Stale on main</b><span class="sub" style="margin:0">decisions whose assumption broke in a merged change</span></div>
+    <div class="flag"><div class="body"><div class="meta">None right now. When a change that breaks an assumption merges, the decision is marked stale on main and shows up here with the commit and its <code>decision:stale</code> issue.</div></div></div>
+  </div>
+
+  <div class="pr">
+    <div class="prhead"><b>PR #2 · Upgrade botocore to 1.31.0</b><a href="https://github.com/acme/payments/pull/2" style="margin-left:auto">Open PR</a></div>
     <div class="flag is-stale">
       <div class="lbl"><span class="badge stale">STALE</span></div>
       <div class="body">
@@ -199,14 +206,14 @@
       <div class="lbl"><span class="badge undo">UNDO</span></div>
       <div class="body">
         <div class="title">Pin <code>botocore==1.29.0</code> changed to <code>==1.31.0</code> <span style="font-weight:400;color:var(--muted)">· requirements.txt:4</span></div>
-        <div class="meta">Why the pin exists: Add botocore==1.29.0 for receipt uploads to S3 (Alice Chen, commit 9fceb7e) · looks like an intended version bump</div>
+        <div class="meta">Why the pin exists: Add botocore==1.29.0 for receipt uploads to S3 (Alice Chen, commit 9fceb7e)</div>
       </div>
       <div class="actions"><span class="btn small">View decision</span><span class="btn small" style="margin-right:0">Dismiss</span></div>
     </div>
   </div>
 
   <div class="pr">
-    <div class="prhead"><b>PR #1 · Dependency cleanup</b><span class="sub" style="margin:0">agent/dependency-cleanup · opened Dec 7</span><a href="#" style="margin-left:auto">Open PR</a></div>
+    <div class="prhead"><b>PR #1 · Dependency cleanup</b><a href="https://github.com/acme/payments/pull/1" style="margin-left:auto">Open PR</a></div>
     <div class="flag">
       <div class="lbl"><span class="badge undo">UNDO</span></div>
       <div class="body">
@@ -229,6 +236,7 @@
 </main>
 <script>
   // highlight the nav item of the screen being shown (prototype only)
+  if (!location.hash) location.hash = "#overview";  // open on the overview, not a blank page
   function mark() { var h = (location.hash || "#overview").slice(1);
     document.querySelectorAll("nav a").forEach(function (a) { a.classList.toggle("on", a.classList.contains("n-" + h)); }); }
   addEventListener("hashchange", mark); mark();
