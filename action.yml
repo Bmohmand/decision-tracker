@@ -49,8 +49,8 @@ runs:
       run: |
         skip() { echo "::notice title=decision-tracker::$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
         [ "$EVENT" = pull_request ] || skip "Runs on pull_request only (got $EVENT)."
-        # a fork's PR gets no secrets and a read-only token, so there is nothing to read and no
-        # way to comment: say so in the job summary instead of failing
+        # NOTE: a fork's PR gets no secrets and a read-only token, so there is nothing to read
+        # and no way to comment: say so in the job summary instead of failing
         [ "$HEAD_REPO" = "$REPO" ] || skip "PR from a fork ($HEAD_REPO): decision-tracker can't run on forks."
         [ "$HAS_DB" = true ] || skip "No database-url (secret not set?): nothing to check against."
         echo "run=true" >> "$GITHUB_OUTPUT"

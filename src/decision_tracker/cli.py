@@ -55,7 +55,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     root = Path(args.path)
     store = Store(args.db)
     known = store.list_decisions(_repo_name(root))
-    if not known:
+    # a PR check (--pr, the Action, which scans first) still runs with nothing stored, so the PR
+    # can be told about decisions it introduces; the CLI and the hook treat it as "not scanned"
+    if not known and args.pr is None:
         print("No decisions stored for this repo yet. Run `dt scan` first.", file=sys.stderr)
         return 2
     assumptions = [a for d in known for a in store.list_assumptions(d.id)]

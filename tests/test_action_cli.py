@@ -53,6 +53,12 @@ def test_check_with_pr_records_flags_and_counts(action_env, tmp_path: Path, caps
     assert len(Store(url).list_flags(REPO, pr_number=7)) == c["undo"]
 
 
-def test_check_without_stored_decisions_exits_2(action_env) -> None:
+def test_check_without_stored_decisions(action_env, tmp_path: Path) -> None:
     url, work = action_env
-    assert cli.main(["--db", url, "check", str(work), "--pr", "1"]) == 2
+    argv = ["--db", url, "check", str(work), "--base", "main", "--head", "deps/bump-botocore"]
+    # the CLI and the pre-commit hook: not scanned
+    assert cli.main(argv) == 2
+    # a PR check still reports what the PR introduces, on a repo with no decisions yet
+    counts = tmp_path / "c.json"
+    assert cli.main([*argv, "--pr", "1", "--counts", str(counts)]) == 0
+    assert json.loads(counts.read_text())["new"] >= 1
