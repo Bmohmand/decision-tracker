@@ -32,7 +32,8 @@ jobs:
         (github.event_name == 'issues' && contains(github.event.issue.body, '@claude-noah'))
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # a spec slice (code + tests + openapi/schema regen + make check) can take a while
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,11 +42,21 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev,mcp,llm]"
+      # tests commit to scratch repos; the action sets the repo's own identity for real commits
+      - run: git config --global user.email ci@example.com && git config --global user.name ci
+      # slices that change the API regenerate web/src/lib/schema.d.ts and typecheck the dashboard
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_OAUTH_NOAH }}
           trigger_phrase: "@claude-noah"
           branch_prefix: "agent/"
           claude_args: |
-            --allowedTools "Bash(make check),Bash(make demo),Bash(pytest:*),Bash(ruff:*),Bash(pyright:*),Bash(git:*),Bash(gh issue:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh label list:*)"
-            --append-system-prompt "You are Noah's agent on a two-person team. Follow CLAUDE.md and docs/WORKFLOW.md exactly. Sign every comment with '— claude-noah'. Only write code for issues labelled agent:approved; otherwise answer, review, plan, or propose issues labelled status:proposed. Work on an agent/ branch, run make check before pushing, open a PR that says Closes #N. Never push to main, never merge, never approve your own PR."
+            --allowedTools "Bash(make check),Bash(make demo),Bash(make lint),Bash(make type),Bash(make test),Bash(make openapi),Bash(npm --prefix web run gen:api),Bash(npm --prefix web run typecheck),Bash(npm --prefix web run lint),Bash(dt:*),Bash(python -m pip install semgrep*),Bash(semgrep:*),Bash(pytest:*),Bash(ruff:*),Bash(pyright:*),Bash(git:*),Bash(gh issue:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh label list:*)"
+            --append-system-prompt "You are Noah's agent on a two-person team. Follow CLAUDE.md and docs/WORKFLOW.md exactly. Sign every comment with '— claude-noah'. Only write code for issues labelled agent:approved; otherwise answer, review, plan, or propose issues labelled status:proposed. Work on an agent/ branch, run make check before pushing, open a PR that says Closes #N. For spec slices, read the spec named in the issue first; it wins over the issue text. If an API change is listed, run make openapi and npm --prefix web run gen:api in the same PR. Never push to main, never merge, never approve your own PR."
