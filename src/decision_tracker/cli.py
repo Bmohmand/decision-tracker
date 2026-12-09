@@ -277,6 +277,13 @@ def resolve_decision_check(
         raise ValueError("no repo to look the decision up in")
     if b_id == a_id:
         raise ValueError("a decision can't depend on itself")
+    if a_id is not None:
+        for a in store.list_assumptions(a_id):
+            same = a.check_type == "decision" and (a.check_params or {}).get("decision_id") == b_id
+            if same and a.status in ("pending", "approved"):
+                raise ValueError(
+                    f"decision {a_id} already relies on {b_id} (assumption {a.id}, {a.status})"
+                )
     b = next((d for d in store.list_decisions(repo_id) if d.id == b_id), None)
     if b is None:
         raise ValueError(f"no decision {b_id} stored for {repo_id}")
