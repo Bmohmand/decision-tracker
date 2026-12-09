@@ -228,7 +228,9 @@ def cmd_db_status(args: argparse.Namespace) -> int:
 
 def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     """`dependency:botocore<1.31` or `<type>:{json params}`, e.g.
-    `symbol:{"file": "payments/client.py", "qualname": "refund"}`."""
+    `symbol:{"file": "payments/client.py", "qualname": "refund"}` or
+    `semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent",
+    "pattern": "eval(...)"}` (spec 05)."""
     kind_s, sep, rest = spec.partition(":")
     try:
         kind = ac.CheckKind(kind_s.strip())
@@ -239,7 +241,10 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     if not sep or not rest:
         raise ValueError("--check needs <type>:<params>")
     if rest.startswith("{"):
-        params = json.loads(rest)
+        try:
+            params = json.loads(rest)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"the params are not valid JSON ({e})") from e
         if not isinstance(params, dict):
             raise ValueError("check params must be a JSON object")
     elif kind is ac.CheckKind.DEPENDENCY:
@@ -253,6 +258,11 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     else:
         raise ValueError(f"{kind} checks take JSON params: {kind}:{{...}}")
     ac.validate(kind, params)
+    if kind is ac.CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        # stored as the model writes it: only the allowed keys, with their hyphens
+        params = semgrep_check.parse(params).model_dump(by_alias=True, exclude_none=True)
     return kind, params
 
 
@@ -380,7 +390,13 @@ def main(argv: list[str] | None = None) -> int:
     a = sub.add_parser("assume", help="pin an assumption on a decision (human path, approved)")
     a.add_argument("decision", help="decision id")
     a.add_argument("statement", help='e.g. "botocore is below 1.31"')
-    a.add_argument("--check", help="e.g. dependency:botocore<1.31, or <type>:{json params}")
+    a.add_argument(
+        "--check",
+        help="dependency:botocore<1.31, or <type>:{json params} with type one of "
+        + ", ".join(k.value for k in ac.CheckKind)
+        + '; e.g. \'semgrep:{"language": "python", "globs": ["src/**/*.py"], '
+        '"expect": "absent", "pattern": "eval(...)"}\'',
+    )
     a.add_argument("--repo", default=".", help="checkout to evaluate at HEAD (default: .)")
     a.add_argument("--force", action="store_true", help="pin even if the check isn't true")
     a.set_defaults(func=cmd_assume)

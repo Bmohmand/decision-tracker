@@ -1,0 +1,282 @@
+"""Pinning a `semgrep` check (spec 05 section 3, slice 05-3): `dt assume`, `/assume` and the
+MCP `propose_assumption`. Semgrep itself is the fake runner, except in the one marked test."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from decision_tracker import cli, commands, pipeline
+from decision_tracker import semgrep_check as sg
+from decision_tracker.assumption_checks import CheckKind
+from decision_tracker.store import Store
+
+REPO = "acme/payments"
+# the spec's example: "every payments GET has a timeout", written as "no GET without one"
+PARAMS: dict[str, Any] = {
+    "language": "python",
+    "globs": ["payments/**/*.py"],
+    "expect": "absent",
+    "patterns": [
+        {"pattern": "requests.get(...)"},
+        {"pattern-not": "requests.get(..., timeout=$T, ...)"},
+    ],
+}
+CHECK = "semgrep:" + json.dumps(PARAMS)
+MULTI_LINE = "semgrep:" + json.dumps(PARAMS, indent=2)  # as the spec prints it
+BAD = [
+    {**PARAMS, "pattern-regex": "requests\\.get"},
+    {**PARAMS, "config": "p/python"},
+    {**PARAMS, "language": "cobol"},
+    {**PARAMS, "patterns": [{"pattern": "f(...)"}] * 9},
+    {**PARAMS, "patterns": [{"pattern_not": "f(...)"}]},  # the alias is the only spelling
+]
+STAGED = ("payments/client.py",)
+MISSING = sg.SemgrepUnavailable(
+    "semgrep is not installed (pip install 'decision-tracker[semgrep]')"
+)
+
+
+def output(*hits: tuple[str, int]) -> sg.RunOutput:
+    results = [{"check_id": sg.RULE_ID, "path": p, "start": {"line": n}} for p, n in hits]
+    doc = {"results": results, "errors": [], "paths": {"scanned": list(STAGED)}}
+    return sg.RunOutput(0, json.dumps(doc))
+
+
+@pytest.fixture
+def world(demo_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A clone of the demo repo on `main`, scanned; (store, db url, repo, the urllib3 pin)."""
+    repo = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(demo_repo), str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Noah Sabbavarapu"], check=True)
+    monkeypatch.setenv("DT_REPO_ID", REPO)
+    url = f"sqlite:///{(tmp_path / 's.db').as_posix()}"
+    store = Store(url)
+    store.upsert_decisions(REPO, pipeline.scan(repo))
+    [pin] = [d for d in store.list_decisions(REPO) if d.snippet == "urllib3<2"]
+    return store, url, repo, pin.id
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch):
+    def install(out: sg.RunOutput | sg.SemgrepUnavailable) -> sg.FakeRunner:
+        runner = sg.FakeRunner(out)
+        monkeypatch.setattr(sg, "runner", runner)
+        return runner
+
+    return install
+
+
+def dt_assume(url: str, repo: Path, pin: str, check: str, *extra: str) -> int:
+    argv = ["--db", url, "assume", pin, "every payments GET has a timeout", "--check", check]
+    return cli.main([*argv, "--repo", str(repo), *extra])
+
+
+def slash(store: Store, repo: Path, text: str) -> commands.Reply:
+    reply = commands.run(store, repo, REPO, text, "NoahSabb", "COLLABORATOR")
+    assert reply is not None
+    return reply
+
+
+# ---------------------------------------------------------------- parse_check
+
+
+def test_parse_check_keeps_the_hyphenated_keys() -> None:
+    assert cli.parse_check(CHECK) == (CheckKind.SEMGREP, PARAMS)
+    assert cli.parse_check(MULTI_LINE) == (CheckKind.SEMGREP, PARAMS)
+    either = {**PARAMS, "patterns": None, "pattern-either": ["a(...)", "b(...)"]}
+    _, params = cli.parse_check("semgrep:" + json.dumps(either))
+    assert "patterns" not in params and params["pattern-either"] == ["a(...)", "b(...)"]
+
+
+@pytest.mark.parametrize("params", BAD)
+def test_parse_check_refuses_what_the_model_refuses(params: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="semgrep check"):
+        cli.parse_check("semgrep:" + json.dumps(params))
+
+
+def test_parse_check_needs_json_for_semgrep() -> None:
+    with pytest.raises(ValueError, match="JSON params"):
+        cli.parse_check("semgrep:requests.get(...)")
+    with pytest.raises(ValueError, match="not valid JSON"):
+        cli.parse_check("semgrep:{language: python}")
+
+
+# ---------------------------------------------------------------- dt assume
+
+
+def test_cli_pins_the_spec_example_as_approved(world, fake) -> None:
+    store, url, repo, pin = world
+    runner = fake(output())
+    assert dt_assume(url, repo, pin, MULTI_LINE) == 0
+    [a] = store.list_assumptions(pin)
+    assert (a.status, a.provenance, a.value) == ("approved", "human", "true")
+    assert (a.check_type, a.check_params, a.reads) == ("semgrep", PARAMS, ["payments/**/*.py"])
+    assert a.approved_by == "Noah Sabbavarapu"
+    [(rule, files)] = runner.calls
+    assert list(files) == list(STAGED)  # the files at HEAD, staged for the run
+    assert rule["rules"][0]["patterns"] == PARAMS["patterns"]
+
+
+def test_cli_refuses_bad_params_and_a_false_check(world, fake, capsys) -> None:
+    store, url, repo, pin = world
+    runner = fake(output(("payments/client.py", 7)))
+    for params in BAD:
+        assert dt_assume(url, repo, pin, "semgrep:" + json.dumps(params)) == 2
+    assert "Bad --check: semgrep check" in capsys.readouterr().err
+    assert runner.calls == []
+    assert dt_assume(url, repo, pin, CHECK) == 1
+    assert "Check is false" in capsys.readouterr().err
+    assert store.list_assumptions(pin) == []
+
+
+def test_cli_without_semgrep_refuses_unless_forced(world, fake, capsys) -> None:
+    store, url, repo, pin = world
+    fake(MISSING)
+    assert dt_assume(url, repo, pin, CHECK) == 1
+    err = capsys.readouterr().err
+    assert "Check is unknown" in err and "semgrep is not installed" in err
+    assert "Not pinned" in err and "--force" in err
+    assert store.list_assumptions(pin) == []
+
+    assert dt_assume(url, repo, pin, CHECK, "--force") == 0
+    assert "Pinned anyway (--force)" in capsys.readouterr().err
+    [a] = store.list_assumptions(pin)
+    assert (a.status, a.value) == ("approved", "unknown")
+    [event] = [e for e in store.events(REPO) if e.type == "assumption.pinned"]
+    assert event.payload["forced"] is True  # the log says it was not checked
+
+
+def test_cli_help_lists_the_kind(capsys) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["assume", "--help"])
+    assert "semgrep" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- /assume
+
+
+def test_slash_assume_pins_single_quoted_json(world, fake) -> None:
+    store, _, repo, pin = world
+    fake(output())
+    reply = slash(store, repo, f"/assume {pin} \"every GET has a timeout\" --check '{CHECK}'")
+    assert reply.ok, reply.message
+    [a] = store.list_assumptions(pin)
+    assert (a.status, a.approved_by, a.value) == ("approved", "NoahSabb", "true")
+    assert (a.check_type, a.check_params) == ("semgrep", PARAMS)
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        CHECK,  # bare: shlex strips the double quotes and splits at the spaces
+        f'"{CHECK}"',  # double quotes end at the first inner one
+        CHECK.replace(" ", ""),  # one word, but the inner quotes are still stripped
+        CHECK.replace("semgrep:", "semgrep: "),
+        'pattern:{"regex": "x", "globs": ["*.py"]}',  # the same rule for every JSON check
+    ],
+)
+def test_slash_assume_without_single_quotes_explains_the_quoting(world, fake, check) -> None:
+    store, _, repo, pin = world
+    runner = fake(output())
+    reply = slash(store, repo, f'/assume {pin} "every GET has a timeout" --check {check}')
+    assert not reply.ok and reply.message == commands.QUOTING
+    assert "single quotes" in reply.message and "--check 'semgrep:{" in reply.message
+    assert "\n" not in reply.message
+    assert store.list_assumptions(pin) == [] and runner.calls == []
+
+
+def test_slash_assume_refusals_save_nothing(world, fake) -> None:
+    store, _, repo, pin = world
+    runner = fake(output(("payments/client.py", 7)))
+    for params in BAD:
+        reply = slash(store, repo, f"/assume {pin} \"x\" --check 'semgrep:{json.dumps(params)}'")
+        assert not reply.ok and reply.message.startswith("Bad check: semgrep check")
+    assert runner.calls == []
+    reply = slash(store, repo, f"/assume {pin} \"x\" --check '{CHECK}'")
+    assert not reply.ok and "the check is false" in reply.message
+    fake(MISSING)
+    reply = slash(store, repo, f"/assume {pin} \"x\" --check '{CHECK}'")
+    assert not reply.ok and "the check is unknown" in reply.message
+    assert "semgrep is not installed" in reply.message
+    assert store.list_assumptions(pin) == []
+
+
+def test_slash_usage_reply_lists_the_kind_and_the_quoting(world) -> None:
+    store, _, repo, _ = world
+    reply = slash(store, repo, "/assume")
+    assert "semgrep" in reply.message and "single quotes" in reply.message
+
+
+# ---------------------------------------------------------------- MCP
+
+
+@pytest.fixture
+def mcp(world, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("fastmcp")
+    import decision_tracker.mcp_server as m
+
+    store, _, repo, _ = world
+    monkeypatch.setenv("DT_REPO", str(repo))
+    m.set_store(store)
+    yield m
+    m.set_store(None)
+
+
+def test_mcp_proposal_is_pending_and_true_at_the_branch_head(world, mcp, fake) -> None:
+    _, _, repo, pin = world
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "agent/tidy"], check=True)
+    fake(output())
+    saved = mcp.propose_assumption(pin, "every payments GET has a timeout", CHECK)["saved"]
+    assert (saved["status"], saved["provenance"], saved["branch"]) == (
+        "pending",
+        "agent",
+        "agent/tidy",
+    )
+    assert (saved["check_type"], saved["check_params"]) == ("semgrep", PARAMS)
+    assert saved["value"] == "true" and saved["approved_by"] is None
+
+
+def test_mcp_refusals_save_nothing(world, mcp, fake) -> None:
+    store, _, _, pin = world
+    fake(output(("payments/client.py", 7)))
+    for params in BAD:
+        got = mcp.propose_assumption(pin, "x", "semgrep:" + json.dumps(params))
+        assert got["error"].startswith("bad check: semgrep check")
+    false_now = mcp.propose_assumption(pin, "x", CHECK)
+    assert "must be true at the branch head" in false_now["error"]
+    assert false_now["value"] == "false"
+    fake(MISSING)
+    missing = mcp.propose_assumption(pin, "x", CHECK)
+    assert (missing["value"], "not saved" in missing["error"]) == ("unknown", True)
+    assert "semgrep is not installed" in missing["detail"]
+    assert store.list_assumptions(pin) == []
+
+
+# ---------------------------------------------------------------- the real binary
+
+
+@pytest.mark.semgrep
+@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+def test_real_semgrep_cli_pins_and_evaluates_the_spec_example(
+    world, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    store, url, repo, pin = world
+    monkeypatch.delenv("DT_SEMGREP_BIN", raising=False)
+    assert dt_assume(url, repo, pin, MULTI_LINE) == 0
+    [a] = store.list_assumptions(pin)
+    assert (a.status, a.value, a.check_params) == ("approved", "true", PARAMS)
+    assert a.detail == "semgrep no match under payments/**/*.py (expect absent)"
+
+    # the demo client posts with a timeout and never without one
+    posts = {**PARAMS, "expect": "present", "patterns": None, "pattern": "requests.post(...)"}
+    capsys.readouterr()
+    assert dt_assume(url, repo, pin, "semgrep:" + json.dumps(posts), "--force") == 0
+    assert "warning" not in capsys.readouterr().err
+    bare = {**PARAMS, "patterns": [{"pattern": "requests.post(...)"}]}
+    assert dt_assume(url, repo, pin, "semgrep:" + json.dumps(bare)) == 1
+    assert "Check is false" in capsys.readouterr().err
+    assert len(store.list_assumptions(pin)) == 2

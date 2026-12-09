@@ -20,6 +20,16 @@ from decision_tracker.models import Approval
 from decision_tracker.store import Store
 
 ALLOWED = {"OWNER", "MEMBER", "COLLABORATOR"}
+_KINDS = ", ".join(k.value for k in ac.CheckKind)
+# the line is split with shlex: without single quotes around it, a JSON check loses its double
+# quotes and is cut at its spaces (spec 05 section 3)
+_QUOTED_CHECK = re.compile(r"\s--check\s+'")
+QUOTING = (
+    "Couldn't read the check, so nothing was saved: JSON params must be in single quotes, on "
+    'one line, e.g. `/assume <id> "<statement>" --check \'semgrep:{"language": "python", '
+    '"globs": ["src/**/*.py"], "expect": "absent", "pattern": "eval(...)"}\'`. Without the '
+    "single quotes the double quotes inside the JSON are lost."
+)
 _DECISION_ID = re.compile(r"^[0-9a-f]{12}$")
 
 
@@ -133,6 +143,15 @@ def run(
             return Reply(False, str(e))
         return Reply(True, f"`{d.snippet}` is superseded by `{by.snippet}`.")
 
+    if (
+        cmd == "/assume"
+        and len(args) >= 4
+        and args[2] == "--check"
+        and "{" in "".join(args[3:])
+        and not _QUOTED_CHECK.search(first)
+    ):
+        return Reply(False, QUOTING)
+
     if cmd == "/assume" and len(args) in (2, 4) and (len(args) == 2 or args[2] == "--check"):
         d, err = _decision(store, repo_id, args[0])
         if err:
@@ -175,5 +194,6 @@ def run(
         False,
         "Commands: `/approve <id>`, `/approve-assumption <n>`, `/still-valid <id>`, "
         '`/retire <id>`, `/supersede <id> <by id>`, `/assume <id> "<statement>" '
-        "[--check <type>:<params>]`.",
+        f"[--check <type>:<params>]` (types: {_KINDS}; JSON params in single quotes, "
+        "`--check '<type>:{...}'`).",
     )
