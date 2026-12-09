@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -194,9 +195,24 @@ _KIND_LABEL = {
 }
 
 
+def _code(s: str) -> str:
+    """An inline code span that survives backticks in repo text (a fence one longer)."""
+    fence = "`" * (max((len(r) for r in re.findall(r"`+", s)), default=0) + 1)
+    pad = " " if s.startswith("`") or s.endswith("`") else ""
+    return f"{fence}{pad}{s}{pad}{fence}"
+
+
+def _text(s: str | None) -> str:
+    """Repo-controlled prose (reasons, authors, statements) going into a public comment: no
+    live @mentions, and no HTML tags (`<2` stays, `<img` doesn't)."""
+    s = s or ""
+    return re.sub(r"<(?=[A-Za-z/!?])", "&lt;", s).replace("@", "@\u200b")
+
+
 def _why(d: Decision) -> str:
     if d.reason:
-        return f"    - why it was made: {d.reason.splitlines()[0]} _({d.reason_source})_"
+        reason = _text(d.reason.splitlines()[0])
+        return f"    - why it was made: {reason} _({_text(d.reason_source)})_"
     return "    - why it was made: unknown, please confirm it no longer applies"
 
 
@@ -216,12 +232,12 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
         lines.append("")
         for f in report.broken:
             d = f.decision
-            where = f"`{d.path}:{d.line}`" + (f" in `{d.symbol}`" if d.symbol else "")
+            where = _code(f"{d.path}:{d.line}") + (f" in {_code(d.symbol)}" if d.symbol else "")
             lines.append(f"- **{_KIND_LABEL[d.kind]}** at {where}: {f.result.detail}")
-            lines.append(f"    - was: `{d.snippet}`")
+            lines.append(f"    - was: {_code(d.snippet)}")
             lines.append(_why(d))
             if d.origin:
-                lines.append(f"    - decided by: {d.origin}")
+                lines.append(f"    - decided by: {_text(d.origin)}")
         lines.append("")
 
     if report.stale:
@@ -229,14 +245,14 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
         lines.append("")
         for sf in report.stale:
             d, a = sf.decision, sf.assumption
-            where = f"`{d.path}:{d.line}`" + (f" in `{d.symbol}`" if d.symbol else "")
-            lines.append(f"- **STALE {_KIND_LABEL[d.kind]}** at {where}: `{d.snippet}`")
-            lines.append(f"    - assumed: {a.statement}")
-            lines.append(f"    - was: {sf.before}")
-            lines.append(f"    - now: {sf.after}")
+            where = _code(f"{d.path}:{d.line}") + (f" in {_code(d.symbol)}" if d.symbol else "")
+            lines.append(f"- **STALE {_KIND_LABEL[d.kind]}** at {where}: {_code(d.snippet)}")
+            lines.append(f"    - assumed: {_text(a.statement)}")
+            lines.append(f"    - was: {_text(sf.before)}")
+            lines.append(f"    - now: {_text(sf.after)}")
             lines.append(_why(d))
             if d.origin:
-                lines.append(f"    - decided by: {d.origin}")
+                lines.append(f"    - decided by: {_text(d.origin)}")
             lines.append("    - the decision may no longer be needed: keep, supersede or retire it")
         lines.append("")
 
@@ -248,7 +264,7 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
         lines.append("")
         for kind, ds in by_kind.items():
             for d in ds:
-                lines.append(f"- {kind} at `{d.path}:{d.line}`: `{d.snippet}`")
+                lines.append(f"- {kind} at {_code(f'{d.path}:{d.line}')}: {_code(d.snippet)}")
         lines.append("")
         lines.append("_Reply `/approve <id>` or approve in the web view._")
     return "\n".join(lines)

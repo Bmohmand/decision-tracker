@@ -42,15 +42,16 @@ upgrades the package the pin was there for:
 
 A STALE flag needs an **assumption**: a statement that has to stay true for the decision to be
 right, with a check that plain code can evaluate at any commit. A person pins one with
-`dt assume`, or a coding agent proposes one and a person approves it. An assumption nobody
+`dt assume`. A coding agent or the LLM compiler can propose one, and a person approves it. An assumption nobody
 approved never flags, and neither does a check that can't tell (unknown).
 
 ## How it fits together
 
 ```mermaid
 flowchart LR
-    GH[GitHub PR or push to main] -.-> ACT[GitHub Action]
-    ACT -.-> PIPE
+    PR[Pull request] --> ACT[GitHub Action]
+    MAIN[Push to main] -.-> ACT
+    ACT --> PIPE
     CLI[dt CLI] --> PIPE
     AG[Coding agent] --> HOOK[pre-commit hook]
     AG --> MCP[MCP server]
@@ -68,9 +69,9 @@ flowchart LR
     PIPE --> COM[One PR comment]
 ```
 
-Dashed arrows are not built yet (see [What works](#what-works)). The reason finder is the only
-part that may call an LLM, and only when `ANTHROPIC_API_KEY` is set. Detectors, checks and
-approvals are plain code. The design is in [docs/specs/01-assumptions.md](docs/specs/01-assumptions.md).
+The dashed arrow is not built yet (see [What works](#what-works)). Two parts may call an LLM,
+and only when `ANTHROPIC_API_KEY` is set: the reason finder, and the compiler that proposes an
+assumption from a recorded reason. Detectors, checks and approvals are plain code. The design is in [docs/specs/01-assumptions.md](docs/specs/01-assumptions.md).
 
 ## Dashboard
 
@@ -99,6 +100,51 @@ dt serve                                        # the API, for the dashboard
 Check types are `dependency`, `pattern`, `config_value` and `symbol`. The store is SQLite by
 default (`decisions.db`). Set `DATABASE_URL` for Postgres.
 
+## GitHub Action
+`action.yml` at the repo root checks every pull request and keeps **one** comment on it up to
+date: decisions the PR may undo (UNDO), decisions it makes stale (STALE), and new decisions to
+approve. The flags are saved to the store, so the dashboard shows them too.
+
+```yaml
+# .github/workflows/decision-tracker.yml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+concurrency:  # one run per PR at a time, so two quick pushes can't post two comments
+  group: decision-tracker-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }  # blame needs history to find each decision's reason
+      - uses: Bmohmand/decision-tracker@v1
+        with:
+          database-url: ${{ secrets.DATABASE_URL }}  # postgresql+psycopg://... (session pooler)
+          schema: dt
+```
+
+- **First run:** scans the PR's base commit once to record the repo's decisions
+  (`dt scan --at <base> --if-empty`); a repo with none is not rescanned on every run. Pin
+  assumptions afterwards with `dt assume` so STALE flags have something to check.
+- **Database:** must be at the code's migration head (`dt db-status`). If it's behind, the PR is
+  skipped with a warning; migrations run on deploy, never from a PR.
+- **Each push:** `dt check` from the base to the PR's merge commit. The comment is found by its
+  `<!-- decision-tracker -->` marker and edited. If nothing is flagged and nothing was posted
+  before, it stays quiet.
+- **Forks:** a fork's PR gets no secrets and a read-only token, so the action notes that in the job
+  summary and skips.
+- **Inputs:** `database-url` (required), `schema` (default `dt`), `fail-on-flags` (default
+  `false`), `python-version`, `github-token`, `comment-author` (default
+  `github-actions[bot]`; only that login's marker comment is edited). **Outputs:** `undo`,
+  `stale`.
+- **`DT_REPO_ID`** is how the Action stores data under `owner/name`. Set it in the Action or an
+  MCP config, not in your shell profile: it applies to every `dt` command, so the pre-commit
+  hook and `dt scan` would all use that one id.
+- This repo runs it on itself: `.github/workflows/decision-tracker.yml`.
+
 ## For coding agents
 
 The PR comment arrives after the work is done. A Claude Code pre-commit hook and an MCP server
@@ -113,13 +159,12 @@ assumptions. Setup and limits are in [docs/agents.md](docs/agents.md).
 | Detectors: version pins (including ranges like `>=1,<2`), lint suppressions, skipped tests, tuning constants, HACK/NOTE comments | works |
 | Reason finder: inline comment, then the commit that introduced the line | works, LLM pass optional |
 | Assumptions and the four check types, validated where they are pinned | works |
-| UNDO and STALE flags in one PR comment | works from the CLI |
+| UNDO and STALE flags in one PR comment | works from the CLI and the GitHub Action |
 | REST API with a frozen contract ([docs/api/openapi.json](docs/api/openapi.json)) | works |
 | Dashboard | works locally |
 | MCP server and Claude Code pre-commit hook | works |
-| GitHub Action that posts the comment on real PRs (#34) | not built yet |
-| Marking a decision stale on a push to main and opening an issue (#36) | not built yet |
-| LLM that turns a recorded reason into a checkable assumption (#40) | not built yet |
+| LLM compiler: proposes a pending assumption from a recorded reason during `dt scan` | works, needs `ANTHROPIC_API_KEY`; not measured on live runs yet |
+| Marking a decision stale on a push to main, and `/approve`-style PR comment commands (#36) | not built yet |
 | Hosted API and dashboard (#43) | not deployed yet |
 
 ## How well it works

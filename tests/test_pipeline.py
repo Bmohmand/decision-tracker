@@ -195,3 +195,30 @@ def test_assumption_outside_the_diff_is_not_evaluated(demo_repo: Path, tmp_path:
         store.list_assumptions(),
     )
     assert report.stale == []
+
+
+def test_comment_neutralises_repo_text():
+    from decision_tracker.models import CheckResult, Decision, DecisionKind, Flag, PRReport
+
+    d = Decision(
+        id="x",
+        kind=DecisionKind.MARKER_COMMENT,
+        path="a.py",
+        line=1,
+        snippet="x = 1  # HACK: use `y` here",
+        reason="ping @octocat <img src=x onerror=alert(1)> but keep <2",
+        reason_source="inline comment",
+        origin="Eve @everyone",
+    )
+    report = PRReport(
+        base="b",
+        head="h",
+        changed_files=["a.py"],
+        in_scope=[d],
+        broken=[Flag(decision=d, result=CheckResult(passed=False, detail="line removed"))],
+        new_decisions=[],
+    )
+    out = pipeline.render_comment(report)
+    assert "``x = 1  # HACK: use `y` here``" in out  # a longer fence around the backticks
+    assert "@octocat" not in out and "@everyone" not in out  # no live mentions
+    assert "<img" not in out and "&lt;img" in out and "keep <2" in out

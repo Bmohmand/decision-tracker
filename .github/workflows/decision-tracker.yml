@@ -1,0 +1,27 @@
+# Dogfooding (#34): run this repo's own action on every PR to this repo. The PR gets one comment
+# from decision-tracker, edited on each push. Data goes to the `dt` schema (decision 0005).
+name: decision-tracker
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# one run per PR at a time, so two pushes can't post two comments
+concurrency:
+  group: decision-tracker-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # blame needs history to find each decision's reason
+      - uses: ./
+        with:
+          database-url: ${{ secrets.DATABASE_URL }}
+          schema: dt
