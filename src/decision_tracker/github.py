@@ -263,16 +263,17 @@ class FakeGitHub:
 
     def pulls_for_commit(self, sha: str) -> list[Json]:
         self.asked.append(("commit", sha))
-        return list(self.pulls.get(sha, []))
+        return _dicts(self.pulls.get(sha, []))
 
     def review_comments(self, number: int) -> list[Json]:
         self.asked.append(("review", number))
-        return list(self.reviews.get(number, []))
+        return _dicts(self.reviews.get(number, []))
 
     def issue_comments(self, number: int) -> list[Json]:
         self.asked.append(("comments", number))
-        return list(self.comments.get(number, []))[:THREAD_COMMENTS]
+        return _dicts(self.comments.get(number, []))[:THREAD_COMMENTS]
 
     def issue(self, number: int) -> Json | None:
         self.asked.append(("issue", number))
-        return self.issues.get(number)
+        got = self.issues.get(number)
+        return got if isinstance(got, dict) else None

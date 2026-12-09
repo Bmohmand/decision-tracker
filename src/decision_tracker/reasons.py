@@ -56,13 +56,16 @@ _STOP = {
 }
 
 
+def _tokens(snippet: str) -> set[str]:
+    code = snippet.split("#", 1)[0]
+    return {t.lower() for t in _IDENT.findall(code)} - _STOP
+
+
 def _mentions_snippet(snippet: str, message: str) -> bool:
     """Only trust a commit message as the reason if it names something on the line.
     A commit that touched 40 files and says 'Initial commit' explains nothing."""
-    code = snippet.split("#", 1)[0]
-    tokens = {t.lower() for t in _IDENT.findall(code)} - _STOP
     msg = message.lower()
-    return any(t in msg for t in tokens)
+    return any(t in msg for t in _tokens(snippet))
 
 
 def _inline_reason(snippet: str, prev_line: str | None) -> str | None:
@@ -120,6 +123,7 @@ COMMENT_BYTES = 4_000
 DECISION_BYTES = 16_000
 REASON_CHARS = 1_000
 CLOSED_ISSUES = 3  # issues followed per PR: each costs two calls
+BODY_BYTES = 64_000  # how much of a PR body is searched for closing keywords
 OUR_MARKER = "<!-- decision-tracker"
 
 # "Bump x from 1 to 2", "Update x", "chore(deps): update x to v2 (#12)": names the package, not why
@@ -129,13 +133,22 @@ _GENERIC_BUMP = re.compile(
     r"(?:\s+from\s+\S+)?(?:\s+to\s+\S+)?(?:\s+in\s+\S+)?\s*(?:\(#\d+\))?",
     re.I,
 )
-_BOT = re.compile(r"\[bot\]$|^(?:dependabot|renovate)", re.I)
+_BOT_NAMES = {"dependabot", "dependabot-preview", "renovate", "renovate bot"}
+_BOT_EMAILS = {"bot@renovateapp.com"}
 # GitHub's closing keywords. A reference with owner/repo counts only for this repo.
 _CLOSES = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:([\w.-]+/[\w.-]+))?#(\d+)\b", re.I
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:([\w.-]+/[\w.-]+))?#(\d{1,9})\b", re.I
 )
 _PARAGRAPH = re.compile(r"\n\s*\n")
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|$)", re.S)
+# control characters (not \n, \t) and the Unicode marks that reorder displayed text
+_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
+# where a pasted changelog starts: a line that is only this heading, or a folded block
+_DUMP = re.compile(
+    r"^\W*(?:release notes|change ?log|full changelog|what'?s changed|commits)\W*$|<details",
+    re.I | re.M,
+)
+_LINE_DECORATION = re.compile(r"^(?:[-*+]\s+|#+\s+)|[.\s]+$")
 
 
 class Passage(NamedTuple):
@@ -143,46 +156,117 @@ class Passage(NamedTuple):
 
     source: str  # what `reason_source` becomes
     text: str
-    matched: bool  # passes `_mentions_snippet`
+    matched: bool  # says why, by `_says_why`
 
 
-def _generic_bump(blame: git.BlameInfo) -> bool:
-    by_bot = _BOT.search(blame.author) or re.search(r"dependabot|renovate", blame.author_email)
-    return bool(by_bot or _GENERIC_BUMP.fullmatch(blame.summary.strip()))
+def _is_bot(name: str) -> bool:
+    """A bot's login or git author name: exact names, so `renovated-dev` is a person."""
+    name = name.strip().lower()
+    return name.endswith("[bot]") or name in _BOT_NAMES
 
 
-def _text(item: dict[str, Any], key: str) -> str:
-    """The item's text, cut to the per-comment cap. Empty when a bot wrote the item (dependabot
-    names the package, which would pass `_mentions_snippet` and explain nothing) or it is ours."""
+def _noise(text: str) -> bool:
+    """Every line is a bump line, a table row, a quote or a heading: it names the package and
+    doesn't say why (hard rule 5)."""
+
+    def noise_line(line: str) -> bool:
+        if not line.strip() or line.lstrip()[0] in "|>#":
+            return True
+        return bool(_GENERIC_BUMP.fullmatch(_LINE_DECORATION.sub("", line.strip())))
+
+    return all(noise_line(line) for line in text.splitlines())
+
+
+def _says_why(snippet: str, text: str) -> bool:
+    """The commit message's `_mentions_snippet` test, and stricter: at least three words and
+    not just a bump line or a version table."""
+    return len(text.split()) >= 3 and _mentions_snippet(snippet, text) and not _noise(text)
+
+
+def _generic_bump(snippet: str, blame: git.BlameInfo) -> bool:
+    """A bot's commit, or a bump subject whose body has no paragraph that says why."""
+    if _is_bot(blame.author) or blame.author_email.lower() in _BOT_EMAILS:
+        return True
+    if _is_bot(blame.author_email.partition("@")[0].rpartition("+")[2]):
+        return True
+    if not _GENERIC_BUMP.fullmatch(blame.summary.strip()):
+        return False
+    return not any(_says_why(snippet, p) for p in _PARAGRAPH.split(blame.body))
+
+
+def _authored(item: dict[str, Any], key: str) -> str:
+    """The item's raw text. Empty when a bot wrote the item (dependabot names the package, which
+    would pass `_mentions_snippet` and explain nothing) or the tool itself did."""
     user, value = item.get("user"), item.get(key)
     login = user.get("login") if isinstance(user, dict) else None
     is_bot = isinstance(user, dict) and user.get("type") == "Bot"
-    if is_bot or (isinstance(login, str) and _BOT.search(login)) or not isinstance(value, str):
+    if is_bot or (isinstance(login, str) and _is_bot(login)) or not isinstance(value, str):
         return ""
-    if OUR_MARKER in value:
-        return ""
-    return _HTML_COMMENT.sub("", value[:COMMENT_BYTES])  # PR template hints aren't reasons
+    return "" if OUR_MARKER in value else value
+
+
+def _clean(raw: str) -> str:
+    """Thread text made safe to store as a reason: cut to the per-comment cap, HTML comments
+    removed until none is left (nested ones can't rebuild our marker), control and bidi
+    characters dropped, and anything after the start of a pasted changelog cut off. Markdown
+    is left as it is: wherever a reason is rendered, it is escaped."""
+    text = _UNSAFE.sub("", raw[:COMMENT_BYTES])
+    while _HTML_COMMENT.search(text):
+        if OUR_MARKER in text:
+            return ""
+        text = _HTML_COMMENT.sub("", text)
+    dump = _DUMP.search(text)
+    return text[: dump.start()] if dump else text
+
+
+def _text(item: dict[str, Any], key: str) -> str:
+    return _clean(_authored(item, key))
+
+
+def _window(snippet: str, text: str) -> str:
+    """At most REASON_CHARS of `text`, around the first mention of something on the line."""
+    if len(text) <= REASON_CHARS:
+        return text
+    low = text.lower()
+    at = min((i for i in (low.find(t) for t in _tokens(snippet)) if i >= 0), default=0)
+    start = max(0, min(at - REASON_CHARS // 4, len(text) - REASON_CHARS))
+    return text[start : start + REASON_CHARS].strip()
 
 
 def _pick_pr(pulls: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Several PRs can list a commit: the merged one into the default branch, lowest number."""
-    pulls = [p for p in pulls if isinstance(p.get("number"), int)]
+    """The merged PR into the default branch with the lowest number, or none: an open PR, a
+    backport, or one whose base branch we can't read doesn't count."""
+
+    def number(p: dict[str, Any]) -> int:
+        n = p.get("number")
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
 
     def into_default(p: dict[str, Any]) -> bool:
         base = p.get("base")
+        ref = base.get("ref") if isinstance(base, dict) else None
         base_repo = base.get("repo") if isinstance(base, dict) else None
         default = base_repo.get("default_branch") if isinstance(base_repo, dict) else None
-        return bool(p.get("merged_at") and isinstance(base, dict) and base.get("ref") == default)
+        return bool(p.get("merged_at")) and isinstance(ref, str) and bool(ref) and ref == default
 
-    merged = sorted((p for p in pulls if into_default(p)), key=lambda p: p["number"])
-    return merged[0] if merged else pulls[0] if len(pulls) == 1 else None
+    return min((p for p in pulls if number(p) and into_default(p)), key=number, default=None)
 
 
 def _title_and_body(item: dict[str, Any]) -> list[str]:
     """Body paragraphs, then the title: a title names the change, the body says why."""
-    title = _text(item, "title").strip()
-    paragraphs = _PARAGRAPH.split(_text(item, "body"))
-    return [*paragraphs, "" if _GENERIC_BUMP.fullmatch(title) else title]
+    return [*_PARAGRAPH.split(_text(item, "body")), _text(item, "title")]
+
+
+def _closed_issues(github: GitHub, pr: dict[str, Any]) -> list[int]:
+    """Same-repo issues the PR body closes, before any pasted changelog (its "fixes #12" are
+    another repo's)."""
+    body = _authored(pr, "body")[:BODY_BYTES]
+    dump = _DUMP.search(body)
+    closed: list[int] = []
+    for m in _CLOSES.finditer(body[: dump.start()] if dump else body):
+        same_repo = not m[1] or m[1].lower() == github.repo.lower()
+        if same_repo and int(m[2]) not in (0, pr["number"], *closed):
+            closed.append(int(m[2]))
+    return closed[:CLOSED_ISSUES]
 
 
 def _candidates(github: GitHub, d: Decision, commit: str) -> Iterator[tuple[str, str]]:
@@ -200,12 +284,7 @@ def _candidates(github: GitHub, d: Decision, commit: str) -> Iterator[tuple[str,
         yield f"PR #{n} review", _text(c, "body")
     for c in github.issue_comments(n)[:THREAD_COMMENTS]:
         yield f"PR #{n}", _text(c, "body")
-    closed: list[int] = []
-    for m in _CLOSES.finditer(_text(pr, "body")):
-        same_repo = not m[1] or m[1].lower() == github.repo.lower()
-        if same_repo and int(m[2]) != n and int(m[2]) not in closed:
-            closed.append(int(m[2]))
-    for number in closed[:CLOSED_ISSUES]:
+    for number in _closed_issues(github, pr):
         issue = github.issue(number)
         if issue is None:
             continue
@@ -222,7 +301,7 @@ def thread_passages(github: GitHub, d: Decision, commit: str) -> Iterator[Passag
     total = 0
     for source, raw in _candidates(github, d, commit):
         text = raw.strip()
-        matched = len(text.split()) >= 3 and _mentions_snippet(d.snippet, text)
+        matched = _says_why(d.snippet, text)
         if not text or (total + len(text) > DECISION_BYTES and not matched):
             continue
         total += len(text)
@@ -257,12 +336,12 @@ def find_reason(
     )
     # the commit message is closer to the line, so it keeps priority unless it is a generic bump
     passage = None
-    if github and blame and not inline and (not from_commit or _generic_bump(blame)):
+    if github and blame and not inline and (not from_commit or _generic_bump(d.snippet, blame)):
         passage = _thread_reason(github, d, blame.commit)
     if inline:
         d.reason, d.reason_source = inline, "inline comment"
     elif passage:
-        d.reason, d.reason_source = passage.text[:REASON_CHARS], passage.source
+        d.reason, d.reason_source = _window(d.snippet, passage.text), passage.source
     elif blame and from_commit:
         d.reason, d.reason_source = commit_msg.strip(), f"commit {blame.commit[:7]}"
 

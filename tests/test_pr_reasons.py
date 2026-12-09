@@ -131,7 +131,11 @@ def test_several_prs_use_the_merged_one_into_the_default_branch(tmp_path: Path) 
     pulls = [pr(9, body="urllib3 again, later"), backport, unmerged, pr(8, body=WHY), {"x": 1}]
     assert find(tmp_path, FakeGitHub(pulls={sha: pulls})).reason_source == "PR #8"
     assert find(tmp_path, FakeGitHub(pulls={sha: [backport, unmerged]})).reason is None
-    assert find(tmp_path, FakeGitHub(pulls={sha: [unmerged]})).reason_source == "PR #4"
+    assert find(tmp_path, FakeGitHub(pulls={sha: [unmerged]})).reason is None  # even alone
+    no_ref = pr(5, body=WHY, base={"repo": {"default_branch": "main"}})
+    no_default = pr(6, body=WHY, base={"ref": "main"})
+    odd = [pr(n, body=WHY) for n in (True, 0, -2, "7", None)]
+    assert find(tmp_path, FakeGitHub(pulls={sha: [no_ref, no_default, *odd]})).reason is None
 
 
 def test_the_commit_message_keeps_priority_unless_it_is_a_generic_bump(tmp_path: Path) -> None:
@@ -207,7 +211,7 @@ def test_size_caps(tmp_path: Path) -> None:
     fake = FakeGitHub(pulls={sha: [pr()]}, comments={7: [late, *filler, long_why]})
     d = find(tmp_path, fake)
     # found though 16 KB of other comments came first, and cut to 1,000 characters
-    assert d.reason is not None and d.reason.startswith(WHY) and len(d.reason) == 1000
+    assert d.reason is not None and d.reason.startswith(WHY) and len(d.reason) <= 1000
     kept = list(reasons.thread_passages(fake, d, sha))
     assert sum(len(p.text) for p in kept if not p.matched) <= reasons.DECISION_BYTES
     assert all(len(p.text) <= reasons.COMMENT_BYTES for p in kept) and kept[-1].matched
@@ -233,3 +237,94 @@ def test_without_a_client_the_output_is_todays(demo_repo: Path) -> None:
         fake = FakeGitHub()
         assert reasons.find_reason(demo_repo, make(), text, github=fake) == before
         assert fake.asked == []
+
+
+@pytest.mark.parametrize(
+    "noise",
+    [
+        "Bump urllib3 from 1 to 2",
+        "- Bumps [urllib3](https://github.com/urllib3/urllib3) from 1.26.0 to 2.0.0.",
+        "| package | from | to |\n|---|---|---|\n| urllib3 | 1.26 | 2.0 |",
+        "## Release notes\n\nurllib3 2.0 removes the old TLS code and drops Python 3.6.",
+        "<details>\n<summary>Changelog</summary>\nurllib3 2.0 removes the old TLS code.",
+        "> urllib3 2.0.0 was released today",
+    ],
+)
+def test_bumps_tables_and_changelogs_are_not_reasons(tmp_path: Path, noise: str) -> None:
+    sha = make_repo(tmp_path, "Tidy requirements (#7)")
+    fake = FakeGitHub(
+        pulls={sha: [pr(body=f"Housekeeping.\n\n{noise}", title="Update urllib3")]},
+        comments={7: [{"body": noise, "user": HUMAN}]},
+    )
+    assert find(tmp_path, fake).reason is None
+    with_why = FakeGitHub(pulls={sha: [pr(body=f"{WHY}\n\n{noise}")]})
+    assert find(tmp_path, with_why).reason == WHY
+
+
+def test_a_bump_commit_whose_body_says_why_keeps_priority(tmp_path: Path) -> None:
+    sha = make_repo(tmp_path, f"Bump urllib3 from 1.26.0 to 1.26.5\n\n{WHY}")
+    fake = FakeGitHub(pulls={sha: [pr(body="We need urllib3 for other reasons entirely.")]})
+    d = find(tmp_path, fake)
+    assert d.reason_source == f"commit {sha[:7]}" and fake.asked == []
+
+
+def test_a_bump_commit_whose_body_is_more_bumps_gives_way(tmp_path: Path) -> None:
+    sha = make_repo(tmp_path, "Bump urllib3 from 1.26.0 to 1.26.5\n\nBump urllib3 to 1.26.5")
+    assert find(tmp_path, FakeGitHub(pulls={sha: [pr(body=WHY)]})).reason_source == "PR #7"
+
+
+def test_the_stored_reason_contains_the_match(tmp_path: Path) -> None:
+    sha = make_repo(tmp_path, "Tidy requirements (#7)")
+    body = "filler " * 300 + WHY + " trailing" * 300
+    d = find(tmp_path, FakeGitHub(pulls={sha: [pr(body=body)]}))
+    assert d.reason is not None and len(d.reason) <= 1000 and WHY in d.reason
+
+
+@pytest.mark.parametrize(
+    ("body", "want"),
+    [
+        (f"<!-<!-- a -->- decision-tracker -->\n{WHY}", None),
+        (f"<!-<!-<!-- a -->- b -->- c -->{WHY}", WHY),
+        (f"{WHY}<!-- never closed", WHY),
+        (
+            "urllib3\x00 stays\x1b[31m below\u202e 2\u2066 for\tbotocore\r",
+            "urllib3 stays[31m below 2 for\tbotocore",
+        ),
+    ],
+)
+def test_thread_text_is_sanitised(tmp_path: Path, body: str, want: str | None) -> None:
+    sha = make_repo(tmp_path, "Tidy requirements (#7)")
+    d = find(tmp_path, FakeGitHub(pulls={sha: [pr(body=body)]}))
+    assert d.reason == want
+    assert "decision-tracker" not in (d.reason or "")
+
+
+def test_bots_are_exact_names_not_substrings(tmp_path: Path) -> None:
+    sha = make_repo(tmp_path, "Pin urllib3 for now", "renovated-dev <dependabot.fan@example.com>")
+    fake = FakeGitHub(pulls={sha: [pr(body=WHY)]})
+    assert find(tmp_path, fake).reason_source == f"commit {sha[:7]}"  # a person's commit
+    for login, is_bot in [
+        ("renovated-dev", False),
+        ("dependabot-fan", False),
+        ("dependabot", True),
+        ("Renovate", True),
+        ("dependabot-preview", True),
+        ("dependabot-preview[bot]", True),
+        ("anything[bot]", True),
+    ]:
+        _git(tmp_path, "commit", "-q", "--amend", "-m", "Tidy requirements")
+        sha = _git(tmp_path, "rev-parse", "HEAD")
+        fake = FakeGitHub(pulls={sha: [pr(body=WHY, user={"login": login, "type": "User"})]})
+        assert (find(tmp_path, fake).reason is None) is is_bot, login
+
+
+def test_closing_references_are_bounded(tmp_path: Path) -> None:
+    sha = make_repo(tmp_path, "Tidy requirements (#7)")
+    body = "pad " * 2000 + "Fixes #99999999999, fixes #0, closes #12\n\n## Changelog\n\nfixes #44"
+    fake = FakeGitHub(
+        pulls={sha: [pr(body=body), "junk"]},
+        issues={12: {"title": "Uploads fail", "body": WHY, "user": HUMAN}, 44: "junk"},
+        comments={12: ["junk"]},
+    )
+    assert find(tmp_path, fake).reason_source == "issue #12 via PR #7"  # past 4 KB of the body
+    assert [n for kind, n in fake.asked if kind == "issue"] == [12]
