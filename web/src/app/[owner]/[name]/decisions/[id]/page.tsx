@@ -1,0 +1,412 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+
+import { resolveDecision, reviewAssumption } from "@/app/actions";
+import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner, Ticks } from "@/components/ui";
+import { getDecision, getFlags, listDecisions } from "@/lib/api";
+import type { Assumption, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
+import { evidence, detailText, kindLabel, shortSha, when } from "@/lib/format";
+
+function checkText(a: Assumption): string {
+  const p = a.check_params ?? {};
+  if (a.check_type === "dependency" && typeof p.package === "string") {
+    return `dependency: ${p.package} ${typeof p.specifier === "string" ? p.specifier : ""}`;
+  }
+  return `${a.check_type}: ${JSON.stringify(p)}`;
+}
+
+function AssumptionCard({ a, flag, back }: {
+  a: Assumption;
+  flag: FlagRecord | undefined;
+  back: string;
+}) {
+  const pending = a.status === "pending";
+  const broken = !pending && (flag !== undefined || a.value === "false");
+  // false on main is BROKEN; false only in an open PR says which PR
+  const [tone, label] = pending
+    ? (["unk", "PENDING"] as const)
+    : a.status === "rejected"
+      ? (["unk", "REJECTED"] as const)
+      : a.value === "false"
+        ? (["stale", "BROKEN"] as const)
+        : flag
+          ? (["stale", `FALSE IN PR #${flag.pr_number}`] as const)
+          : a.value === "true"
+            ? (["ok", "HOLDS"] as const)
+            : (["unk", "UNKNOWN"] as const);
+  const who =
+    a.provenance === "human"
+      ? `pinned by ${a.approved_by ?? "a person"}`
+      : a.provenance === "agent"
+        ? `proposed by an agent${a.branch ? ` on ${a.branch}` : ""}`
+        : "proposed from the recorded reason";
+  const after = flag ? evidence(detailText(flag, "after")) : null;
+  return (
+    <div
+      data-testid="assumption"
+      className={`mb-2.5 rounded-lg border bg-card px-3.5 py-3 ${
+        broken ? "border-staleline" : "border-line"
+      }`}
+    >
+      <div className="flex items-center gap-2.5 font-semibold">
+        <Badge tone={tone}>{label}</Badge>
+        {a.statement}
+        <span className="ml-auto text-[13px] font-normal text-muted">{who}</span>
+      </div>
+      <div className="mt-2 text-[13px] text-muted">
+        {a.check_type ? (
+          <>
+            check <code>{checkText(a)}</code>
+            {a.reads && a.reads.length > 0 && (
+              <>
+                , reads{" "}
+                {a.reads.map((r, i) => (
+                  <span key={r}>
+                    {i > 0 && ", "}
+                    <code>{r}</code>
+                  </span>
+                ))}
+              </>
+            )}
+          </>
+        ) : (
+          <>check none. Prose only, so it is never flagged.</>
+        )}
+      </div>
+      {(a.value || flag) && (
+        <dl className="mt-2 grid grid-cols-[72px_1fr] gap-x-2.5 gap-y-0.5 text-[13px]">
+          {a.value && (
+            <>
+              <dt className="text-muted">{a.commit ? shortSha(a.commit) : "main"}</dt>
+              <dd>
+                <Badge tone={a.value === "true" ? "ok" : a.value === "false" ? "stale" : "unk"}>
+                  {a.value}
+                </Badge>{" "}
+                {evidence(a.detail ?? null)}
+              </dd>
+            </>
+          )}
+          {flag && (
+            <>
+              <dt className="text-muted">PR #{flag.pr_number}</dt>
+              <dd>
+                <Badge tone="stale">false</Badge> {after}
+              </dd>
+            </>
+          )}
+        </dl>
+      )}
+      {pending && (
+        <div className="mt-2.5 flex items-center gap-2 text-[13px] text-muted">
+          {a.approved_by ? (
+            <>Approved by {a.approved_by}. It counts once a push to main finds it true.</>
+          ) : (
+            <>
+              <form action={reviewAssumption} className="flex gap-2">
+                <input type="hidden" name="id" value={a.id} />
+                <input type="hidden" name="back" value={back} />
+                <button name="approve" value="true" className={buttonClass("primary", true)}>
+                  Approve
+                </button>
+                <button name="approve" value="false" className={buttonClass("plain", true)}>
+                  Reject
+                </button>
+              </form>
+              Counts only once a person approves it and it is true on main after the merge.
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One line of history per event type the store writes. */
+function describe(e: EventRecord, id: string): { text: string; tone?: "bad" | "good" } | null {
+  const p = e.payload as Record<string, unknown>;
+  switch (e.type) {
+    case "assumption.pinned":
+      return p.provenance === "human"
+        ? { text: `Assumption pinned: "${p.statement}"`, tone: "good" }
+        : { text: `${p.provenance === "agent" ? "Agent" : "LLM"} proposed "${p.statement}"` };
+    case "decision.approval":
+      return { text: p.approval === "approved" ? "Approved" : `Marked ${p.approval}`, tone: "good" };
+    case "assumption.reviewed":
+      return { text: p.approve ? "Proposed assumption approved" : "Proposed assumption rejected" };
+    case "decision.resolved":
+      return {
+        text:
+          p.action === "still_valid"
+            ? "Reviewed: still valid"
+            : p.action === "retire"
+              ? "Retired"
+              : p.superseded_by === id
+                ? "Replaced another decision"
+                : `Superseded by ${p.superseded_by}`,
+        tone: "good",
+      };
+    case "flag.dismissed":
+      return { text: "UNDO flag dismissed" };
+    case "pr.flags": {
+      const mine = (Array.isArray(p.flags) ? p.flags : []).filter(
+        (f): f is [string, string, unknown] => Array.isArray(f) && f[1] === id,
+      );
+      if (mine.length === 0) return null;
+      const stale = mine.some((f) => f[0] === "stale");
+      return {
+        text: `Flagged ${stale ? "STALE" : "UNDO"} by PR #${p.pr_number}${
+          typeof p.pr_title === "string" ? ` (${p.pr_title})` : ""
+        }`,
+        tone: stale ? "bad" : undefined,
+      };
+    }
+    default:
+      return { text: e.type };
+  }
+}
+
+function History({ d }: { d: DecisionDetail }) {
+  const dot = { bad: "bg-stale", good: "bg-ok", none: "bg-[#b6bdc9]" };
+  const items = [...d.events]
+    .reverse()
+    .map((e) => ({ e, line: describe(e, d.id) }))
+    .filter((x) => x.line !== null);
+  return (
+    <ol className="pl-1.5" data-testid="history">
+      {items.map(({ e, line }) => (
+        <li key={e.id} className="relative border-l-2 border-line pb-3.5 pl-5">
+          <span
+            className={`absolute top-1 -left-1.5 size-2.5 rounded-full border-2 border-card ${dot[line!.tone ?? "none"]}`}
+          />
+          {line!.text}
+          <span className="block text-[12.5px] text-muted">
+            {when(e.received_at)}
+            {e.actor_login && ` · ${e.actor_login}`}
+          </span>
+        </li>
+      ))}
+      <li className="relative border-l-2 border-transparent pl-5">
+        <span className="absolute top-1 -left-1.5 size-2.5 rounded-full border-2 border-card bg-[#b6bdc9]" />
+        Line written
+        <span className="block text-[12.5px] text-muted">
+          {d.commit && `commit ${shortSha(d.commit)}`}
+          {d.commit && d.origin && " · "}
+          {d.origin}
+        </span>
+      </li>
+    </ol>
+  );
+}
+
+export default async function DecisionPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ owner: string; name: string; id: string }>;
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const { owner, name, id } = await params;
+  const { error } = await searchParams;
+  const repo = `${owner}/${name}`;
+  const back = `/${repo}/decisions/${id}`;
+  const [d, flags, others] = await Promise.all([
+    getDecision(id),
+    getFlags(repo),
+    listDecisions(repo),
+  ]);
+  // the id must belong to the repo in the URL, or its flags would silently not match
+  if (!d || !others.some((o) => o.id === id)) notFound();
+
+  const mine = flags.filter((f) => f.decision.id === id && f.state === "open");
+  const staleFlags = mine.filter((f) => f.kind === "stale");
+  // stale on main is the decision's status; an open PR only raises a STALE flag (spec 01)
+  const onMain = d.status === "stale";
+  const first = staleFlags[0];
+  const kind = kindLabel(d.kind);
+  // only live decisions can replace this one
+  const replacements = others.filter(
+    (o) => o.id !== id && (o.status === "approved" || o.status === "pending"),
+  );
+
+  return (
+    <>
+      <p className="mb-4 text-muted">
+        <Link href={`/${repo}`}>{repo}</Link> / {d.path} / line {d.line}
+      </p>
+      <h1 className="mb-1 flex items-center gap-2 text-xl font-semibold">
+        <span className="first-letter:uppercase">{kind}</span>
+        <code className="text-[17px]!">{d.snippet}</code>
+        {onMain ? (
+          <Badge tone="stale">STALE</Badge>
+        ) : (
+          <Badge tone={d.status === "approved" ? "ok" : "unk"}>{d.status}</Badge>
+        )}
+        {!onMain &&
+          staleFlags.map((f) => (
+            <Badge key={f.id} tone="stale">
+              STALE in PR #{f.pr_number}
+            </Badge>
+          ))}
+      </h1>
+      <p className="mb-4 text-muted">
+        {kind} · {d.level} level
+        {d.level === "repo" && " · applies to every file"}
+        {d.symbol && ` · in ${d.symbol}()`}
+      </p>
+      <ErrorNote message={error} />
+
+      {(onMain || first) && (
+        <StaleBanner
+          title={
+            onMain
+              ? `This ${kind} may no longer be needed`
+              : `If PR #${first.pr_number} merges, this ${kind} may no longer be needed`
+          }
+          actions={
+            <form action={resolveDecision} className="flex flex-none items-center gap-2">
+              <input type="hidden" name="id" value={id} />
+              <input type="hidden" name="back" value={back} />
+              <button name="action" value="still_valid" className={buttonClass()}>
+                Still valid
+              </button>
+              {/* Supersede and retire change the decision on main right away, so they wait
+                  until the change that breaks it has merged. While only an open PR raises the
+                  STALE flag, "still valid" answers it and main stays as it is (spec 01). */}
+              {onMain && replacements.length > 0 && (
+                <details className="relative">
+                  <summary className={`${buttonClass()} list-none`}>Supersede</summary>
+                  <div className="absolute right-0 z-10 mt-1 flex w-80 gap-2 rounded-lg border border-line bg-card p-2 shadow">
+                    <select
+                      name="superseded_by"
+                      aria-label="Replaced by"
+                      className="min-w-0 flex-1 rounded-md border border-line px-1"
+                    >
+                      {replacements.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.path}:{o.line} · {o.snippet}
+                        </option>
+                      ))}
+                    </select>
+                    <button name="action" value="supersede" className={buttonClass("primary")}>
+                      Confirm
+                    </button>
+                  </div>
+                </details>
+              )}
+              {onMain && (
+                <button name="action" value="retire" className={buttonClass()}>
+                  Retire
+                </button>
+              )}
+            </form>
+          }
+        >
+          {onMain ? (
+            <>Something it relied on is no longer true on main. Record what you decide here.</>
+          ) : (
+            <>
+              {first.assumption ? (
+                <>It relies on &quot;{first.assumption.statement}&quot;. </>
+              ) : (
+                <>Something it relies on changes. </>
+              )}
+              <Link href={`/${repo}/inbox`}>PR #{first.pr_number}</Link> (open) makes that false,
+              so the reason may be gone. The decision&apos;s own line is untouched, which is why
+              no one would have noticed. Removing it belongs in that PR; once it merges you can
+              supersede or retire the decision here. &quot;Still valid&quot; records that it is
+              still needed and closes the flag.
+            </>
+          )}
+        </StaleBanner>
+      )}
+
+      <div className="grid grid-cols-[1.6fr_1fr] items-start gap-4">
+        <div>
+          <SectionTitle>Why it was made</SectionTitle>
+          <Card>
+            {d.reason ? (
+              <blockquote className="border-l-[3px] border-line bg-soft px-3.5 py-2.5 text-[15px] whitespace-pre-line">
+                {d.reason}
+              </blockquote>
+            ) : (
+              <p className="text-undo">
+                No reason recorded.{d.origin && ` Ask ${d.origin}, who wrote the line.`}
+              </p>
+            )}
+            <div className="mt-2 text-[13px] text-muted">
+              {d.reason_source && `From ${d.reason_source}`}
+              {d.origin && ` · decided by ${d.origin}`}
+              {d.approved_by && ` · approved by ${d.approved_by}`}
+            </div>
+          </Card>
+
+          <SectionTitle>What has to stay true</SectionTitle>
+          {d.assumptions.length === 0 && (
+            <Card className="text-muted">
+              No assumptions yet. Pin one with <code>dt assume {d.id} &quot;...&quot;</code>.
+            </Card>
+          )}
+          {d.assumptions.map((a) => (
+            <AssumptionCard
+              key={a.id}
+              a={a}
+              back={back}
+              flag={staleFlags.find((f) => f.assumption?.id === a.id)}
+            />
+          ))}
+        </div>
+
+        <div>
+          <SectionTitle>Where</SectionTitle>
+          <Card>
+            <dl className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-1.5">
+              <dt className="text-muted">File</dt>
+              <dd>
+                {d.path}:{d.line}
+              </dd>
+              <dt className="text-muted">Line</dt>
+              <dd className="min-w-0 break-words">
+                <code>{d.snippet}</code>
+              </dd>
+              {d.check && (
+                <>
+                  <dt className="text-muted">Undo check</dt>
+                  <dd>{d.check.description}</dd>
+                </>
+              )}
+              {mine.length > 0 && (
+                <>
+                  <dt className="text-muted">Open flags</dt>
+                  <dd data-testid="open-flags">
+                    {mine.map((f) => (
+                      <div key={f.id}>
+                        <Link href={`/${repo}/inbox`}>PR #{f.pr_number}</Link>{" "}
+                        <Badge tone={f.kind === "stale" ? "stale" : "undo"}>
+                          {f.kind.toUpperCase()}
+                        </Badge>{" "}
+                        {f.kind === "stale" ? (
+                          <>breaks &quot;{f.assumption?.statement}&quot;</>
+                        ) : (
+                          <Ticks text={detailText(f, "detail") ?? "changes this line"} />
+                        )}
+                      </div>
+                    ))}
+                  </dd>
+                </>
+              )}
+              <dt className="text-muted">Id</dt>
+              <dd>
+                <code>{d.id}</code>
+              </dd>
+            </dl>
+          </Card>
+
+          <SectionTitle>History</SectionTitle>
+          <Card>
+            <History d={d} />
+          </Card>
+        </div>
+      </div>
+    </>
+  );
+}
