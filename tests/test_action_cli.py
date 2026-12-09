@@ -62,3 +62,62 @@ def test_check_without_stored_decisions(action_env, tmp_path: Path) -> None:
     counts = tmp_path / "c.json"
     assert cli.main([*argv, "--pr", "1", "--counts", str(counts)]) == 0
     assert json.loads(counts.read_text())["new"] >= 1
+
+
+def test_scan_at_a_commit_and_if_empty_on_a_repo_with_nothing(
+    action_env, tmp_path: Path, capsys
+) -> None:
+    url, work = action_env
+    empty = tmp_path / "empty"
+    subprocess.run(["git", "init", "-q", str(empty)], check=True)
+    (empty / "README.md").write_text("no decisions here\n")
+    subprocess.run(["git", "-C", str(empty), "add", "."], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(empty),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "x",
+        ],
+        check=True,
+    )
+    argv = ["--db", url, "scan", str(empty), "--at", "HEAD", "--if-empty"]
+    for _ in range(3):  # three Action runs on a repo with no decisions
+        assert cli.main(argv) == 0
+    assert len([e for e in Store(url).events(REPO) if e.type == "scan"]) == 1
+    assert "was already scanned" in capsys.readouterr().out
+    # --at leaves no worktree behind
+    out = subprocess.run(
+        ["git", "-C", str(empty), "worktree", "list"], capture_output=True, text=True
+    ).stdout
+    assert len(out.splitlines()) == 1
+
+
+def test_scan_at_records_the_base_not_the_working_tree(action_env) -> None:
+    url, work = action_env
+    subprocess.run(
+        ["git", "-C", str(work), "checkout", "-q", "agent/dependency-cleanup"], check=True
+    )
+    assert cli.main(["--db", url, "scan", str(work), "--at", "main"]) == 0
+    snippets = {d.snippet for d in Store(url).list_decisions(REPO)}
+    assert "urllib3<2" in snippets and "urllib3==2.2.3" not in snippets
+
+
+def test_check_rejects_flag_combinations_it_would_ignore(action_env) -> None:
+    url, work = action_env
+    with pytest.raises(SystemExit):
+        cli.main(["--db", url, "check", str(work), "--pr-title", "x"])
+    with pytest.raises(SystemExit):
+        cli.main(["--db", url, "check", str(work), "--pr", "1", "--staged"])
+
+
+def test_db_status_on_sqlite(action_env, capsys) -> None:
+    url, _ = action_env
+    assert cli.main(["--db", url, "db-status"]) == 0
+    assert "sqlite" in capsys.readouterr().out

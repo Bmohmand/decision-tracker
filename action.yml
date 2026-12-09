@@ -26,6 +26,11 @@ inputs:
   fail-on-flags:
     description: Fail the job when the PR has UNDO or STALE flags
     default: "false"
+  comment-author:
+    description: >-
+      Login that owns the comment. Only a comment by this login with the marker is edited, so
+      someone else can't plant a marker comment. Change it if github-token isn't the default.
+    default: github-actions[bot]
 
 outputs:
   undo:
@@ -84,21 +89,23 @@ runs:
         out="$RUNNER_TEMP/dt"
         mkdir -p "$out"
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
-        # first run on this repo: record the decisions as they are on the base branch
-        git worktree add --detach "$out/base" "$BASE_SHA" >/dev/null 2>&1
-        dt scan "$out/base" --if-empty > "$out/scan.txt"
-        head -n 3 "$out/scan.txt"
-        git worktree remove --force "$out/base"
-        # HEAD is the PR merge commit (actions/checkout's default ref for pull_request)
-        status=0
-        dt check "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head HEAD --pr "$PR" \
-          --pr-title "$PR_TITLE" --counts "$out/counts.json" > "$out/comment.md" || status=$?
-        if [ "$status" -eq 2 ]; then
-          echo "No decisions stored for $DT_REPO_ID, nothing to check." >> "$GITHUB_STEP_SUMMARY"
+        # the database must be at this code's migration head, or the check fails on missing
+        # columns. Migrations run on deploy (#43), never from a PR's code, so skip with a warning
+        db=0
+        dt db-status || db=$?
+        if [ "$db" -eq 3 ]; then
+          echo "::warning title=decision-tracker::The $DT_SCHEMA schema is behind this code's migrations; not checking this PR."
+          echo "The \`$DT_SCHEMA\` schema is behind this code's migrations, so this PR wasn't checked." >> "$GITHUB_STEP_SUMMARY"
           echo "post=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        [ "$status" -eq 0 ] || exit "$status"
+        [ "$db" -eq 0 ] || exit "$db"
+        # first run on this repo: record the decisions as they are on the base branch
+        dt scan "$GITHUB_WORKSPACE" --at "$BASE_SHA" --if-empty > "$out/scan.txt"
+        head -n 3 "$out/scan.txt"
+        # HEAD is the PR merge commit (actions/checkout's default ref for pull_request)
+        dt check "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head HEAD --pr "$PR" \
+          --pr-title "$PR_TITLE" --counts "$out/counts.json" > "$out/comment.md"
         python - "$out/counts.json" >> "$GITHUB_OUTPUT" <<'PY'
         import json, sys
         c = json.load(open(sys.argv[1]))
@@ -119,15 +126,26 @@ runs:
         PR: ${{ github.event.pull_request.number }}
         FLAGS: ${{ steps.check.outputs.flags }}
         SECONDS_TAKEN: ${{ steps.check.outputs.seconds }}
+        AUTHOR: ${{ inputs.comment-author }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -euo pipefail
         marker='<!-- decision-tracker -->'
         body="$RUNNER_TEMP/dt/body.md"
-        { echo "$marker"; cat "$RUNNER_TEMP/dt/comment.md"; echo
+        report="$RUNNER_TEMP/dt/comment.md"
+        # GitHub rejects comments over 65,536 characters; the full report is in the job summary
+        if [ "$(wc -c < "$report")" -gt 60000 ]; then
+          head -c 60000 "$report" > "$report.cut"
+          printf '\n\n_Report cut short; the full one is in the [job summary](%s)._\n' "$RUN_URL" >> "$report.cut"
+          report="$report.cut"
+        fi
+        { echo "$marker"; cat "$report"; echo
           echo "<sub>checked in ${SECONDS_TAKEN}s · updates on every push</sub>"; } > "$body"
-        # the one comment this action owns, found by its marker
+        # the one comment this action owns: its marker AND its author, so a marker comment
+        # someone else posted is never picked
         id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
-               --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n1)
+               --jq ".[] | select(.user.login == \"$AUTHOR\" and (.body | startswith(\"$marker\"))) | .id" \
+             | head -n1)
         if [ -n "$id" ]; then
           gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$body" --silent
           echo "Updated comment $id"
@@ -140,7 +158,7 @@ runs:
         fi
 
     - name: Fail on flags
-      if: steps.guard.outputs.run == 'true' && inputs.fail-on-flags == 'true' && (steps.check.outputs.undo != '0' || steps.check.outputs.stale != '0') && steps.check.outputs.post == 'true'
+      if: steps.guard.outputs.run == 'true' && steps.check.outputs.post == 'true' && inputs.fail-on-flags == 'true' && (steps.check.outputs.undo != '0' || steps.check.outputs.stale != '0')
       shell: bash
       run: |
         echo "::error title=decision-tracker::This PR undoes or makes stale a past decision."

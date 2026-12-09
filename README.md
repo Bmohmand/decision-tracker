@@ -45,7 +45,7 @@ Settings, tests and known gaps are in [web/README.md](web/README.md).
 | Reason finder: inline comment → introducing commit (#2) | ✅ · LLM pass optional · PR threads ⏳ |
 | Checks: version constraint, config value, line-present; validated at origin commit (#3) | ✅ · Semgrep ⏳ |
 | Decision tree levels repo / file / function, PR scoping (#4) | ✅ · module level + depends_on ⏳ |
-| One PR comment (#6) | ✅ via CLI · posting through GitHub App ⏳ |
+| One PR comment (#6) | ✅ CLI and the GitHub Action (below) · GitHub App ⏳ |
 | Event log, approvals, origin from git author (#1, #7) | ✅ · replay ⏳ |
 | REST API from the tech spec | ✅ |
 | MCP server (#5) | ✅ get / explain / check_change / propose_assumption · propose_decision ⏳ |
@@ -63,6 +63,9 @@ on: pull_request
 permissions:
   contents: read
   pull-requests: write
+concurrency:  # one run per PR at a time, so two quick pushes can't post two comments
+  group: decision-tracker-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -75,15 +78,23 @@ jobs:
           schema: dt
 ```
 
-- **First run:** scans the PR's base commit to record the repo's decisions (`dt scan --if-empty`).
-  Pin assumptions afterwards with `dt assume` so STALE flags have something to check.
+- **First run:** scans the PR's base commit once to record the repo's decisions
+  (`dt scan --at <base> --if-empty`); a repo with none is not rescanned on every run. Pin
+  assumptions afterwards with `dt assume` so STALE flags have something to check.
+- **Database:** must be at the code's migration head (`dt db-status`). If it's behind, the PR is
+  skipped with a warning; migrations run on deploy, never from a PR.
 - **Each push:** `dt check` from the base to the PR's merge commit. The comment is found by its
   `<!-- decision-tracker -->` marker and edited. If nothing is flagged and nothing was posted
   before, it stays quiet.
 - **Forks:** a fork's PR gets no secrets and a read-only token, so the action notes that in the job
   summary and skips.
 - **Inputs:** `database-url` (required), `schema` (default `dt`), `fail-on-flags` (default
-  `false`), `python-version`, `github-token`. **Outputs:** `undo`, `stale`.
+  `false`), `python-version`, `github-token`, `comment-author` (default
+  `github-actions[bot]`; only that login's marker comment is edited). **Outputs:** `undo`,
+  `stale`.
+- **`DT_REPO_ID`** is how the Action stores data under `owner/name`. Set it in the Action or an
+  MCP config, not in your shell profile: it applies to every `dt` command, so the pre-commit
+  hook and `dt scan` would all use that one id.
 - This repo runs it on itself: `.github/workflows/decision-tracker.yml`.
 
 ## Stop an agent before it commits
