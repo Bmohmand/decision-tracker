@@ -1,7 +1,8 @@
 name: decision-tracker
 description: >-
   On a pull request, check the change against the repo's recorded decisions and post one comment:
-  decisions it may undo (UNDO), decisions it makes stale (STALE), and new ones to approve.
+  decisions it may undo (UNDO), decisions it makes stale (STALE), and new ones to approve. On a
+  push to the default branch, mark decisions stale and open one issue for each.
 author: Bmohmand
 branding:
   icon: git-pull-request
@@ -51,13 +52,21 @@ runs:
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         REPO: ${{ github.repository }}
         HAS_DB: ${{ inputs.database-url != '' }}
+        REF: ${{ github.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         skip() { echo "::notice title=decision-tracker::$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
-        [ "$EVENT" = pull_request ] || skip "Runs on pull_request only (got $EVENT)."
+        if [ "$EVENT" = push ]; then
+          [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ] || skip "Push to $REF: only the default branch is synced."
+          [ "$HAS_DB" = true ] || skip "No database-url (secret not set?): nothing to sync."
+          echo "mode=push" >> "$GITHUB_OUTPUT"; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+        fi
+        [ "$EVENT" = pull_request ] || skip "Runs on pull_request and push (got $EVENT)."
         # NOTE: a fork's PR gets no secrets and a read-only token, so there is nothing to read
         # and no way to comment: say so in the job summary instead of failing
         [ "$HEAD_REPO" = "$REPO" ] || skip "PR from a fork ($HEAD_REPO): decision-tracker can't run on forks."
         [ "$HAS_DB" = true ] || skip "No database-url (secret not set?): nothing to check against."
+        echo "mode=pull_request" >> "$GITHUB_OUTPUT"
         echo "run=true" >> "$GITHUB_OUTPUT"
 
     - if: steps.guard.outputs.run == 'true'
@@ -74,7 +83,7 @@ runs:
 
     - name: Check the PR
       id: check
-      if: steps.guard.outputs.run == 'true'
+      if: steps.guard.outputs.run == 'true' && steps.guard.outputs.mode == 'pull_request'
       shell: bash
       env:
         DATABASE_URL: ${{ inputs.database-url }}
@@ -116,6 +125,77 @@ runs:
         echo "post=true" >> "$GITHUB_OUTPUT"
         echo "seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
         cat "$out/comment.md" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Sync the default branch
+      id: sync
+      if: steps.guard.outputs.run == 'true' && steps.guard.outputs.mode == 'push'
+      shell: bash
+      env:
+        DATABASE_URL: ${{ inputs.database-url }}
+        DT_SCHEMA: ${{ inputs.schema }}
+        DT_REPO_ID: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        TO: ${{ github.sha }}
+        START: ${{ github.event.before }}
+        SENDER: ${{ github.event.sender.login }}
+        AUTHOR: ${{ inputs.comment-author }}
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/dt"
+        mkdir -p "$out"
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        db=0
+        dt db-status || db=$?
+        if [ "$db" -eq 3 ]; then
+          # the next push syncs from the last synced commit, so nothing is lost
+          echo "::warning title=decision-tracker::The $DT_SCHEMA schema is behind this code's migrations; not syncing."
+          exit 0
+        fi
+        [ "$db" -eq 0 ] || exit "$db"
+        # the PRs this push merged (number:head branch): their flags close, their approved
+        # proposals can be promoted
+        merged=()
+        while IFS= read -r line; do
+          [ -n "$line" ] && merged+=(--merged-pr "$line")
+        done < <(gh api "repos/$REPO/commits/$TO/pulls" \
+                   --jq '.[] | select(.merged_at != null) | "\(.number):\(.head.ref)"')
+        dt main-sync "$GITHUB_WORKSPACE" --to "$TO" --start "$START" --sender "$SENDER" \
+          ${merged[@]+"${merged[@]}"} --out "$out/sync.json"
+
+        # one open decision:stale issue per decision, found by the bot's marker
+        gh api "repos/$REPO/labels" -f name=decision:stale -f color=B60205 \
+          -f description="A recorded decision whose assumption broke on the default branch" \
+          --silent 2>/dev/null || true
+        gh api "repos/$REPO/issues?state=open&labels=decision:stale&per_page=100" --paginate \
+          --jq ".[] | select(.user.login == \"$AUTHOR\") | ((.body // \"\") | capture(\"decision-tracker:stale (?<id>[0-9a-f]+)\").id) as \$id | [.number, \$id] | @tsv" \
+          > "$out/open.tsv" || true
+        opened=0
+        n=$(jq '.issues | length' "$out/sync.json")
+        for i in $(seq 0 $((n - 1))); do
+          id=$(jq -r ".issues[$i].decision_id" "$out/sync.json")
+          if cut -f2 "$out/open.tsv" | grep -qx "$id"; then continue; fi
+          jq -r ".issues[$i].body" "$out/sync.json" > "$out/issue.md"
+          title=$(jq -r ".issues[$i].title" "$out/sync.json")
+          gh api "repos/$REPO/issues" -f title="$title" -F body=@"$out/issue.md" \
+            -f "labels[]=decision:stale" --silent
+          opened=$((opened + 1))
+        done
+        # decisions answered since (e.g. in the dashboard): say how, and close their issue
+        closed=0
+        while IFS=$'\t' read -r number id; do
+          [ -n "${number:-}" ] || continue
+          how=$(jq -r --arg id "$id" '.answered[$id] // empty' "$out/sync.json")
+          [ -n "$how" ] || continue
+          gh api "repos/$REPO/issues/$number/comments" -f body="Answered: $how. Closing." --silent
+          gh api -X PATCH "repos/$REPO/issues/$number" -f state=closed -f state_reason=completed --silent
+          closed=$((closed + 1))
+        done < "$out/open.tsv"
+        {
+          echo "### decision-tracker: default branch synced"
+          jq -r '"recorded \(.recorded|length) · superseded \(.superseded|length) · retired \(.retired|length) · promoted \(.promoted|length) · stale \(.stale|length) · PR flags closed \(.closed_flags)"' "$out/sync.json"
+          echo "issues opened $opened · issues closed $closed"
+        } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Post or update the comment
       if: steps.guard.outputs.run == 'true' && steps.check.outputs.post == 'true'

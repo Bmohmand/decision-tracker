@@ -3,15 +3,19 @@
 name: decision-tracker
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
   pull-requests: write
+  issues: write  # push: one decision:stale issue per stale decision (#36)
 
-# one run per PR at a time, so two pushes can't post two comments
+# PRs: one run per PR, a newer push cancels the older run. Pushes to main: one at a time and
+# never cancelled, so two quick merges can't drop a sync (spec 02)
 concurrency:
-  group: decision-tracker-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'push' && 'decision-tracker-main' || format('decision-tracker-pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:

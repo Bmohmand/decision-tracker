@@ -108,6 +108,47 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 1 if (report.broken or report.stale) and args.fail_on_break else 0
 
 
+def cmd_main_sync(args: argparse.Namespace) -> int:
+    """Push to main (spec 02 section 1). Writes JSON for the Action: the stale decisions to open
+    issues for, and the decisions answered since (to close theirs)."""
+    from decision_tracker import main_sync
+
+    root = Path(args.path)
+    repo = _repo_name(root)
+    store = Store(args.db)
+    merged: dict[int, str] = {}
+    for spec in args.merged_pr:
+        number, _, head = spec.partition(":")
+        merged[int(number)] = head
+    result = main_sync.sync(store, root, repo, args.to, args.start, merged, args.sender)
+    summary = result.summary()
+    print(json.dumps(summary, indent=2))
+    if args.out:
+        answered = {}
+        for e in store.events(repo):
+            if e.type == "decision.resolved":
+                answered[e.payload["id"]] = f"{e.payload['action']} by {e.actor_login}"
+        stale_now = {d.id for d in store.list_decisions(repo) if d.status == "stale"}
+        Path(args.out).write_text(
+            json.dumps(
+                {
+                    **summary,
+                    "issues": [
+                        {
+                            "decision_id": s.decision.id,
+                            "title": main_sync.issue_title(s),
+                            "body": main_sync.issue_body(s, repo),
+                        }
+                        for s in result.stale
+                    ],
+                    # decisions with an issue that may be open but aren't stale any more
+                    "answered": {k: v for k, v in answered.items() if k not in stale_now},
+                }
+            )
+        )
+    return 0
+
+
 def cmd_db_status(args: argparse.Namespace) -> int:
     """0: the database is at this code's migration head (or SQLite, whose tables the tool
     creates itself). 3: it is behind or ahead, so a check would fail on missing columns."""
@@ -304,6 +345,17 @@ def main(argv: list[str] | None = None) -> int:
     ls.add_argument("--decision", default=None)
     ls.add_argument("--json", action="store_true")
     ls.set_defaults(func=cmd_assumptions)
+
+    ms = sub.add_parser("main-sync", help="a push to main: record, promote, mark stale (#36)")
+    ms.add_argument("path")
+    ms.add_argument("--to", default="HEAD", help="the new main commit")
+    ms.add_argument("--start", default=None, help="github.event.before, if never synced")
+    ms.add_argument(
+        "--merged-pr", action="append", default=[], help="N:head-branch of a PR this push merged"
+    )
+    ms.add_argument("--sender", default=None, help="the login that pushed (from the event)")
+    ms.add_argument("--out", default=None, help="write JSON for the Action here")
+    ms.set_defaults(func=cmd_main_sync)
 
     st = sub.add_parser("db-status", help="is the database at this code's migration head?")
     st.set_defaults(func=cmd_db_status)
