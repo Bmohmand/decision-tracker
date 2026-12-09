@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import subprocess
@@ -106,7 +107,17 @@ def test_a_rate_limit_mid_run_stops_calls_without_raising(
 
 
 @pytest.mark.parametrize(
-    "failure", [urllib.error.URLError("dns"), TimeoutError(), b"<html>not json", ValueError("x")]
+    "failure",
+    [
+        urllib.error.URLError("dns"),
+        TimeoutError(),
+        b"<html>not json",
+        ValueError("x"),
+        http.client.IncompleteRead(b"half"),
+        http.client.BadStatusLine("junk"),
+        RecursionError(),
+        b"[" * 200_000,  # nesting deeper than the JSON decoder goes
+    ],
 )
 def test_network_trouble_never_raises(failure: Any, capsys: pytest.CaptureFixture[str]) -> None:
     opener = FakeOpener(default=failure)
@@ -199,3 +210,49 @@ def test_the_fake_is_a_github_and_records_lookups() -> None:
     assert fake.issue(12) == {"title": "why"} and fake.issue(13) is None
     assert isinstance(fake, gh.FakeGitHub) and fake.asked[0] == ("commit", SHA)
     assert len(fake.asked) == 6
+
+
+@pytest.mark.parametrize("code", [401, 301, 302])
+def test_a_rejected_token_or_a_moved_repo_stops_the_run(
+    code: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    opener = FakeOpener(default=code)
+    c = client(opener)
+    assert c.issue(1) is None and c.issue(1) is None and c.issue_comments(2) == []
+    assert c.stopped and len(opener.requests) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and f"HTTP {code}" in err and TOKEN not in err
+
+
+def test_a_server_error_is_not_cached_as_an_answer() -> None:
+    opener = FakeOpener({"issues/1": 503})
+    c = client(opener)
+    assert c.issue(1) is None and c.available
+    opener.answers["issues/1"] = {"title": "back"}
+    assert c.issue(1) == {"title": "back"}
+    assert c.calls == 2
+
+
+def test_an_oversized_answer_is_dropped() -> None:
+    opener = FakeOpener({"issues/1": b'"' + b"a" * gh.MAX_BODY + b'"'}, default=[{"body": "x"}])
+    c = client(opener)
+    assert c.issue(1) is None
+    assert c.available and c.issue_comments(1) == [{"body": "x"}]
+
+
+@pytest.mark.parametrize("rid", ["o/.", "o/..", "./r", "../r", "o/r/x", "o"])
+def test_dot_names_are_not_repo_ids(rid: str, tmp_path: Path) -> None:
+    assert gh.repo_id(tmp_path, {"DT_REPO_ID": rid}) is None
+    assert gh.parse_remote(f"https://github.com/{rid}") is None
+    assert gh.parse_remote(f"git@github.com:{rid}.git") is None
+    with pytest.raises(ValueError):
+        gh.RestClient(rid, TOKEN)
+
+
+@pytest.mark.parametrize("number", ["7", "7/../../x", None, 1.5, True, 0, -3])
+def test_a_non_number_makes_no_call(number: Any) -> None:
+    opener = FakeOpener(default=[{"body": "x"}])
+    c = client(opener)
+    assert c.issue(number) is None
+    assert c.review_comments(number) == [] and c.issue_comments(number) == []
+    assert not opener.requests

@@ -18,6 +18,7 @@ it as data (spec 04, "Untrusted text").
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -38,10 +39,13 @@ THREAD_COMMENTS = 20
 # review comments are filtered by file before that cap applies, so read one full page
 REVIEW_COMMENTS = 100
 TIMEOUT_SECONDS = 10.0
+# a larger answer is dropped unread: nothing we want from a thread is this big
+MAX_BODY = 2_000_000
 
 Json = dict[str, Any]
 
-_REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
+# the name may hold dots but is never "." or "..": the id goes into a URL path
+_REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/(?!\.\.?$)[A-Za-z0-9._-]+")
 _REMOTE = re.compile(
     r"(?:https://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])"
     r"(?P<id>[^/\s]+/[^/\s]+?)(?:\.git)?/?"
@@ -142,15 +146,21 @@ class RestClient:
         return _dicts(self._get(("commit", sha.lower()), f"commits/{sha}/pulls?per_page=100"))
 
     def review_comments(self, number: int) -> list[Json]:
-        path = f"pulls/{int(number)}/comments?per_page={REVIEW_COMMENTS}"
-        return _dicts(self._get(("review", int(number)), path))
+        if not _is_number(number):
+            return []
+        path = f"pulls/{number}/comments?per_page={REVIEW_COMMENTS}"
+        return _dicts(self._get(("review", number), path))
 
     def issue_comments(self, number: int) -> list[Json]:
-        path = f"issues/{int(number)}/comments?per_page={THREAD_COMMENTS}"
-        return _dicts(self._get(("comments", int(number)), path))[:THREAD_COMMENTS]
+        if not _is_number(number):
+            return []
+        path = f"issues/{number}/comments?per_page={THREAD_COMMENTS}"
+        return _dicts(self._get(("comments", number), path))[:THREAD_COMMENTS]
 
     def issue(self, number: int) -> Json | None:
-        got = self._get(("issue", int(number)), f"issues/{int(number)}")
+        if not _is_number(number):
+            return None
+        got = self._get(("issue", number), f"issues/{number}")
         return got if isinstance(got, dict) else None
 
     def _stop(self, why: str) -> None:
@@ -179,17 +189,34 @@ class RestClient:
         data: Any = None
         try:
             with self._opener.open(req, timeout=TIMEOUT_SECONDS) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
+                raw = resp.read(MAX_BODY + 1)
+            if len(raw) > MAX_BODY:
+                return None
+            data = json.loads(raw.decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
+            e.close()
             if e.code in (403, 429):
                 self._stop(f"rate limited or refused (HTTP {e.code})")
                 return None
-            # 404 / 422 (no such commit, PR or issue) and the rest: an answer, and it is empty
-        except (OSError, ValueError) as e:  # unreachable, timed out, or not JSON
+            if e.code == 401:
+                self._stop("the token was rejected (HTTP 401)")
+                return None
+            if 300 <= e.code < 400:
+                self._stop(f"the repo has moved (HTTP {e.code}, redirect not followed)")
+                return None
+            if e.code >= 500:
+                return None  # GitHub's trouble, not an answer: don't cache it
+            # 404 / 422 (no such commit, PR or issue): an answer, and it is empty
+        except (OSError, ValueError, http.client.HTTPException, RecursionError) as e:
+            # unreachable, timed out, cut off mid-answer, or not JSON we can decode
             self._stop(f"GitHub is unavailable ({type(e).__name__})")
             return None
         self._cache[key] = data
         return data
+
+
+def _is_number(number: object) -> bool:
+    return isinstance(number, int) and not isinstance(number, bool) and number > 0
 
 
 def _dicts(data: Any) -> list[Json]:
