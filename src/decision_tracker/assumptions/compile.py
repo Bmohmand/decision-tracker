@@ -65,6 +65,7 @@ ATTEMPT_EVENT = "assumption.compile_attempted"
 _DEP_FILES = ("requirements.txt", "pyproject.toml", "setup.cfg")
 MAX_CANDIDATES = 30  # other decisions offered as edge targets per call (spec 03 §4)
 CANDIDATE_SNIPPET_MAX = 120
+CANDIDATE_PATH_MAX = 200
 
 Short = Annotated[str, StringConstraints(min_length=1, max_length=200)]
 
@@ -246,10 +247,25 @@ def _candidates(d: Decision, stored: Sequence[Decision]) -> list[Decision]:
     return [o for _, o in sorted(ranked, key=lambda ro: (ro[0], ro[1].id))][:MAX_CANDIDATES]
 
 
+# whitespace of any kind (newlines, Unicode line separators) and control characters
+_UNPRINTABLE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]+")
+
+
+def _one_line(text: str, cap: int) -> str:
+    return _UNPRINTABLE.sub(" ", text).strip()[:cap]
+
+
 def _candidate_line(o: Decision) -> str:
-    """One candidate as shown to the model. The snippet is repo text: one line, capped."""
-    snippet = " ".join(o.snippet.split())[:CANDIDATE_SNIPPET_MAX]
-    return f"{o.id} · {o.kind.value} · {o.path}:{o.line} · {snippet}"
+    """One candidate as shown to the model. Every field is stored repo text, so each is put on
+    one line and capped: a newline in a path or a snippet can't forge another candidate."""
+    return " · ".join(
+        (
+            _one_line(o.id, 40),
+            _one_line(o.kind.value, 40),
+            f"{_one_line(o.path, CANDIDATE_PATH_MAX)}:{o.line}",
+            _one_line(o.snippet, CANDIDATE_SNIPPET_MAX),
+        )
+    )
 
 
 def _context(repo: Path, d: Decision) -> tuple[str, str, str]:
