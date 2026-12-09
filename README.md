@@ -24,6 +24,20 @@ dt serve         # http://127.0.0.1:8000 — decision tree web view (after `dt s
 ...
 ```
 
+## Dashboard
+
+`web/` is a Next.js dashboard on top of the API: a repo overview, a page per decision, and an
+inbox of open UNDO and STALE flags. To see it with the demo data:
+
+```
+python scripts/seed_dashboard.py && dt --db sqlite:///.dt-run/dashboard.db serve
+cd web && npm install && npm run dev      # second terminal, then open http://localhost:3000
+```
+
+![The decision page for a stale pin](docs/dashboard/decision.png)
+
+Settings, tests and known gaps are in [web/README.md](web/README.md).
+
 ## What works in the alpha
 | Feature (proposal MVP #) | State |
 |---|---|
