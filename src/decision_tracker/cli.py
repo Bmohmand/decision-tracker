@@ -278,11 +278,15 @@ def resolve_decision_check(
     if b_id == a_id:
         raise ValueError("a decision can't depend on itself")
     if a_id is not None:
+        # only an approved edge blocks: pending proposals are promoted only from branches that
+        # merge, so one on an abandoned branch must not lock the human path out for good
         for a in store.list_assumptions(a_id):
             same = a.check_type == "decision" and (a.check_params or {}).get("decision_id") == b_id
-            if same and a.status in ("pending", "approved"):
+            if same and a.status == "approved":
                 raise ValueError(
-                    f"decision {a_id} already relies on {b_id} (assumption {a.id}, {a.status})"
+                    f"decision {a_id} already relies on {b_id} (approved assumption #{a.id}); "
+                    f"once {a_id} is stale, `/still-valid {a_id}` sets it aside if it went "
+                    "false, or pin the edge to another decision"
                 )
     b = next((d for d in store.list_decisions(repo_id) if d.id == b_id), None)
     if b is None:

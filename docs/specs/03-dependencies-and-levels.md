@@ -79,6 +79,11 @@ before saving:
 Raw JSON params are refused for this kind: the snapshot must come from B's stored row, not
 from typed text.
 
+**An edge is pinned once.** The resolver refuses A→B when an **approved** `decision`
+assumption A→B already exists, and the refusal names that assumption's id. Pending proposals
+never block: they are promoted only from branches that merge, so one on an abandoned branch
+must not lock the human path out.
+
 ## 2. What a PR and a push do with it
 Nothing new is needed. The staleness funnel (spec 01) already does this:
 1. The PR changes `B.path`, so A's `decision` assumption is touched (`reads ∩ diff`).
