@@ -81,7 +81,7 @@ The hook fails open: no `dt`, no scan or a crash in the check lets the commit pr
 | `get_decisions(path)` | decisions on a file plus repo-level ones, with their assumptions |
 | `explain_decision(id)` | the full record: reason, source, origin, check, assumptions |
 | `check_change(diff)` | the UNDO / STALE flags a diff against HEAD would raise. Applied to a scratch index, never to the checkout |
-| `propose_assumption(decision_id, statement, check)` | saves a pending assumption on the current branch. Refused if the check isn't true at the branch head. Never flags until a human approves it |
+| `propose_assumption(decision_id, statement, check)` | saves a pending assumption on the current branch. Refused if the check isn't true at the branch head. Never flags until a human approves it and a push to main finds it true |
 
 ## Working on this repo
 Read [CLAUDE.md](CLAUDE.md) and [docs/WORKFLOW.md](docs/WORKFLOW.md). Short version: work starts

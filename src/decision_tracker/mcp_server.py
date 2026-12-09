@@ -138,8 +138,9 @@ def propose_assumption(
     `check` is `dependency:<requirement>` or `<type>:{json params}` for the types pattern,
     config_value and symbol. Leave it out for a prose-only assumption (kept, never flagged).
 
-    The proposal is saved as pending on the current branch. It never flags anything until a
-    human approves it. A check that isn't true at the branch head is refused."""
+    The proposal is saved as pending on the current branch, and pending never flags. It starts
+    to count only after a human approves it and a push to main finds it true there (spec 01).
+    A check that isn't true at the branch head is refused."""
     root = _root()
     if decision_id not in {d.id for d in _known()}:
         return {"error": f"no decision {decision_id} stored for this repo"}
@@ -180,7 +181,7 @@ def propose_assumption(
     assert a is not None  # the decision exists, checked above
     return {
         "saved": a.model_dump(mode="json"),
-        "note": "pending: it will not flag anything until a human approves it",
+        "note": "pending: it flags nothing until a human approves it and it is true on main",
     }
 
 
