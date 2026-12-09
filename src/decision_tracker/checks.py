@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import SpecifierSet
 
 from decision_tracker import git
 from decision_tracker.models import Check, CheckResult, CheckType, Decision, DecisionKind
@@ -18,15 +19,33 @@ _CONST = re.compile(r"^\s*([A-Z][A-Z0-9_]*)\s*(?::\s*\w+\s*)?=\s*([^#\n]+?)\s*(?
 _QUOTED = re.compile(r"""["']([^"']+)["']""")
 
 
+# specifier operators that hold a version back; a floor (>=, >) alone doesn't
+_HOLDING_OPS = {"==", "===", "~=", "!=", "<", "<="}
+
+
+def _parse_reqs(line: str) -> list[Requirement]:
+    """Every requirement on a line: the bare one in requirements.txt, or each quoted one in
+    pyproject.toml / setup.cfg (`deps = ["a>=1", "b>=1,<2"]` gives both)."""
+    text = line.split("#", 1)[0].strip()
+    quoted = _QUOTED.findall(text)
+    out = []
+    for candidate in quoted or [text.rstrip(",\\ ")]:
+        try:
+            out.append(Requirement(candidate))
+        except InvalidRequirement:
+            continue
+    return out
+
+
+def _holding(req: Requirement) -> set[str]:
+    return {str(s) for s in req.specifier if s.operator in _HOLDING_OPS}
+
+
 def _parse_req(snippet: str) -> Requirement | None:
-    text = snippet.split("#", 1)[0].strip()
-    m = _QUOTED.search(text)
-    if m:
-        text = m.group(1)
-    try:
-        return Requirement(text.rstrip(","))
-    except InvalidRequirement:
-        return None
+    """The requirement a pin decision is about: the first one on the line that holds a version
+    back (so a cap on the second quoted package isn't anchored to the first)."""
+    reqs = _parse_reqs(snippet)
+    return next((r for r in reqs if _holding(r)), reqs[0] if reqs else None)
 
 
 def _norm(name: str) -> str:
@@ -68,12 +87,16 @@ def evaluate(check: Check, text: str | None) -> CheckResult:
     lines = text.splitlines()
     if check.type is CheckType.VERSION_CONSTRAINT:
         pkg, spec = check.params["package"], check.params["specifier"]
+        # the decision is what holds the version back: raising only the floor of a capped range
+        # (>=0.40,<0.47 -> >=0.41,<0.47) keeps the cap, so it isn't an undo
+        held = {str(s) for s in SpecifierSet(spec) if s.operator in _HOLDING_OPS}
         for ln in lines:
-            req = _parse_req(ln)
-            if req and _norm(req.name) == pkg:
+            for req in _parse_reqs(ln):
+                if _norm(req.name) != pkg:
+                    continue
                 now = str(req.specifier)
-                if now == spec:
-                    return CheckResult(passed=True, detail=f"{pkg} still {spec}")
+                if now == spec or (held and held <= _holding(req)):
+                    return CheckResult(passed=True, detail=f"{pkg} still {now}")
                 return CheckResult(
                     passed=False, detail=f"{pkg} changed from `{spec}` to `{now or 'unpinned'}`"
                 )
