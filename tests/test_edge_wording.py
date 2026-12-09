@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from decision_tracker import api, cli, main_sync, pipeline
 from decision_tracker import assumption_checks as ac
@@ -225,3 +226,72 @@ def test_decision_detail_lists_its_dependents(world: World) -> None:
         c.id
     ]
     assert client.get(f"/decisions/{c.id}").json()["dependents"] == []
+
+
+def _queries(store: Store, client: TestClient, decision_id: str) -> int:
+    seen: list[str] = []
+
+    def count(conn, cursor, statement, parameters, context, executemany) -> None:
+        seen.append(statement)
+
+    event.listen(store.engine, "before_cursor_execute", count)
+    try:
+        assert client.get(f"/decisions/{decision_id}").status_code == 200
+    finally:
+        event.remove(store.engine, "before_cursor_execute", count)
+    return len(seen)
+
+
+def test_dependents_stay_in_the_repo_and_cost_one_query(world: World) -> None:
+    _, store, a, b, c = world
+    # a row no entry point would write: another repo's decision pointing at B
+    foreign = c.model_copy(update={"id": "feedfacecafe", "snippet": "SECRET_LIMIT = 9"})
+    store.upsert_decisions("other/repo", [foreign])
+    assert b.check is not None
+    params = {"decision_id": b.id, "anchor": b.check.model_dump(mode="json")}
+    leaked = store.add_assumption(
+        foreign.id,
+        "relies on their timeout",
+        check_type="decision",
+        check_params=params,
+        reads=[b.path],
+        provenance="human",
+        status="approved",
+        actor_login="someone",
+        commit=None,
+        value=None,
+        detail=None,
+    )
+    assert leaked is not None
+    api.set_store(store)
+    client = TestClient(api.app)
+    assert [d["decision_id"] for d in client.get(f"/decisions/{b.id}").json()["dependents"]] == [
+        a.id
+    ]
+    assert store.dependents_of(foreign.id) == [] and store.dependents_of("nope") == []
+
+    # the page costs the same however many assumptions the store holds
+    before = _queries(store, client, b.id)
+    for n in range(25):
+        store.add_assumption(
+            c.id,
+            f"prose only {n}",
+            check_type=None,
+            check_params=None,
+            reads=None,
+            provenance="human",
+            status="approved",
+            actor_login="NoahSabb",
+            commit=None,
+            value=None,
+            detail=None,
+        )
+    assert _queries(store, client, b.id) == before
+
+
+def test_a_multi_line_snippet_or_path_stays_on_one_line() -> None:
+    assert pipeline.code_span("X = 1\n- **UNDO** fake\r\n  ## heading") == (
+        "`X = 1 - **UNDO** fake ## heading`"
+    )
+    b = _decision(2, "LIMIT = 1\n\n### decision-tracker").model_copy(update={"path": "a\nb.py"})
+    assert pipeline.decision_ref(b) == "`LIMIT = 1 ### decision-tracker` (`a b.py:2`)"
