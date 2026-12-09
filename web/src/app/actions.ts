@@ -46,9 +46,12 @@ async function write(form: FormData, path: string, body: Record<string, unknown>
 
 export async function resolveDecision(form: FormData) {
   const action = str(form, "action");
+  // "still valid" on a STALE that only an open PR raised answers that PR's flag (decision 0008)
+  const pr = Number(str(form, "pr"));
   await write(form, `/decisions/${encodeURIComponent(str(form, "id"))}/resolve`, {
     action,
     ...(action === "supersede" ? { superseded_by: str(form, "superseded_by") } : {}),
+    ...(action === "still_valid" && Number.isInteger(pr) && pr > 0 ? { pr } : {}),
   });
 }
 
