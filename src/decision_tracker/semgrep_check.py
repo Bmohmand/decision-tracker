@@ -211,6 +211,9 @@ class SubprocessRunner:
             ".",
         ]
 
+    def available(self) -> bool:
+        return shutil.which(os.environ.get("DT_SEMGREP_BIN") or "semgrep") is not None
+
     def run(self, rule: Mapping[str, Any], files: Mapping[str, str]) -> RunOutput:
         name = os.environ.get("DT_SEMGREP_BIN") or "semgrep"
         found = shutil.which(name)
@@ -278,6 +281,9 @@ class FakeRunner:
     output: RunOutput | SemgrepUnavailable
     calls: list[tuple[dict[str, Any], dict[str, str]]] = field(default_factory=list)
 
+    def available(self) -> bool:
+        return not isinstance(self.output, SemgrepUnavailable)
+
     def run(self, rule: Mapping[str, Any], files: Mapping[str, str]) -> RunOutput:
         self.calls.append((dict(rule), dict(files)))
         if isinstance(self.output, SemgrepUnavailable):
@@ -286,6 +292,13 @@ class FakeRunner:
 
 
 runner: SemgrepRunner = SubprocessRunner()
+
+
+def available(using: SemgrepRunner | None = None) -> bool:
+    """Can the runner give an answer at all here? A cheap look (is the binary there), no run.
+    A runner that cannot say is taken to be available."""
+    probe = getattr(using or runner, "available", None)
+    return bool(probe()) if callable(probe) else True
 
 
 # ---------------------------------------------------------------- evaluate

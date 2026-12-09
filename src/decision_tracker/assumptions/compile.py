@@ -8,7 +8,9 @@ Spec 01, the LLM path:
 - The model returns JSON (statement, check_type, params, confidence). All of it is validated by
   Pydantic, params with one strict model per check kind, then by `assumption_checks.validate`.
   A `semgrep` check (spec 05) uses the model from `semgrep_check.py`: same allowlist and caps
-  as every other way to pin one.
+  as every other way to pin one. Where Semgrep is not installed the prompt does not offer the
+  kind at all (it is then the prompt from before spec 05), so the model proposes a `pattern`
+  check it can be held to instead of a `semgrep` one that could only be unknown.
 - A check is kept only if it is **true at the decision's origin commit**. Otherwise the
   assumption is stored prose-only (no check, never flagged).
 - Saved as provenance `llm`, status `pending`, no approver. A pending assumption never flags
@@ -41,9 +43,8 @@ from typing import Annotated, Any, Literal, Protocol, cast
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from decision_tracker import assumption_checks as ac
-from decision_tracker import git
+from decision_tracker import git, semgrep_check
 from decision_tracker.models import Assumption, Decision
-from decision_tracker.semgrep_check import SemgrepParams
 from decision_tracker.store import Store
 
 DEFAULT_MAX = 20
@@ -97,7 +98,7 @@ _PARAMS: dict[str, type[BaseModel]] = {
     "pattern": PatternParams,
     "config_value": ConfigValueParams,
     "symbol": SymbolParams,
-    "semgrep": SemgrepParams,
+    "semgrep": semgrep_check.SemgrepParams,
 }
 # a group with a quantifier inside, quantified again: (a+)+, (a*)*, (a|b+){2,}
 _NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*}][^)]*\)\s*[+*{]")
@@ -156,15 +157,7 @@ version range of a package must satisfy, e.g. {{"package": "botocore", "specifie
 regex with no nested quantifiers
 - config_value: params {{"file": str, "name": str, "value": str}}, a NAME = value assignment
 - symbol: params {{"file": str, "qualname": str}}, a function or class that must exist
-- semgrep: params {{"language": "python" | "javascript" | "typescript" | "go" | "java" | "yaml" \
-| "json" | "generic", "globs": [str], "expect": "present" | "absent"}} plus exactly one of \
-"pattern": str, "patterns": [up to 8 objects with one key each: "pattern", "pattern-not", \
-"pattern-inside" or "pattern-not-inside"], "pattern-either": [str]. No other keys. "Every X \
-does Y" is "absent" with patterns [{{"pattern": X}}, {{"pattern-not": X with Y}}]
-
-Use semgrep for facts about calls, decorators, arguments and imports; use pattern for plain \
-text; use dependency for versions.
-
+{semgrep}
 Prefer an assumption about something OTHER than the decision's own line: the line changing is \
 already caught separately. If the evidence doesn't say why, return statement null.
 
@@ -185,6 +178,18 @@ Code around the line:
 Dependency files at that commit:
 {deps}
 </{tag}>"""
+
+
+# goes into the prompt only where Semgrep can run; `{semgrep}` is empty otherwise
+_SEMGREP_PROMPT = """- semgrep: params {"language": "python" | "javascript" | "typescript" | "go" \
+| "java" | "yaml" | "json" | "generic", "globs": [str], "expect": "present" | "absent"} plus \
+exactly one of "pattern": str, "patterns": [up to 8 objects with one key each: "pattern", \
+"pattern-not", "pattern-inside" or "pattern-not-inside"], "pattern-either": [str]. No other \
+keys. "Every X does Y" is "absent" with patterns [{"pattern": X}, {"pattern-not": X with Y}]
+
+Use semgrep for facts about calls, decorators, arguments and imports; use pattern for plain \
+text; use dependency for versions.
+"""
 
 
 def _context(repo: Path, d: Decision) -> tuple[str, str, str]:
@@ -224,6 +229,7 @@ def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcom
     msg, context, deps = _context(repo, d)
     prompt = _PROMPT.format(
         tag=f"data-{secrets.token_hex(6)}",
+        semgrep=_SEMGREP_PROMPT if semgrep_check.available() else "",
         path=d.path,
         kind=d.kind.value,
         snippet=d.snippet,
@@ -264,6 +270,8 @@ def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcom
                 else:
                     # spec 01: must hold where the decision was made, or it's prose only
                     note = f"prose only: the check is {r.value.value} at the origin commit"
+                    if candidate is ac.CheckKind.SEMGREP and not semgrep_check.available():
+                        note += " (Semgrep is not installed, so it could not be checked)"
     elif got.check_type:
         note = f"prose only: confidence {got.confidence:.2f} is too low for a check"
 

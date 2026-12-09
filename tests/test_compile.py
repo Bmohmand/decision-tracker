@@ -1,5 +1,6 @@
 """LLM assumption compiler (#40), with a recorded fake client: no network in CI."""
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -309,7 +310,8 @@ def test_a_semgrep_check_not_true_at_origin_is_kept_as_prose(
     semgrep_says(monkeypatch, *hits, missing=missing)
     [out] = compile_all(store, repo, [pin], "demo", client=FakeClient(SEMGREP))
     assert (out.status, out.origin_value, out.proposed_check) == ("prose", value, True)
-    assert out.note == f"prose only: the check is {value} at the origin commit"
+    assert out.note.startswith(f"prose only: the check is {value} at the origin commit")
+    assert ("Semgrep is not installed" in out.note) is missing
     [a] = store.list_assumptions(pin.id)
     assert (a.statement, a.check_type, a.check_params, a.value) == (
         "every payments POST has a timeout",
@@ -380,8 +382,9 @@ def test_other_kinds_are_stored_as_before() -> None:
     assert _params("symbol", {"file": "a.py", "qualname": "f"}) == {"file": "a.py", "qualname": "f"}
 
 
-def test_the_prompt_says_when_to_use_semgrep(scanned) -> None:
+def test_the_prompt_says_when_to_use_semgrep(scanned, monkeypatch: pytest.MonkeyPatch) -> None:
     store, repo, pin = scanned
+    semgrep_says(monkeypatch)
     client = FakeClient(BOTOCORE)
     compile_all(store, repo, [pin], "demo", client=client)
     rules, data = client.prompts[0].split("\n<data-", 1)
@@ -393,3 +396,46 @@ def test_the_prompt_says_when_to_use_semgrep(scanned) -> None:
         '"pattern-not-inside"' in rules and '[{"pattern": X}, {"pattern-not": X with Y}]' in rules
     )
     assert "{{" not in rules and "}}" not in rules
+
+
+# sha256 of the instructions (all text before the data block, tag replaced by TAG) as they were
+# before the compiler knew about semgrep (commit dc44f84)
+PROMPT_BEFORE_SEMGREP = "e068236457310b369a0cb1ca5d562e72f0199fca649f2f40e02cb953c064f32d"
+
+
+def test_without_semgrep_the_prompt_is_the_one_from_before(
+    scanned, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, repo, pin = scanned
+    semgrep_says(monkeypatch, missing=True)
+    client = FakeClient(BOTOCORE)
+    [out] = compile_all(store, repo, [pin], "demo", client=client)
+    assert out.status == "check"  # the model was offered, and gave, a kind that can be checked
+    prompt = re.sub(r"data-[0-9a-f]{12}", "TAG", client.prompts[0])
+    assert "semgrep" not in prompt
+    rules = prompt.split("\n<TAG>\n")[0]
+    assert hashlib.sha256(rules.encode()).hexdigest() == PROMPT_BEFORE_SEMGREP
+
+    # the same instructions with Semgrep there: only the semgrep block is added
+    semgrep_says(monkeypatch)
+    [other] = [d for d in store.list_decisions("demo") if d.reason and d.id != pin.id][:1]
+    compile_all(store, repo, [other], "demo", client=client)
+    with_block = re.sub(r"data-[0-9a-f]{12}", "TAG", client.prompts[1]).split("\n<TAG>\n")[0]
+    start = with_block.index("- semgrep: params")
+    end = with_block.index("Prefer an assumption")
+    assert with_block[:start] + "\n" + with_block[end:] == rules
+
+
+def test_the_real_runner_is_unavailable_without_the_binary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DT_SEMGREP_BIN", "no-such-semgrep-binary")
+    assert sg.available(sg.SubprocessRunner()) is False
+    monkeypatch.setattr(sg.shutil, "which", lambda name: f"/opt/bin/{name}")
+    assert sg.available(sg.SubprocessRunner()) is True
+
+    class Bare:  # a runner that cannot say is asked to run
+        def run(self, rule: Any, files: Any) -> sg.RunOutput:
+            return sg.RunOutput(0, "{}")
+
+    assert sg.available(Bare()) is True
