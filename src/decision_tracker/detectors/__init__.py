@@ -9,10 +9,12 @@ from __future__ import annotations
 import ast
 import io
 import re
+import sys
 import tokenize
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
+from decision_tracker import git
 from decision_tracker.models import Decision, DecisionKind, Level
 
 Detector = Callable[[str, str], Iterator[Decision]]
@@ -194,10 +196,27 @@ def place(decision: Decision, text: str) -> Decision:
 
 
 def iter_files(root: Path) -> Iterable[Path]:
-    for p in sorted(root.rglob("*")):
-        if p.is_file() and not (set(p.relative_to(root).parts) & SKIP_DIRS):
-            if p.suffix in TEXT_SUFFIXES or p.name.startswith("requirements"):
-                yield p
+    """Text files to scan. In a git checkout (or a folder inside one), only what git sees:
+    tracked, or untracked and not ignored. So build output and local scratch (`.next/`,
+    `.dt-run/`) are never decisions, and submodules are left to their own scans. Outside git,
+    every file outside SKIP_DIRS."""
+    try:
+        listed = git.worktree_files(root)
+    except git.GitError as e:
+        print(
+            f"warning: git can't list {root} ({e}); scanning every file, ignored ones included",
+            file=sys.stderr,
+        )
+        listed = None
+    if listed is None:
+        candidates = sorted(p for p in root.rglob("*") if p.is_file())
+    else:
+        candidates = [root / rel for rel in listed]
+    for p in candidates:
+        if not p.is_file() or set(p.relative_to(root).parts) & SKIP_DIRS:
+            continue  # deleted but still in the index, or a vendored dir someone committed
+        if p.suffix in TEXT_SUFFIXES or p.name.startswith("requirements"):
+            yield p
 
 
 # --- python: only look at real comments / real code, not string contents ----
