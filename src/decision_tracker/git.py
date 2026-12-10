@@ -23,6 +23,10 @@ def _git(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
+        # git's output here is metadata (names, messages, blame): a non-UTF-8 byte in a commit
+        # message or a blamed line becomes U+FFFD instead of crashing the run (#129)
+        encoding="utf-8",
+        errors="replace",
         check=False,
         env={**os.environ, **env} if env else None,
         input=stdin,

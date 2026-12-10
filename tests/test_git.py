@@ -67,7 +67,7 @@ def test_a_binary_file_reads_as_none_and_a_pr_adding_one_is_checked(
     run = ["git", "-C", str(work), "-c", "user.name=T", "-c", "user.email=t@example.com"]
     subprocess.run([*run, "checkout", "-qb", "fonts"], check=True)
     (work / "font.woff2").write_bytes(b"wOF2\x00\x01\xa0\xff\xfe" * 20)
-    (work / "notes.txt").write_text("line one\r\nline two\r\n")
+    (work / "notes.txt").write_bytes(b"line one\r\nline two\r\n")
     subprocess.run([*run, "add", "font.woff2", "notes.txt"], check=True)
     subprocess.run([*run, "commit", "-qm", "Add a font"], check=True)
 
@@ -76,3 +76,18 @@ def test_a_binary_file_reads_as_none_and_a_pr_adding_one_is_checked(
     decisions = pipeline.scan(work)
     report = pipeline.check_pr(work, decisions, "main", "fonts")
     assert report.new_decisions == []
+
+
+def test_non_utf8_blame_and_commit_messages_do_not_crash(tmp_path: Path):
+    # #129 review: blame on a Latin-1 line and a commit message with raw bytes used to raise
+    repo = tmp_path / "r"
+    run = ["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "legacy.txt").write_bytes(b"caf\xe9 = 1\n")
+    subprocess.run([*run, "add", "legacy.txt"], check=True)
+    msg = tmp_path / "msg"
+    msg.write_bytes(b"Pin caf\xe9 to 1\n")
+    subprocess.run([*run, "commit", "-q", "-F", str(msg)], check=True)
+    sha = git.resolve(repo, "main")
+    assert "Pin caf" in git.commit_message(repo, sha)
+    assert git.blame_line(repo, "legacy.txt", 1) is not None
