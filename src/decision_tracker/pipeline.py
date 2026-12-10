@@ -12,6 +12,7 @@ from typing import Any
 from decision_tracker import assumption_checks as ac
 from decision_tracker import checks, git, reasons
 from decision_tracker.detectors import detect_repo, detect_text, norm_path
+from decision_tracker.github import GitHub
 from decision_tracker.models import (
     Assumption,
     Decision,
@@ -25,12 +26,13 @@ from decision_tracker.models import (
 # --- install scan -----------------------------------------------------------
 
 
-def scan(repo: Path) -> list[Decision]:
-    """Detect decisions in the working tree, find reasons, build validated checks."""
+def scan(repo: Path, github: GitHub | None = None) -> list[Decision]:
+    """Detect decisions in the working tree, find reasons, build validated checks. With
+    `github`, reasons can also come from the PR behind a line (spec 04)."""
     out: list[Decision] = []
     for d in detect_repo(repo):
         text = (repo / d.path).read_text()
-        reasons.find_reason(repo, d, text)
+        reasons.find_reason(repo, d, text, github=github)
         d.check = checks.build_and_validate(repo, d)
         out.append(d)
     return out

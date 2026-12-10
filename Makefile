@@ -28,6 +28,7 @@ demo:
 	@dt --db sqlite:///$(DEMO_DB) assume "$$(cat .dt-run/demo-pin-id)" "botocore is below 1.31" \
 		--check "dependency:botocore<1.31" --repo $(DEMO) > /dev/null
 	@dt --db sqlite:///$(DEMO_DB) check $(DEMO) --base main --head $(DEMO_HEAD)
+	@python scripts/demo_pr_reason.py $(DEMO)
 
 serve:
 	dt serve --port 8000

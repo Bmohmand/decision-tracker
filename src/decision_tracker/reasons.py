@@ -20,14 +20,18 @@ import json
 import os
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import BaseModel, ValidationError
 
 from decision_tracker import git
 from decision_tracker.github import THREAD_COMMENTS, GitHub
 from decision_tracker.models import Decision
+
+if TYPE_CHECKING:
+    from decision_tracker.store import Store
 
 _INLINE = re.compile(r"(?:#|//)\s*(?:noqa[:\s][^\s]*\s*)?(.*)$")
 _MARKER_PREFIX = re.compile(r"^(HACK|NOTE|WORKAROUND|XXX|FIXME)[:\s]+", re.I)
@@ -184,15 +188,30 @@ def _says_why(snippet: str, text: str) -> bool:
     return len(text.split()) >= 3 and _mentions_snippet(snippet, text) and not _noise(text)
 
 
-def _generic_bump(snippet: str, blame: git.BlameInfo) -> bool:
+def _bump_message(snippet: str, author: str, summary: str, body: str) -> bool:
     """A bot's commit, or a bump subject whose body has no paragraph that says why."""
-    if _is_bot(blame.author) or blame.author_email.lower() in _BOT_EMAILS:
+    if _is_bot(author):
+        return True
+    if not _GENERIC_BUMP.fullmatch(summary.strip()):
+        return False
+    return not any(_says_why(snippet, p) for p in _PARAGRAPH.split(body))
+
+
+def _generic_bump(snippet: str, blame: git.BlameInfo) -> bool:
+    if blame.author_email.lower() in _BOT_EMAILS:
         return True
     if _is_bot(blame.author_email.partition("@")[0].rpartition("+")[2]):
         return True
-    if not _GENERIC_BUMP.fullmatch(blame.summary.strip()):
+    return _bump_message(snippet, blame.author, blame.summary, blame.body)
+
+
+def bare_bump(d: Decision) -> bool:
+    """The stored reason is a commit message that is only a version bump: the same test as
+    `_generic_bump`, on what the decision keeps (the message and the git author's name)."""
+    if not d.reason or not (d.reason_source or "").startswith("commit "):
         return False
-    return not any(_says_why(snippet, p) for p in _PARAGRAPH.split(blame.body))
+    summary, _, body = d.reason.partition("\n\n")
+    return _bump_message(d.snippet, d.origin or "", summary, body)
 
 
 def _authored(item: dict[str, Any], key: str) -> str:
@@ -368,3 +387,98 @@ def find_reason(
         d.reason = f"{llm.reason} (assumes: {llm.assumption})"
         d.reason_source = f"llm over {d.reason_source or 'code only'}"
     return d
+
+
+LOOKUP_EVENT = "reasons.looked_up"
+
+
+def _from_thread(source: str | None) -> bool:
+    return (source or "").removeprefix("llm over ").startswith(("PR #", "issue #"))
+
+
+def _rank(d: Decision) -> int:
+    """How specific a reason's source is, for `refresh`: spec 04's order (inline, commit, PR,
+    issue), with the LLM's sentence on top and a bare version bump just above no reason."""
+    source = d.reason_source or ""
+    if not d.reason:
+        return 0
+    if source.startswith("llm"):
+        return 6
+    if source == "inline comment":
+        return 5
+    if source.startswith("commit "):
+        return 1 if bare_bump(d) else 4
+    return 2 if source.startswith("issue #") else 3
+
+
+@dataclass
+class Refreshed:
+    updated: list[tuple[str, str | None, str | None]] = field(default_factory=list)
+    looked_up: list[str] = field(default_factory=list)  # decision ids, in order
+    not_reached: int = 0  # GitHub stopped answering first: these keep their reason
+
+
+def refresh(
+    store: Store, repo: Path, repo_id: str, github: GitHub | None, only_unknown: bool = False
+) -> Refreshed:
+    """Run the reason finder again for the stored, still open decisions of `repo_id`, on the
+    checkout at `repo` (`dt reasons --refresh`, spec 04). A reason that changed is saved with a
+    `decision.reason_updated` event first. A refresh never makes a reason worse: the stored one
+    is kept unless it is unknown or a bare version bump, or the new one comes from an equally
+    or more specific source (`_rank`). So a reason is never replaced by "unknown", and an LLM
+    reason never by a plain one. When a lookup for the decision got no answer from GitHub, a
+    PR or issue reason is also never replaced by one that isn't from a thread.
+
+    `only_unknown` is the push job's backfill: decisions with no reason or only a bare version
+    bump, and not those an earlier run already looked up and found nothing for, so each run's
+    budget goes to new ones. A decision counts as looked up (the `reasons.looked_up` event,
+    keyed by decision id) only when GitHub answered every lookup made for it: after a 5xx it is
+    tried again on the next run. When GitHub stops answering (budget, rate limit, repeated
+    5xx), the decisions not reached are left alone.
+    """
+    out = Refreshed()
+    seen: set[str] = set()
+    if only_unknown:
+        for e in store.events(repo_id):
+            if e.type == LOOKUP_EVENT:
+                seen.update(e.payload.get("looked_up", []))
+    todo = [
+        d
+        for d in store.list_decisions(repo_id)
+        if d.status not in ("superseded", "retired")
+        and not (only_unknown and ((d.reason and not bare_bump(d)) or d.id in seen))
+    ]
+    for n, d in enumerate(todo):
+        if github is not None and github.stopped:
+            out.not_reached = len(todo) - n
+            break
+        path = repo / d.path
+        text = path.read_text(errors="replace") if path.is_file() else ""
+        lines = [ln.strip() for ln in text.splitlines()]
+        at = d.line if 0 < d.line <= len(lines) and lines[d.line - 1] == d.snippet.strip() else 0
+        at = at or lines.index(d.snippet.strip()) + 1 if d.snippet.strip() in lines else at
+        if not at:
+            continue  # the line isn't in this checkout: nothing to blame
+        blank = d.model_copy(update={"line": at, "reason": None, "reason_source": None})
+        before = github.unanswered if github is not None else 0
+        fresh = find_reason(repo, blank, text, github=github)
+        if github is not None and github.stopped:
+            out.not_reached = len(todo) - n  # this one's lookups were cut short
+            break
+        # every lookup answered, and the client could still have asked more: a decision that
+        # spent the last call of the budget may have skipped its review and issue comments
+        # (#117 review), so it is asked about again next run
+        answered = github is None or (github.unanswered == before and github.available)
+        if answered:
+            out.looked_up.append(d.id)
+        if not fresh.reason:
+            continue
+        if _rank(fresh) < _rank(d):
+            continue
+        if not answered and _from_thread(d.reason_source) and not _from_thread(fresh.reason_source):
+            continue
+        if store.update_reason(d.id, fresh.reason, fresh.reason_source):
+            out.updated.append((d.id, d.reason_source, fresh.reason_source))
+    if github is not None and out.looked_up:
+        store.append_event(repo_id, LOOKUP_EVENT, {"looked_up": out.looked_up})
+    return out
