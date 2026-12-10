@@ -444,7 +444,7 @@
     "/decisions/{decision_id}/reason": {
       "post": {
         "summary": "Write Reason",
-        "description": "A person writes down why a decision exists (#127). Saved with source `note by <login>`,\nand a later scan that finds no reason keeps it.",
+        "description": "A person writes down why a decision exists (#127). Saved with source `note by <login>`,\nand a later scan that finds no reason keeps it. Only for a decision with no reason or with\na person's note: a reason the scan found would come back on the next scan anyway (409).",
         "operationId": "write_reason_decisions__decision_id__reason_post",
         "security": [
           {

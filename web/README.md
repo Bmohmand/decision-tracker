@@ -29,6 +29,7 @@ npm run dev                                         # http://localhost:3000
 | `DT_API_TOKEN` | Sent as a bearer token on writes. Needed when the API has the same variable set. Server side only, it never reaches the browser. |
 | `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | A GitHub OAuth app for sign-in ([Auth.js](https://authjs.dev/getting-started/providers/github)). Its callback URL is `<dashboard URL>/api/auth/callback/github`. |
 | `AUTH_SECRET` | Encrypts the session cookie. Make one with `npx auth secret`. Changing it signs everyone out. |
+| `AUTH_URL` | The dashboard's public URL, e.g. `https://dt.example.com`. Not needed on Vercel, which Auth.js detects. Anywhere else in production (Docker, `next start` behind a proxy), set this or `AUTH_TRUST_HOST=true`, or sign-in fails with `UntrustedHost`. |
 | `DT_DASHBOARD_LOGIN` | Local development only: every visitor acts as this login, with no sign-in. Ignored when GitHub sign-in is set up, and in a production build unless `DT_DASHBOARD_ALLOW_SHARED_LOGIN=1`. |
 
 ### Who can change things

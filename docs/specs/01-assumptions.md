@@ -48,7 +48,8 @@ funnel below.
 ## Three ways to pin an assumption
 | Path | How | Saved as | Validity rule |
 |---|---|---|---|
-| Human | `dt assume <decision> "<statement>" --check dependency:botocore<1.31` (later: web view, `/assume` PR comment) | approved | must be true at the commit where it's pinned; `--force` to override with a warning |
+| Human | `dt assume <decision> "<statement>" --check dependency:botocore<1.31`, or `/assume` in a PR comment | approved | must be true at the commit where it's pinned; `--force` to override with a warning |
+| Human, dashboard | "Add an assumption" on a decision's page (`POST /decisions/{id}/assumptions`, #127; proposed, decision 0011) | with a check: pending, approved by that login; without one: approved | the API has no checkout, so it isn't evaluated when added: the next push to main promotes it if true there, and shows it as false on main otherwise |
 | Agent | MCP `propose_assumption(decision_id, statement, check)` | pending, tied to the agent's branch | must be true at the branch head |
 | LLM | the reason finder turns the recorded reason into a check (JSON, Pydantic-validated) | pending | must be true at the decision's origin commit, otherwise dropped to prose-only |
 

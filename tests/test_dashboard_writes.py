@@ -42,18 +42,21 @@ def test_a_written_reason_is_an_event_and_survives_a_rescan(demo_repo: Path, tmp
     assert kept is not None and kept.reason == "0.116 changed the lifespan API we rely on"
 
 
-def test_a_scanned_reason_still_wins_over_nothing_but_not_over_a_note(
-    demo_repo: Path, tmp_path: Path
-):
-    # a decision the scan already explains: a note replaces it until the next scan, which
-    # finds the scanned reason again (a scanned reason is never thrown away for a note)
+def test_a_reason_the_scan_found_is_not_overwritten(demo_repo: Path, tmp_path: Path):
+    # the next scan would bring the scanned reason back without telling anyone (#128 review)
     c, store, ids = _setup(demo_repo, tmp_path)
     pin = ids["urllib3<2"]
     scanned = store.get(pin).reason  # type: ignore[union-attr]
     assert scanned
-    c.post(f"/decisions/{pin}/reason", json={"login": "Bmohmand", "reason": "a note"})
-    c.post(f"/repos/{REPO}/scan", json={"path": str(demo_repo)})
+    r = c.post(f"/decisions/{pin}/reason", json={"login": "Bmohmand", "reason": "a note"})
+    assert r.status_code == 409
     assert store.get(pin).reason == scanned  # type: ignore[union-attr]
+
+    # a person's own note can be corrected
+    fastapi = ids["fastapi==0.115.0"]
+    c.post(f"/decisions/{fastapi}/reason", json={"login": "Bmohmand", "reason": "first try"})
+    r = c.post(f"/decisions/{fastapi}/reason", json={"login": "NoahSabb", "reason": "better"})
+    assert r.status_code == 200 and r.json()["reason_source"] == "note by NoahSabb"
 
 
 def test_reason_errors(demo_repo: Path, tmp_path: Path):

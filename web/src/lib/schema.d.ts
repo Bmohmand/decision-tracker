@@ -166,7 +166,8 @@ export interface paths {
         /**
          * Write Reason
          * @description A person writes down why a decision exists (#127). Saved with source `note by <login>`,
-         *     and a later scan that finds no reason keeps it.
+         *     and a later scan that finds no reason keeps it. Only for a decision with no reason or with
+         *     a person's note: a reason the scan found would come back on the next scan anyway (409).
          */
         post: operations["write_reason_decisions__decision_id__reason_post"];
         delete?: never;

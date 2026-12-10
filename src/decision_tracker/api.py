@@ -29,7 +29,7 @@ from decision_tracker.models import (
     FlagRecord,
     FlagState,
 )
-from decision_tracker.store import Store
+from decision_tracker.store import NOTE_PREFIX, Store
 
 app = FastAPI(title="decision-tracker", version="0.1.0a1")
 # the dashboard's origin(s), comma-separated, e.g. https://dt.vercel.app,http://localhost:3000
@@ -351,11 +351,18 @@ class ReasonRequest(BaseModel):
 @app.post("/decisions/{decision_id}/reason", dependencies=[Depends(require_token)])
 def write_reason(decision_id: str, req: ReasonRequest) -> Decision:
     """A person writes down why a decision exists (#127). Saved with source `note by <login>`,
-    and a later scan that finds no reason keeps it."""
+    and a later scan that finds no reason keeps it. Only for a decision with no reason or with
+    a person's note: a reason the scan found would come back on the next scan anyway (409)."""
     reason = req.reason.strip()
     if len(reason) < 3:
         raise HTTPException(422, "write a few words")
-    d = store().write_reason(decision_id, req.login, reason)
+    s = store()
+    current = s.get(decision_id)
+    if current is None:
+        raise HTTPException(404, "no such decision")
+    if current.reason and not (current.reason_source or "").startswith(NOTE_PREFIX):
+        raise HTTPException(409, "this decision already has a reason from its code or history")
+    d = s.write_reason(decision_id, req.login, reason)
     if not d:
         raise HTTPException(404, "no such decision")
     return d
