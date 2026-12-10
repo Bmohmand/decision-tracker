@@ -137,10 +137,11 @@ def propose_assumption(
     """Record something that must stay true for a decision to be right, e.g. on the
     `urllib3<2` pin: "botocore is below 1.31", with check `dependency:botocore<1.31`.
 
-    `check` is `dependency:<requirement>`, `decision:<id>` when this decision relies on
-    another one staying in place (an id from `get_decisions`), or `<type>:{json params}` for
-    the types pattern, config_value and symbol. Leave it out for a prose-only assumption (kept,
-    never flagged).
+    `check` is `dependency:<requirement>` (add `@<path>` for a subfolder manifest, e.g.
+    `dependency:httpx<0.28@services/api/requirements.txt`), `decision:<id>` when this decision
+    relies on another one staying in place (an id from `get_decisions`), or `<type>:{json
+    params}` for the types pattern, config_value and symbol. Leave it out for a prose-only
+    assumption (kept, never flagged).
 
     The proposal is saved as pending on the current branch, and pending never flags. It starts
     to count only after a human approves it and a push to main finds it true there (spec 01).

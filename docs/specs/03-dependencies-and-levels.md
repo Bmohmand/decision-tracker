@@ -172,7 +172,10 @@ to module level would vanish from both.
 manifests today (`_declared` matches whole paths, and `reads` lists root file names). So a
 module-level pin's `dependency` assumption would always be unknown and never touched. Slice
 03-2 adds an optional `file` param to `dependency`: read that manifest instead, and derive
-`reads` from it. The LLM compiler fills it in for a module-level decision.
+`reads` from it. The LLM compiler fills it in for a module-level decision, in code and never
+from the model's answer, and only when that subfolder manifest declares the package at the
+decision's origin commit; otherwise the check reads the root manifests, as before (a pin in
+`services/api/requirements.txt` whose assumption is about a root-only package like `botocore`).
 
 **Storage.** No new column. The module is `dirname(scope_path)`, derived wherever it's needed.
 `in_scope` changes from `c.startswith(d.path + "/")` to

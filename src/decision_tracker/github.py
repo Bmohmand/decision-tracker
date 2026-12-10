@@ -71,6 +71,11 @@ class GitHub(Protocol):
         lookups still answer."""
         ...
 
+    @property
+    def repo(self) -> str:
+        """`owner/name`, so a closing reference to another repo can be told apart."""
+        ...
+
     def pulls_for_commit(self, sha: str) -> list[Json]:
         """GET /commits/{sha}/pulls: the PRs that list the commit (title, body, user, ...)."""
         ...
@@ -295,6 +300,7 @@ class FakeGitHub:
     comments: dict[int, list[Json]] = field(default_factory=dict)  # by PR or issue number
     issues: dict[int, Json] = field(default_factory=dict)  # by issue number
     asked: list[tuple[str, str | int]] = field(default_factory=list)
+    repo: str = "o/r"
     stop_after: int | None = None  # lookups answered before it acts rate limited
 
     @property
@@ -308,15 +314,16 @@ class FakeGitHub:
         return answers
 
     def pulls_for_commit(self, sha: str) -> list[Json]:
-        return list(self.pulls.get(sha, [])) if self._ask(("commit", sha)) else []
+        return _dicts(self.pulls.get(sha, [])) if self._ask(("commit", sha)) else []
 
     def review_comments(self, number: int) -> list[Json]:
-        return list(self.reviews.get(number, [])) if self._ask(("review", number)) else []
+        return _dicts(self.reviews.get(number, [])) if self._ask(("review", number)) else []
 
     def issue_comments(self, number: int) -> list[Json]:
         if not self._ask(("comments", number)):
             return []
-        return list(self.comments.get(number, []))[:THREAD_COMMENTS]
+        return _dicts(self.comments.get(number, []))[:THREAD_COMMENTS]
 
     def issue(self, number: int) -> Json | None:
-        return self.issues.get(number) if self._ask(("issue", number)) else None
+        got = self.issues.get(number) if self._ask(("issue", number)) else None
+        return got if isinstance(got, dict) else None

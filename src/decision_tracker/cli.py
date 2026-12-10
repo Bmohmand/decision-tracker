@@ -229,7 +229,9 @@ def cmd_db_status(args: argparse.Namespace) -> int:
 
 def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     """`dependency:botocore<1.31`, `decision:<id>` or `<type>:{json params}`, e.g.
-    `symbol:{"file": "payments/client.py", "qualname": "refund"}`.
+    `symbol:{"file": "payments/client.py", "qualname": "refund"}`. A dependency declared in a
+    subfolder manifest names it after an `@`: `dependency:httpx<0.28@services/api/requirements.txt`
+    (the `file` param; without it the check reads the root manifests).
 
     For `decision:<id>` only the id is returned: `resolve_decision_check` fills in the rest
     from the store before the check is evaluated or saved."""
@@ -252,13 +254,34 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
         if not isinstance(params, dict):
             raise ValueError("check params must be a JSON object")
     elif kind is ac.CheckKind.DEPENDENCY:
+        file: str | None = None
         try:
+            # the whole text first, so `pkg @ https://...` keeps its own error below
             req = Requirement(rest)
         except InvalidRequirement as e:
-            raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            req_text, at, file = rest.partition("@")
+            if "@" in file:
+                raise ValueError(
+                    "use one @: dependency:<requirement>@<manifest path>, e.g. "
+                    "dependency:httpx<0.28@services/api/requirements.txt"
+                ) from None
+            if not at:
+                raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            if not ac.is_manifest(file.strip()):
+                # not `<requirement>@<manifest>` (e.g. a URL requirement): keep the parser's error
+                raise ValueError(
+                    f"bad requirement {rest!r}: {e} (after @ goes a repo-relative manifest path, "
+                    "e.g. services/api/requirements.txt)"
+                ) from e
+            try:
+                req = Requirement(req_text)
+            except InvalidRequirement as e2:
+                raise ValueError(f"bad requirement {rest!r}: {e2}") from e2
         if not str(req.specifier):
             raise ValueError(f"{rest!r} has no version specifier")
         params = {"package": req.name, "specifier": str(req.specifier)}
+        if file is not None:
+            params["file"] = file.strip()
     else:
         raise ValueError(f"{kind} checks take JSON params: {kind}:{{...}}")
     ac.validate(kind, params)
@@ -439,7 +462,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("statement", help='e.g. "botocore is below 1.31"')
     a.add_argument(
         "--check",
-        help="e.g. dependency:botocore<1.31, decision:<id of a decision this one relies on>, "
+        help="e.g. dependency:botocore<1.31 (root manifests), "
+        "dependency:httpx<0.28@services/api/requirements.txt (that manifest), "
+        "decision:<id of a decision this one relies on>, "
         "or <type>:{json params}",
     )
     a.add_argument("--repo", default=".", help="checkout to evaluate at HEAD (default: .)")
