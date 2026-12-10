@@ -119,6 +119,7 @@ class _Opener:
 
 def _real_client(monkeypatch: pytest.MonkeyPatch, opener: _Opener) -> None:
     monkeypatch.setenv("GH_TOKEN", "ghs_secret")
+    monkeypatch.setenv("DT_PR_REASONS", "1")
     monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: opener)
 
 
@@ -212,7 +213,7 @@ def test_a_refresh_never_makes_a_reason_worse(world) -> None:
     assert flaky.stopped is None
     assert len(_events(url, "decision.reason_updated")) == updates
     # an equally specific source does replace it: the reason now comes from another PR
-    moved = {_sha(pulls, 1): [_pr(11, "alpha 2 drops what we call.")]}
+    moved = {_sha(pulls, 1): [_pr(11, "alpha 2 breaks the upload call we use.")]}
     r = reasons.refresh(store, work, REPO, FakeGitHub(pulls=moved))
     assert [(before, after) for _, before, after in r.updated] == [("PR #1", "PR #11")]
 

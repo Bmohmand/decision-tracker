@@ -14,8 +14,8 @@ from decision_tracker.github import FakeGitHub
 
 PR_NUMBER = 2
 PR_BODY = (
-    "Receipt uploads need the S3 checksum options that botocore 1.31.0 added, so this bumps "
-    "botocore==1.31.0. It also supports urllib3 2.x, so the urllib3<2 pin can go next."
+    "We bump `botocore==1.31.0` because receipt uploads need the S3 checksum options it added. "
+    "It also supports urllib3 2.x, so the urllib3<2 pin can go next."
 )
 
 

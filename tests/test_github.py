@@ -242,10 +242,11 @@ def test_no_token_or_no_repo_means_no_client(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = _repo(tmp_path, None)
-    assert gh.client_from_env(repo, {"DT_REPO_ID": "o/r"}) is None
+    assert gh.client_from_env(repo, {"DT_REPO_ID": "o/r", "DT_PR_REASONS": "1"}) is None
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "no GITHUB_TOKEN or GH_TOKEN" in err
-    assert gh.client_from_env(repo, {"GH_TOKEN": TOKEN}) is None  # no origin remote
+    on = {"GH_TOKEN": TOKEN, "DT_PR_REASONS": "1"}
+    assert gh.client_from_env(repo, on) is None  # no origin remote
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "DT_REPO_ID" in err and TOKEN not in err
 
@@ -253,6 +254,15 @@ def test_no_token_or_no_repo_means_no_client(
 def test_client_from_env(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     opener = FakeOpener(default=[])
     env = {"GITHUB_TOKEN": " ", "GH_TOKEN": TOKEN, "DT_REPO_ID": "o/r", "DT_GITHUB_MAX": "1"}
+    # opt-in: with a token and a repo, still no client unless DT_PR_REASONS is exactly 1
+    for value in (None, "", "0", "true", "yes", "2", " 1 "):
+        off = env if value is None else {**env, "DT_PR_REASONS": value}
+        assert gh.client_from_env(tmp_path, off, opener) is None
+        assert gh.client_from_env(tmp_path, off, opener, quiet=True) is None
+    err = capsys.readouterr().err
+    assert err.count("\n") == 7 and "DT_PR_REASONS is not 1" in err and TOKEN not in err
+    assert opener.requests == []
+    env["DT_PR_REASONS"] = "1"
     c = gh.client_from_env(tmp_path, env, opener)
     assert c is not None and c.repo == "o/r" and c.max_calls == 1
     assert gh.token({"GITHUB_TOKEN": "a", "GH_TOKEN": "b"}) == "a"

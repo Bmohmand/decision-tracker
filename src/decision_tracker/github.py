@@ -3,6 +3,8 @@
 Four GET endpoints on the standard library's `urllib.request`, so the core install doesn't grow.
 The reason finder talks to the `GitHub` Protocol; tests and the demo use `FakeGitHub`.
 
+- Opt-in: DT_PR_REASONS=1. The benchmark's sample check of thread reasons failed
+  (docs/bench/results.md), so by spec 04's rule the lookups are off unless the flag is set.
 - Token: GITHUB_TOKEN or GH_TOKEN. No token, or a repo that can't be mapped to `owner/name`,
   means no client (`client_from_env` returns None after one line on stderr).
 - One cache per client (one client per run), keyed by commit sha, PR number and issue number. A
@@ -144,6 +146,13 @@ def repo_id(repo: Path, env: Mapping[str, str] | None = None) -> str | None:
 def token(env: Mapping[str, str] | None = None) -> str | None:
     env = os.environ if env is None else env
     return env.get("GITHUB_TOKEN", "").strip() or env.get("GH_TOKEN", "").strip() or None
+
+
+def pr_reasons_on(env: Mapping[str, str] | None = None) -> bool:
+    """Reasons from PR and issue threads are behind a flag: on only with DT_PR_REASONS=1,
+    exactly (" 1 " is off), the same test action.yml's shell makes."""
+    env = os.environ if env is None else env
+    return env.get("DT_PR_REASONS", "") == "1"
 
 
 def _budget(env: Mapping[str, str]) -> int:
@@ -303,14 +312,15 @@ def client_from_env(
     *,
     quiet: bool = False,
 ) -> RestClient | None:
-    """The client for this run, or None (with one line on stderr) when there is no token or the
-    repo can't be mapped to `owner/name`. With None the reason finder behaves as without GitHub.
-    DT_PR_REASONS=0 turns the lookups off. `quiet` leaves out the line on stderr."""
+    """The client for this run, or None (with one line on stderr) when the lookups are not
+    turned on, there is no token or the repo can't be mapped to `owner/name`. With None the
+    reason finder behaves as without GitHub. The lookups are opt-in: only DT_PR_REASONS=1
+    turns them on. `quiet` leaves out the line on stderr."""
     env = os.environ if env is None else env
-    if env.get("DT_PR_REASONS", "").strip() == "0":
-        return None
     tok = token(env)
-    if not tok:
+    if not pr_reasons_on(env):
+        why = "DT_PR_REASONS is not 1"
+    elif not tok:
         why = "no GITHUB_TOKEN or GH_TOKEN"
     elif (rid := repo_id(repo, env)) is None:
         why = "can't tell which GitHub repo this is (set DT_REPO_ID=owner/name)"

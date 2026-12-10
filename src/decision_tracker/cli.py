@@ -34,7 +34,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     ):
         print(f"{repo} was already scanned; not rescanning (--if-empty).")
         return 0
-    # reasons from PR threads (spec 04) when a token is in the environment. Never with
+    # reasons from PR threads (spec 04) with DT_PR_REASONS=1 and a token. Never with
     # --if-empty: that is the Action's first-run scan, and a PR comment must not wait on GitHub
     client = None if args.if_empty else github.client_from_env(root, quiet=True)
     if args.at:
@@ -219,7 +219,7 @@ def cmd_main_sync(args: argparse.Namespace) -> int:
         # where the next sync starts: the Action looks up the PRs merged in from..to
         print(store.last_synced(repo) or args.start or "")
         return 0
-    # decisions this push adds get their reason from the PR behind them, if there is a token
+    # decisions this push adds get their reason from the PR behind them (DT_PR_REASONS=1, token)
     client = github.client_from_env(root, quiet=True)
     result = main_sync.sync(store, root, repo, args.to, args.start, merged, args.sender, client)
     summary = result.summary()
@@ -270,7 +270,7 @@ def cmd_reasons(args: argparse.Namespace) -> int:
     root = Path(args.path)
     client = github.client_from_env(root)
     if client is None:
-        print("No GitHub lookups (no token, or DT_PR_REASONS=0): reasons left as they are.")
+        print("No GitHub lookups (needs DT_PR_REASONS=1 and a token): reasons left as they are.")
         return 0
     r = reasons.refresh(Store(args.db), root, _repo_name(root), client, args.only_unknown)
     for decision_id, before, source in r.updated:
@@ -618,7 +618,8 @@ def main(argv: list[str] | None = None) -> int:
         "reasons",
         help="find reasons again for stored decisions (spec 04)",
         description="Find reasons again for stored decisions, now with the PR and issue threads "
-        "(spec 04). --only-unknown remembers which decisions it looked up (the "
+        "(spec 04). Off unless DT_PR_REASONS=1 is set and a token is in the environment. "
+        "--only-unknown remembers which decisions it looked up (the "
         "reasons.looked_up event, keyed by decision id) and does not ask about them again, so "
         "a PR comment added later is only picked up by a full --refresh without --only-unknown.",
     )

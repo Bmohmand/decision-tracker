@@ -181,14 +181,16 @@ def test_no_token_changes_nothing(world, monkeypatch, capsys) -> None:
     assert "reasons left as they are" in got.out and got.err.count("\n") == 1
     assert len(Store(url).events(REPO)) == events and _updates(url) == []
     assert cli.main(["--db", url, "reasons", str(work)]) == 2
-    # DT_PR_REASONS=0 turns the lookups off even with a token
+    # opt-in: a token alone, or DT_PR_REASONS set to anything but 1, turns nothing on
     monkeypatch.setenv("GH_TOKEN", "ghs_secret")
-    monkeypatch.setenv("DT_PR_REASONS", "0")
-    capsys.readouterr()
-    assert cli.main(["--db", url, "scan", str(work), "--json"]) == 0
-    assert capsys.readouterr() == plain
-    assert cli.main(["--db", url, "reasons", str(work), "--refresh"]) == 0
-    assert _updates(url) == []
+    for value in (None, "0", "true", " 1 "):
+        if value is not None:
+            monkeypatch.setenv("DT_PR_REASONS", value)
+        capsys.readouterr()
+        assert cli.main(["--db", url, "scan", str(work), "--json"]) == 0
+        assert capsys.readouterr() == plain
+        assert cli.main(["--db", url, "reasons", str(work), "--refresh"]) == 0
+        assert _updates(url) == []
 
 
 def test_the_pr_check_path_makes_no_github_lookups(world, monkeypatch, tmp_path: Path) -> None:
@@ -247,7 +249,11 @@ def test_the_action_backfills_on_push_only_and_never_fails_the_job() -> None:
     run = sync["run"]
     assert "GH_TOKEN" in sync["env"]
     backfill = 'if dt reasons "$GITHUB_WORKSPACE" --refresh --only-unknown'
+    gate = 'if [ "${DT_PR_REASONS:-}" = "1" ]; then'
     assert run.index("dt main-sync") < run.index("issues opened") < run.index(backfill)
+    # opt-in: the backfill is inside the flag's `if`, and the action never sets the flag itself
+    assert run.count("dt reasons") == 1 and run.index(gate) < run.index(backfill)
+    assert all("DT_PR_REASONS" not in (step.get("env") or {}) for step in steps.values())
     assert "The reason backfill failed" in run.split(backfill)[1]  # a failure is a warning
 
 
