@@ -89,7 +89,8 @@ def test_two_refresh_runs_with_a_budget_of_n_fill_2n(world, monkeypatch, capsys)
     argv = ["--db", url, "reasons", str(work), "--refresh", "--only-unknown"]
     _use(monkeypatch, FakeGitHub(pulls=pulls, max_calls=2))
     assert cli.main(argv) == 0
-    assert "looked up 2 decisions, updated 2, 2 not reached" in capsys.readouterr().out
+    # the second spent the last call, so it may not have read everything: not "looked up"
+    assert "looked up 1 decisions, updated 2, 2 not reached" in capsys.readouterr().out
     assert sum(1 for d in Store(url).list_decisions(REPO) if d.reason) == 2
     second = FakeGitHub(pulls=pulls, max_calls=2)
     _use(monkeypatch, second)
@@ -248,3 +249,22 @@ def test_the_action_backfills_on_push_only_and_never_fails_the_job() -> None:
     backfill = 'if dt reasons "$GITHUB_WORKSPACE" --refresh --only-unknown'
     assert run.index("dt main-sync") < run.index("issues opened") < run.index(backfill)
     assert "The reason backfill failed" in run.split(backfill)[1]  # a failure is a warning
+
+
+def test_a_decision_cut_short_by_the_budget_is_asked_about_again(world) -> None:
+    """#117 review: the decision that spends the last call skips its review comments, so it
+    must not be recorded as looked up, or `--only-unknown` never asks about it again."""
+    work, url, pulls = world
+    store = Store(url)
+    # every PR body explains nothing; each PR's review comment on the file does
+    quiet = {sha: [_pr(prs[0]["number"], "Tidy.")] for sha, prs in pulls.items()}
+    reviews = {
+        n: [{"path": "requirements.txt", "body": _why(pin), "user": HUMAN}]
+        for n, pin in enumerate(PINS, 1)
+    }
+    first = FakeGitHub(pulls=quiet, reviews=reviews, max_calls=1)
+    r = reasons.refresh(store, work, REPO, first, only_unknown=True)
+    assert len(first.asked) == 1 and r.looked_up == []  # cut short: not looked up
+    reasons.refresh(store, work, REPO, FakeGitHub(pulls=quiet, reviews=reviews), True)
+    sources = sorted(d.reason_source or "" for d in store.list_decisions(REPO))
+    assert sources == [f"PR #{n} review" for n in (1, 2, 3, 4)]
