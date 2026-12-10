@@ -1143,6 +1143,13 @@
             },
             "type": "array",
             "title": "Events"
+          },
+          "dependents": {
+            "items": {
+              "$ref": "#/components/schemas/Dependent"
+            },
+            "type": "array",
+            "title": "Dependents"
           }
         },
         "type": "object",
@@ -1153,7 +1160,8 @@
           "line",
           "snippet",
           "assumptions",
-          "events"
+          "events",
+          "dependents"
         ],
         "title": "DecisionDetail"
       },
@@ -1244,6 +1252,45 @@
         ],
         "title": "DecisionSummary",
         "description": "A tree row: enough to judge a decision without opening it (#38 critique 3)."
+      },
+      "Dependent": {
+        "properties": {
+          "assumption_id": {
+            "type": "integer",
+            "title": "Assumption Id"
+          },
+          "decision_id": {
+            "type": "string",
+            "title": "Decision Id"
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "assumption_id",
+          "decision_id",
+          "snippet",
+          "path",
+          "status"
+        ],
+        "title": "Dependent",
+        "description": "A `decision` assumption pointing at a decision (spec 03): who relies on it. Computed\nfor `GET /decisions/{id}`, never stored."
       },
       "EventRecord": {
         "properties": {

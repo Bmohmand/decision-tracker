@@ -1,9 +1,11 @@
 import Link from "next/link";
 
 import { Badge, buttonClass, Card, SectionTitle, StaleBanner } from "@/components/ui";
-import { getFlags, getStats, getTree } from "@/lib/api";
-import type { DecisionSummary, FlagRecord, TreeNode } from "@/lib/api";
+import { getFlags, getStats, getTree, listDecisions } from "@/lib/api";
+import type { DecisionSummary, FlagRecord } from "@/lib/api";
 import { decisionHref, firstLine, kindLabel, openFlags, plural } from "@/lib/format";
+import { placeModules } from "@/lib/tree";
+import type { PlacedNode, Row } from "@/lib/tree";
 
 type Open = ReturnType<typeof openFlags>;
 
@@ -26,17 +28,19 @@ function StatusBadge({ d, open }: { d: DecisionSummary; open: Open }) {
   return status;
 }
 
-function DecisionRow({ d, repo, open, depth }: {
-  d: DecisionSummary;
+function DecisionRow({ d, repo, open, depth, node }: {
+  d: Row;
   repo: string;
   open: Open;
   depth: number;
+  node: string;
 }) {
   const stale = d.status === "stale" || open.stale.has(d.id);
   return (
     <Link
       href={decisionHref(repo, d.id)}
       data-testid="decision-row"
+      data-node={node}
       className={`flex items-center gap-2 border-t border-line py-1.5 pr-4 text-ink ${
         stale ? "bg-stalebg" : "hover:bg-soft"
       }`}
@@ -47,6 +51,7 @@ function DecisionRow({ d, repo, open, depth }: {
         {d.symbol ? ` · ${d.symbol}()` : ""}
       </span>
       <code className="max-w-[260px] flex-none truncate">{d.snippet}</code>
+      {d.file && <span className="flex-none text-muted">whole folder · {d.file}</span>}
       <span className={`flex-1 truncate ${d.reason ? "text-muted" : "text-undo"}`}>
         {d.reason ? firstLine(d.reason) : "no reason recorded"}
         {d.reason && d.origin ? ` · ${d.origin}` : ""}
@@ -56,18 +61,17 @@ function DecisionRow({ d, repo, open, depth }: {
   );
 }
 
-function flagCount(node: TreeNode, open: Open): number {
+function flagCount(node: PlacedNode, open: Open): number {
   const here = node.decisions.filter((d) => open.stale.has(d.id)).length;
-  return Object.values(node.children).reduce((n, c) => n + flagCount(c, open), here);
+  return node.children.reduce((n, c) => n + flagCount(c, open), here);
 }
 
 function Node({ node, repo, open, depth }: {
-  node: TreeNode;
+  node: PlacedNode;
   repo: string;
   open: Open;
   depth: number;
 }) {
-  const isDir = Object.keys(node.children).length > 0;
   const flagged = flagCount(node, open);
   const marks = [
     node.stale > 0 && `${node.stale} stale`,
@@ -76,13 +80,15 @@ function Node({ node, repo, open, depth }: {
   return (
     <>
       <div
+        data-testid="tree-node"
+        data-path={node.path}
         className={`flex items-center gap-2 border-t border-line py-1.5 pr-4 first:border-t-0 ${
           depth === 0 ? "bg-soft font-semibold" : "font-medium"
         }`}
         style={{ paddingLeft: 16 + depth * 22 }}
       >
         {node.name}
-        {isDir ? "/" : ""}
+        {node.dir ? "/" : ""}
         <span className="ml-auto flex items-center gap-2 font-normal text-muted">
           {marks.length > 0 && (
             <>
@@ -94,9 +100,9 @@ function Node({ node, repo, open, depth }: {
         </span>
       </div>
       {node.decisions.map((d) => (
-        <DecisionRow key={d.id} d={d} repo={repo} open={open} depth={depth} />
+        <DecisionRow key={d.id} d={d} repo={repo} open={open} depth={depth} node={node.path} />
       ))}
-      {Object.values(node.children).map((c) => (
+      {node.children.map((c) => (
         <Node key={c.path} node={c} repo={repo} open={open} depth={depth + 1} />
       ))}
     </>
@@ -163,13 +169,20 @@ export default async function Overview({
 }) {
   const { owner, name } = await params;
   const repo = `${owner}/${name}`;
-  const [stats, tree, flags] = await Promise.all([getStats(repo), getTree(repo), getFlags(repo)]);
+  const [stats, raw, flags, decisions] = await Promise.all([
+    getStats(repo),
+    getTree(repo),
+    getFlags(repo),
+    listDecisions(repo),
+  ]);
   const open = openFlags(flags);
+  // module-level decisions sit on their folder, not on the file (spec 03)
+  const tree = placeModules(raw, decisions);
 
   const all: DecisionSummary[] = [];
-  const walk = (n: TreeNode) => {
+  const walk = (n: PlacedNode) => {
     all.push(...n.decisions);
-    Object.values(n.children).forEach(walk);
+    n.children.forEach(walk);
   };
   walk(tree);
   const onMain = all.filter((d) => d.status === "stale");
@@ -234,9 +247,9 @@ export default async function Overview({
       <Card className="p-0!">
         {tree.count === 0 && <div className="px-4 py-3 text-muted">No decisions found yet.</div>}
         {tree.decisions.map((d) => (
-          <DecisionRow key={d.id} d={d} repo={repo} open={open} depth={0} />
+          <DecisionRow key={d.id} d={d} repo={repo} open={open} depth={0} node={tree.path} />
         ))}
-        {Object.values(tree.children).map((c) => (
+        {tree.children.map((c) => (
           <Node key={c.path} node={c} repo={repo} open={open} depth={0} />
         ))}
       </Card>

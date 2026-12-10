@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from decision_tracker import assumption_checks as ac
-from decision_tracker import checks, git, reasons
+from decision_tracker import checks, git, pipeline, reasons
 from decision_tracker.detectors import detect_text
+from decision_tracker.github import GitHub
 from decision_tracker.models import Assumption, Decision, DecisionKind
 from decision_tracker.store import Store
 
@@ -27,6 +28,11 @@ class StaleItem:
     assumption: Assumption
     before: str
     after: str
+    # spec 03, a `decision` assumption: the decision it points at, what superseded that one on
+    # main (if anything did), and the decisions that rely on the stale one (context only)
+    depends_on: Decision | None = None
+    replaced_by: Decision | None = None
+    dependents: list[Decision] = field(default_factory=list)
 
 
 @dataclass
@@ -89,6 +95,7 @@ def sync(
     start: str | None = None,
     merged: dict[int, str] | None = None,
     sender: str | None = None,
+    github: GitHub | None = None,
 ) -> SyncResult:
     """Steps 0-5 and 7 of spec 02 section 1. `start`: github.event.before, used only if no sync
     ran before; `merged`: {PR number: head branch} for the PRs this push merged; `sender`: the
@@ -134,7 +141,7 @@ def sync(
                     elif store.reactivate(d.id, to):
                         result.reactivated.append(d.id)
                 continue
-            reasons.find_reason(repo, d, text, rev=to)
+            reasons.find_reason(repo, d, text, rev=to, github=github)
             d.check = checks.build_and_validate(repo, d)
             new.append(d)
     if new:
@@ -164,7 +171,14 @@ def sync(
             ),
             None,
         )
-        if same and store.move_decision(d.id, same.id, to):
+        carried = None
+        if same and same.check is None and d.check is not None:
+            # the old anchor check, moved with its line (#105). Kept only if it holds on the
+            # renamed file at this commit: the rename may have changed other lines it reads
+            moved = d.check.model_copy(update={"path": same.path})
+            if checks.evaluate(moved, git.show_file(repo, to, same.path)).passed:
+                carried = moved
+        if same and store.move_decision(d.id, same.id, to, carried):
             result.moved.append((d.id, same.id))
             moved_onto.add(same.id)
             continue
@@ -255,6 +269,8 @@ def sync(
             if store.mark_stale(d.id, a.id, to, before_detail, after.detail):
                 result.stale.append(StaleItem(d, a, before_detail, after.detail))
 
+    _add_edges(store, repo_id, result.stale)
+
     # step 5: the merged PRs' flags are answered by the merge
     for pr in merged:
         result.closed_flags += store.close_pr_flags(repo_id, pr, to)
@@ -282,7 +298,45 @@ def stale_items(store: Store, repo_id: str) -> list[StaleItem]:
         a = assumptions.get(p["assumption_id"]) if p else None
         if d.status == "stale" and p and a:
             out.append(StaleItem(d, a, p.get("before", ""), p.get("after", "")))
-    return out
+    return _add_edges(store, repo_id, out)
+
+
+def _add_edges(store: Store, repo_id: str, items: list[StaleItem]) -> list[StaleItem]:
+    """Fill in what the issue says about `decision` edges (spec 03 sections 2 and 3), from
+    the store as it is now."""
+    if not items:
+        return items
+    decisions = {d.id: d for d in store.list_decisions(repo_id)}
+    assumptions = store.list_assumptions()
+    replaced: dict[str, str] = {}
+    for e in store.events(repo_id):
+        if e.type == "decision.resolved" and e.payload.get("action") == "supersede":
+            replaced[e.payload["id"]] = e.payload["superseded_by"]
+    for item in items:
+        target = pipeline.edge_target(item.assumption) or ""
+        item.depends_on = decisions.get(target)
+        if item.depends_on and item.depends_on.status == "superseded":
+            item.replaced_by = decisions.get(replaced.get(target, ""))
+        found = pipeline.dependents(item.decision.id, decisions, assumptions)
+        item.dependents = [d for _, d in found]
+    return items
+
+
+def _edge_lines(item: StaleItem) -> list[str]:
+    """What happened to the decision this one depends on, instead of the raw anchor detail."""
+    b = item.depends_on
+    if b is None:
+        return [
+            f"    - before: {pipeline.safe_text(item.before)}",
+            f"    - now: {pipeline.safe_text(item.after)}",
+        ]
+    if item.replaced_by:
+        what = f"which was superseded by {pipeline.decision_ref(item.replaced_by)}"
+    elif b.status == "retired":
+        what = "which was retired on main"
+    else:
+        what = "which changed on main"
+    return [f"    - depends on {pipeline.decision_ref(b)}, {what}"]
 
 
 def issue_title(item: StaleItem) -> str:
@@ -290,8 +344,7 @@ def issue_title(item: StaleItem) -> str:
 
 
 def issue_body(item: StaleItem, repo_id: str) -> str:
-    from decision_tracker.pipeline import code_span, safe_text
-
+    code_span, safe_text = pipeline.code_span, pipeline.safe_text
     d, a = item.decision, item.assumption
     why = safe_text(d.reason.splitlines()[0]) if d.reason else "unknown (no reason was recorded)"
     source = f" _({safe_text(d.reason_source)})_" if d.reason else ""
@@ -304,8 +357,8 @@ def issue_body(item: StaleItem, repo_id: str) -> str:
             f"- **Why it was made:** {why}{source}",
             f"- **Decided by:** {safe_text(d.origin) or 'unknown'}",
             f"- **It relied on:** {safe_text(a.statement)}",
-            f"    - before: {safe_text(item.before)}",
-            f"    - now: {safe_text(item.after)}",
+            *_edge_lines(item),
+            *pipeline.also_relies(item.dependents, "", "**Also relies on this**"),
             "",
             "**Answer it** in a comment here (owners and collaborators):",
             f"- `/still-valid {d.id}`: it's still needed (the broken assumption is retired)",

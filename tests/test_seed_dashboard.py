@@ -35,6 +35,21 @@ def test_seed_tells_the_demo_story(tmp_path: Path):
     assert stale.decision.id == pin.id and stale.assumption and stale.assumption.id == held.id
     assert stale.detail.pr_title == "Upgrade botocore to 1.31.0"
 
+    # spec 03: one module-level decision, with an approved edge to a root pin
+    [api_pin] = [d for d in store.list_decisions(repo) if d.snippet == "starlette<0.39"]
+    assert (api_pin.path, api_pin.level) == ("services/api/requirements.txt", "module")
+    [edge] = store.list_assumptions(api_pin.id)
+    assert (edge.check_type, edge.status, edge.value) == ("decision", "approved", "true")
+    [(found, dependent)] = store.dependents_of(edge.check_params["decision_id"])
+    assert (found.id, dependent.id) == (edge.id, api_pin.id)
+    # and one edge an agent proposed, still pending
+    [hack] = [d for d in store.list_decisions(repo) if d.snippet.startswith("# HACK:")]
+    [proposal] = store.list_assumptions(hack.id)
+    assert (proposal.check_type, proposal.status, proposal.provenance) == (
+        "decision",
+        "pending",
+        "agent",
+    )
     # an agent's semgrep proposal, stored as a human pin would store it (hyphenated keys)
     [retry] = [d for d in store.list_decisions(repo) if d.snippet.startswith("RETRY_TIMEOUT_S")]
     [timeout] = store.list_assumptions(retry.id)
