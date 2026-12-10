@@ -337,22 +337,31 @@ def test_closing_references_are_bounded(tmp_path: Path) -> None:
     assert [n for kind, n in fake.asked if kind == "issue"] == [12]
 
 
-def test_the_llm_does_not_overwrite_a_passage_it_never_read(
+def test_the_llm_reads_the_passage_it_would_replace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """#108: the LLM never claims a PR as its source without having read it. Since 04-3 (#89)
+    it reads the thread when a passage won, so its answer may replace the passage."""
     sha = make_repo(tmp_path, "Tidy requirements (#7)")
-    seen: list[str] = []
+    seen: list[list[str]] = []
+    answer = "a guess"
 
-    def fake_llm(d: Decision, commit_msg: str, context: str) -> reasons.LLMReason:
-        seen.append(commit_msg)
-        return reasons.LLMReason(reason="a guess", assumption="something")
+    def fake_llm(d: Decision, commit_msg: str, context: str, thread: Any = ()) -> reasons.LLMReason:
+        seen.append([p.text for p in thread])
+        return reasons.LLMReason(reason=answer, assumption="something")
 
     monkeypatch.setattr(reasons, "_llm_reason", fake_llm)
     d = find(tmp_path, FakeGitHub(pulls={sha: [pr(body=WHY)]}))
-    assert (d.reason, d.reason_source) == (WHY, "PR #7") and seen == []
+    assert seen and any(WHY in t for t in seen[-1])  # the passage was in what it read
+    assert d.reason_source == "llm over PR #7"
+    # an "unknown" answer keeps the passage
+    answer = "unknown"
+    d = find(tmp_path, FakeGitHub(pulls={sha: [pr(body=WHY)]}))
+    assert (d.reason, d.reason_source) == (WHY, "PR #7")
     # with no passage, the LLM pass still runs as before
+    answer = "a guess"
     d = find(tmp_path, FakeGitHub(pulls={sha: [pr()]}))
-    assert d.reason_source == "llm over code only" and len(seen) == 1
+    assert d.reason_source == "llm over PR #7"  # it read the (unmatched) thread
 
 
 def test_a_spent_budget_falls_back_to_the_commit(tmp_path: Path) -> None:

@@ -10,9 +10,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
-from decision_tracker import git
+from decision_tracker import cli, git, github
 from decision_tracker.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,6 +158,32 @@ def test_a_merged_pr_without_a_merge_ref_still_runs_the_command(tmp_path: Path) 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     d = Store(env["DATABASE_URL"]).get(decision_id)
     assert d is not None and d.approved_by == "NoahSabb"
+
+
+def test_the_comment_command_makes_no_github_reason_lookups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job has the workflow token (GH_TOKEN, for `gh`). The tool must not use it to read PR
+    or issue threads for reasons (spec 04): not in `dt command`, and not in the `dt check`
+    that re-renders the PR comment after it."""
+    ws, env, _, decision_id, g = _world(tmp_path, merge_ref=True)
+    monkeypatch.setenv("GH_TOKEN", "ghs_secret")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghs_secret")
+    monkeypatch.setenv("DT_REPO_ID", env["DT_REPO_ID"])
+
+    def explode(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the comment job asked for a GitHub client")
+
+    monkeypatch.setattr(github, "client_from_env", explode)
+    monkeypatch.setattr(github, "RestClient", explode)
+    db, merge = env["DATABASE_URL"], g("rev-parse", "evil")
+    command = ["--login", "NoahSabb", "--association", "COLLABORATOR", "--pr", "7", "--at", merge]
+    text = f"--text=/approve {decision_id}"
+    assert cli.main(["--db", db, "command", str(ws), *command, text]) == 0
+    check = ["--base", g("rev-parse", "main"), "--head", merge, "--pr", "7", "--pr-title=t"]
+    assert cli.main(["--db", db, "check", str(ws), *check]) == 0
+    d = Store(db).get(decision_id)
+    assert d is not None and d.approved_by == "NoahSabb"  # the command did run
 
 
 # --- the steps slice 05-2 added: no module is ever loaded from the checkout ---
