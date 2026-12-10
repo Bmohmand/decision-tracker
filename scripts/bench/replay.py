@@ -355,7 +355,7 @@ def replay(
                         asked, missed = recorder.lookups, recorder.unanswered
                         reasons.find_reason(repo, d, files[p], rev=sha, github=recorder)
                         if recorder.lookups > asked:
-                            answered = recorder.unanswered == missed
+                            answered = recorder.unanswered == missed and recorder.available
                     else:
                         reasons.find_reason(repo, d, files[p], rev=sha)
                     check = checks.build_check(d)
