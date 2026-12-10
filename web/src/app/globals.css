@@ -2,26 +2,7 @@
 
 /* The look: a decision ledger for code. Mineral paper, deep green ink, one signal red that
    means STALE and nothing else. Type: Schibsted Grotesk for everything people read, IBM Plex
-   Mono only for code (self-hosted, public/fonts/README.md). */
-@font-face {
-  font-family: "Schibsted Grotesk";
-  src: url("/fonts/schibsted-grotesk-latin-wght.woff2") format("woff2");
-  font-weight: 400 900;
-  font-display: swap;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  src: url("/fonts/ibm-plex-mono-latin-400.woff2") format("woff2");
-  font-weight: 400;
-  font-display: swap;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  src: url("/fonts/ibm-plex-mono-latin-500.woff2") format("woff2");
-  font-weight: 500;
-  font-display: swap;
-}
-
+   Mono only for code (self-hosted with next/font, src/app/layout.tsx and src/app/fonts). */
 @theme {
   --color-bg: #eceeea;
   --color-card: #fbfbf9;
@@ -42,8 +23,8 @@
   --color-band: #17251f;
   --color-bandink: #e9ede8;
   --color-bandmuted: #9fb0a8;
-  --font-sans: "Schibsted Grotesk", -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --font-sans: var(--font-schibsted), -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, Menlo, monospace;
 }
 
 /* in the base layer so utility classes (text-white on a button link) still win */
