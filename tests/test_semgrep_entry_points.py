@@ -216,23 +216,27 @@ def test_slash_usage_reply_lists_the_kind_and_the_quoting(world) -> None:
     store, _, repo, _ = world
     reply = slash(store, repo, "/assume")
     assert "semgrep" in reply.message and "single quotes" in reply.message
-    # every form: a requirement, JSON params for each kind that takes them, and where
-    # `decision:<id>` (#102) can be pinned, since a comment can't do that yet
+    # every form: a requirement, a decision edge (#82), and JSON params for each kind
     assert "`dependency:<requirement>`" in reply.message
+    assert "`decision:<id>`" in reply.message
     assert "(types: dependency, pattern, config_value, symbol, semgrep;" in reply.message
-    assert "`decision:<id>` checks are pinned with `dt assume`" in reply.message
     assert "--check '<type>:{...}'" in reply.message and "\n" not in reply.message
 
 
 def test_a_decision_check_keeps_its_own_replies_next_to_the_json_ones(world) -> None:
-    """`decision:<id>` (#102) is not JSON: no quoting reply, no pin from a comment or MCP."""
+    """`decision:<id>` (#102) is not JSON: no quoting reply. Since #82 a comment can pin one
+    through the resolver, so an unknown id is a bad check, not a quoting problem."""
     store, _, repo, pin = world
     assert cli.parse_check("decision:0123456789ab") == (
         CheckKind.DECISION,
         {"decision_id": "0123456789ab"},
     )
     reply = slash(store, repo, f'/assume {pin} "x" --check decision:0123456789ab')
-    assert not reply.ok and "can't be pinned from a comment yet" in reply.message
+    assert (
+        not reply.ok
+        and reply.message.startswith("Bad check:")
+        and "single quotes" not in reply.message
+    )
     # typed params are refused as a bad check, and the reply does not echo them
     typed = 'decision:{"decision_id": "<img src=x>", "anchor": {}}'
     reply = slash(store, repo, f"/assume {pin} \"x\" --check '{typed}'")

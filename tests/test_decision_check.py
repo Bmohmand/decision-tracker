@@ -227,25 +227,3 @@ def test_refused_when_false_at_the_pin_commit_without_force(world, capsys) -> No
     assert _assume(url, work, a.id, f"decision:{b.id}", "--force") == 0
     [edge] = store.list_assumptions(a.id)
     assert (edge.value, edge.detail) == ("false", "TIMEOUT changed from 30 to 5")
-
-
-def test_comment_and_mcp_say_decision_checks_come_later(world, monkeypatch) -> None:
-    """Until 03-4 (#82) routes them through the resolver, both entry points refuse a
-    `decision:` check with a clear message instead of a confusing anchor error."""
-    from decision_tracker import commands, mcp_server
-
-    work, store, url, a, b = world
-    r = commands.run(
-        store,
-        work,
-        cli._repo_name(work),
-        f"/assume {a.id} 'relies on the timeout' --check decision:{b.id}",
-        "NoahSabb",
-        "COLLABORATOR",
-    )
-    assert r is not None and not r.ok and "#82" in r.message
-    monkeypatch.setenv("DATABASE_URL", url)
-    monkeypatch.setattr(mcp_server, "_root", lambda: work)
-    monkeypatch.setattr(mcp_server, "_known", lambda: store.list_decisions())
-    out = mcp_server.propose_assumption(a.id, "relies on the timeout", check=f"decision:{b.id}")
-    assert "#82" in out["error"]

@@ -196,14 +196,14 @@ def run(
         kind = params = result = None
         commit = git.resolve(repo, at or "HEAD")
         if len(args) == 4:
-            from decision_tracker.cli import NotJSON, parse_check
+            from decision_tracker.cli import NotJSON, pinned_check
 
             # the check as typed: in single quotes, shlex must have kept every character
             raw = _raw_tail(first, 4)
             if raw.startswith("'") and raw != f"'{args[3]}'":
                 return Reply(False, APOSTROPHE)
             try:
-                kind, params = parse_check(args[3])
+                kind, params = pinned_check(store, repo_id, d.id, args[3])
             except NotJSON as e:
                 # shlex ate the JSON's double quotes: it was not in single quotes. Anything else
                 # (bad JSON in single quotes, or in escaped double quotes) is a bad check
@@ -212,12 +212,6 @@ def run(
                 return Reply(False, f"Bad check: {_line(e)}")
             except ValueError as e:
                 return Reply(False, f"Bad check: {_line(e)}")
-            if kind is ac.CheckKind.DECISION:  # the store resolver comes to comments in 03-4
-                return Reply(
-                    False,
-                    "`decision:` checks can't be pinned from a comment yet "
-                    "(#82). Use `dt assume` for now.",
-                )
             result = ac.evaluate(kind, params, git.GitTree(repo, commit))
             if result.value is not ac.Truth.TRUE:
                 return Reply(
@@ -245,7 +239,7 @@ def run(
         False,
         "Commands: `/approve <id>`, `/approve-assumption <n>`, `/still-valid <id>`, "
         '`/retire <id>`, `/supersede <id> <by id>`, `/assume <id> "<statement>" '
-        "[--check <check>]`. A check is `dependency:<requirement>` or `<type>:{json params}` "
-        f"(types: {_KINDS}; JSON params in single quotes, `--check '<type>:{{...}}'`). "
-        "`decision:<id>` checks are pinned with `dt assume` for now (#82).",
+        "[--check <check>]`. A check is `dependency:<requirement>`, `decision:<id>` (this "
+        "decision relies on that one), or `<type>:{json params}` "
+        f"(types: {_KINDS}; JSON params in single quotes, `--check '<type>:{{...}}'`).",
     )

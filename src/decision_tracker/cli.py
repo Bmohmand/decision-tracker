@@ -239,7 +239,10 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     """`dependency:botocore<1.31`, `decision:<id>` or `<type>:{json params}`, e.g.
     `symbol:{"file": "payments/client.py", "qualname": "refund"}` or
     `semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent",
-    "pattern": "eval(...)"}` (spec 05). Raises ValueError and nothing else, whatever the text.
+    "pattern": "eval(...)"}` (spec 05). A dependency declared in a subfolder manifest names it
+    after an `@`: `dependency:httpx<0.28@services/api/requirements.txt` (the `file` param;
+    without it the check reads the root manifests). Raises ValueError and nothing else,
+    whatever the text.
 
     For `decision:<id>` only the id is returned: `resolve_decision_check` fills in the rest
     from the store before the check is evaluated or saved."""
@@ -272,13 +275,34 @@ def _parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
         if not isinstance(params, dict):
             raise ValueError("check params must be a JSON object")
     elif kind is ac.CheckKind.DEPENDENCY:
+        file: str | None = None
         try:
+            # the whole text first, so `pkg @ https://...` keeps its own error below
             req = Requirement(rest)
         except InvalidRequirement as e:
-            raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            req_text, at, file = rest.partition("@")
+            if "@" in file:
+                raise ValueError(
+                    "use one @: dependency:<requirement>@<manifest path>, e.g. "
+                    "dependency:httpx<0.28@services/api/requirements.txt"
+                ) from None
+            if not at:
+                raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            if not ac.is_manifest(file.strip()):
+                # not `<requirement>@<manifest>` (e.g. a URL requirement): keep the parser's error
+                raise ValueError(
+                    f"bad requirement {rest!r}: {e} (after @ goes a repo-relative manifest path, "
+                    "e.g. services/api/requirements.txt)"
+                ) from e
+            try:
+                req = Requirement(req_text)
+            except InvalidRequirement as e2:
+                raise ValueError(f"bad requirement {rest!r}: {e2}") from e2
         if not str(req.specifier):
             raise ValueError(f"{rest!r} has no version specifier")
         params = {"package": req.name, "specifier": str(req.specifier)}
+        if file is not None:
+            params["file"] = file.strip()
     else:
         raise ValueError(f"{kind} checks take JSON params: {kind}:{{...}}")
     ac.validate(kind, params)
@@ -302,6 +326,17 @@ def resolve_decision_check(
         raise ValueError("no repo to look the decision up in")
     if b_id == a_id:
         raise ValueError("a decision can't depend on itself")
+    if a_id is not None:
+        # only an approved edge blocks: pending proposals are promoted only from branches that
+        # merge, so one on an abandoned branch must not lock the human path out for good
+        for a in store.list_assumptions(a_id):
+            same = a.check_type == "decision" and (a.check_params or {}).get("decision_id") == b_id
+            if same and a.status == "approved":
+                raise ValueError(
+                    f"decision {a_id} already relies on {b_id} (approved assumption {a.id}); "
+                    f"once {a_id} is stale, `/still-valid {a_id}` sets it aside if it went "
+                    "false, or pin the edge to another decision"
+                )
     b = next((d for d in store.list_decisions(repo_id) if d.id == b_id), None)
     if b is None:
         raise ValueError(f"no decision {b_id} stored for {repo_id}")
@@ -312,6 +347,18 @@ def resolve_decision_check(
     params = {"decision_id": b.id, "anchor": b.check.model_dump(mode="json")}
     ac.validate(ac.CheckKind.DECISION, params)
     return params
+
+
+def pinned_check(
+    store: Store, repo_id: str, a_id: str, spec: str
+) -> tuple[ac.CheckKind, dict[str, Any]]:
+    """The check an entry point (`dt assume`, `/assume`, MCP `propose_assumption`) saves for
+    `spec` on decision `a_id`: `parse_check`, then the resolver for a `decision:<id>` edge, so
+    all three store the same params. ValueError with a one-line reason if it can't be pinned."""
+    kind, params = parse_check(spec)
+    if kind is ac.CheckKind.DECISION:
+        params = resolve_decision_check(store, repo_id, params["decision_id"], a_id=a_id)
+    return kind, params
 
 
 def cmd_assume(args: argparse.Namespace) -> int:
@@ -331,11 +378,7 @@ def cmd_assume(args: argparse.Namespace) -> int:
     kind = params = result = None
     if args.check:
         try:
-            kind, params = parse_check(args.check)
-            if kind is ac.CheckKind.DECISION:
-                params = resolve_decision_check(
-                    store, repo_id, params["decision_id"], a_id=args.decision
-                )
+            kind, params = pinned_check(store, repo_id, args.decision, args.check)
         except ValueError as e:
             print(f"Bad --check: {e}", file=sys.stderr)
             return 2
@@ -445,7 +488,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("statement", help='e.g. "botocore is below 1.31"')
     a.add_argument(
         "--check",
-        help="dependency:botocore<1.31, decision:<id of a decision this one relies on>, "
+        help="dependency:botocore<1.31 (root manifests), "
+        "dependency:httpx<0.28@services/api/requirements.txt (that manifest), "
+        "decision:<id of a decision this one relies on>, "
         "or <type>:{json params} with type one of "
         + ", ".join(JSON_KINDS)
         + '; e.g. \'semgrep:{"language": "python", "globs": ["src/**/*.py"], '
