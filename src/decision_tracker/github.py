@@ -7,12 +7,14 @@ The reason finder talks to the `GitHub` Protocol; tests and the demo use `FakeGi
   means no client (`client_from_env` returns None after one line on stderr).
 - One cache per client (one client per run), keyed by commit sha, PR number and issue number. A
   cache hit costs nothing.
-- DT_GITHUB_MAX caps the calls per run (default 300). A 403 or 429, or GitHub being unreachable,
-  stops further calls for the run. So do three answers in a row that are a 5xx or too large.
-  Nothing raises: a lookup that can't be made answers empty, so the decision keeps the reason
-  it has.
-- `unanswered` counts the lookups that got no real answer (a 2xx, or a 404 / 422 meaning "no
-  such thing"). A caller compares it before and after to tell "nothing there" from "not reached".
+- DT_GITHUB_MAX caps the calls per run (default 300). A rate limit (429, or a 403 that says so),
+  a rejected token or GitHub being unreachable stops further calls for the run. So do three
+  answers in a row that are a 5xx or too large. Any other 403 (e.g. a token without
+  `issues: read`) answers empty, like a 404, and the run goes on. Nothing raises: a lookup that
+  can't be made answers empty, so the decision keeps the reason it has.
+- `unanswered` counts the lookups that got no real answer (a 2xx, or a 404 / 422 / non-rate-limit
+  403 meaning "no such thing" or "can't see it"). A caller compares it before and after to tell
+  "nothing there" from "not reached".
 - The token is sent only to api.github.com: redirects are not followed, and it is never printed.
 
 What comes back is untrusted text written by anyone who can open a PR or comment. Callers treat
@@ -46,13 +48,17 @@ TIMEOUT_SECONDS = 10.0
 MAX_BODY = 2_000_000
 # this many 5xx or oversized answers in a row end the run's lookups: each can take the timeout
 MAX_TROUBLE = 3
+# how much of an error body is read to tell a rate limit from a permission 403
+MAX_ERROR_BODY = 64_000
 
 Json = dict[str, Any]
 
 # the name may hold dots but is never "." or "..": the id goes into a URL path
 _REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/(?!\.\.?$)[A-Za-z0-9._-]+")
+_HOST = r"(?i:github\.com)"  # hostnames are case-insensitive
 _REMOTE = re.compile(
-    r"(?:https://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])"
+    # https or ssh:// with an optional user and port, or scp-style `user@github.com:o/r`
+    rf"(?:(?:https|ssh)://(?:[^@/\s]+@)?{_HOST}(?::\d+)?/|[^@/:\s]+@{_HOST}:)"
     r"(?P<id>[^/\s]+/[^/\s]+?)(?:\.git)?/?"
 )
 _SHA = re.compile(r"[0-9a-fA-F]{7,40}")
@@ -60,7 +66,16 @@ _SHA = re.compile(r"[0-9a-fA-F]{7,40}")
 
 class GitHub(Protocol):
     """What the reason finder needs from GitHub. Every method answers empty (or None) when the
-    lookup can't be made."""
+    lookup can't be made.
+
+    There is deliberately no `pull(number)`: `commits/{sha}/pulls` already returns each PR's
+    title, body, user, `merged_at` and `base.ref`, which is all the reason finder needs."""
+
+    @property
+    def available(self) -> bool:
+        """False once no more calls will be made this run, so a caller can stop early. Cached
+        lookups still answer."""
+        ...
 
     @property
     def repo(self) -> str:
@@ -119,7 +134,7 @@ def parse_remote(url: str) -> str | None:
 def repo_id(repo: Path, env: Mapping[str, str] | None = None) -> str | None:
     """DT_REPO_ID if it is set (None if it isn't `owner/name`), else the `origin` remote."""
     env = os.environ if env is None else env
-    given = env.get("DT_REPO_ID", "").strip()
+    given = env.get("DT_REPO_ID", "").strip().removesuffix(".git")
     if given:
         return given if _REPO_ID.fullmatch(given) else None
     url = git.config_value(repo, "remote.origin.url")
@@ -228,9 +243,10 @@ class RestClient:
                 return None
             data = json.loads(raw.decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
+            limited = e.code in (403, 429) and _is_rate_limit(e)
             e.close()
-            if e.code in (403, 429):
-                self._stop(f"rate limited or refused (HTTP {e.code})")
+            if limited:
+                self._stop(f"rate limited (HTTP {e.code})")
                 return None
             if e.code == 401:
                 self._stop("the token was rejected (HTTP 401)")
@@ -241,7 +257,8 @@ class RestClient:
             if e.code >= 500:
                 self._trouble_again(f"HTTP {e.code}")
                 return None  # GitHub's trouble, not an answer: don't cache it
-            # 404 / 422 (no such commit, PR or issue): an answer, and it is empty
+            # 404 / 422 (no such commit, PR or issue) or a 403 that isn't a rate limit (the
+            # token can't see this, e.g. no `issues: read`): an answer, and it is empty
         except (OSError, ValueError, http.client.HTTPException, RecursionError) as e:
             # unreachable, timed out, cut off mid-answer, or not JSON we can decode
             self._stop(f"GitHub is unavailable ({type(e).__name__})")
@@ -250,6 +267,25 @@ class RestClient:
         self._trouble = 0
         self._cache[key] = data
         return data
+
+
+def _is_rate_limit(e: urllib.error.HTTPError) -> bool:
+    """429, or a 403 that GitHub marks as a rate limit: no requests left, a retry-after header,
+    or a message saying so (secondary limits only say it in the message)."""
+    if e.code == 429:
+        return True
+    headers = e.headers
+    if headers is not None and (
+        (headers.get("x-ratelimit-remaining") or "").strip() == "0" or headers.get("retry-after")
+    ):
+        return True
+    try:
+        raw = e.read(MAX_ERROR_BODY)
+        body = json.loads(raw.decode("utf-8", "replace")) if raw else None
+    except (OSError, ValueError, AttributeError, http.client.HTTPException, RecursionError):
+        return False
+    message = body.get("message") if isinstance(body, dict) else None
+    return isinstance(message, str) and "rate limit" in message.lower()
 
 
 def _is_number(number: object) -> bool:
@@ -290,7 +326,14 @@ class FakeGitHub:
     """Recorded answers for tests and the demo, keyed like the real cache. `asked` records every
     lookup in order. With `max_calls`, lookups past it are refused, as the real budget does.
     A lookup in `failing` (or every lookup, with `down`) gets no answer, as on a 5xx: it counts
-    in `unanswered`, and MAX_TROUBLE of them in a row stop the run, as in the real client."""
+    in `unanswered`, and MAX_TROUBLE of them in a row stop the run, as in the real client.
+
+    It lives in this module, not in `tests/`, on purpose: spec 04 has `make demo` show a `PR #N`
+    reason from the demo repo's botocore PR through this fake, with no token or network.
+
+    `stop_after=n` acts like GitHub stopping the run (a rate limit) after n lookups: from then on
+    `available` is False and every lookup answers empty (and is still recorded in `asked`), as
+    `RestClient` does."""
 
     pulls: dict[str, list[Json]] = field(default_factory=dict)  # by commit sha
     reviews: dict[int, list[Json]] = field(default_factory=dict)  # by PR number
@@ -299,13 +342,28 @@ class FakeGitHub:
     asked: list[tuple[str, str | int]] = field(default_factory=list)
     repo: str = "o/r"
     max_calls: int | None = None
+    stop_after: int | None = None  # lookups answered before it acts rate limited
     stopped: str | None = None
     failing: set[tuple[str, str | int]] = field(default_factory=set)
     down: bool = False
     unanswered: int = 0
     trouble: int = 0  # failed lookups in a row
 
+    @property
+    def available(self) -> bool:
+        if self.stopped is not None:
+            return False
+        if self.stop_after is not None and len(self.asked) >= self.stop_after:
+            return False
+        return self.max_calls is None or len(self.asked) < self.max_calls
+
     def _ask(self, kind: str, key: str | int) -> bool:
+        """Record the lookup; True if it gets its recorded answer."""
+        if self.stop_after is not None and len(self.asked) >= self.stop_after:
+            self.stopped = self.stopped or f"rate limited after {self.stop_after} lookups"
+            self.asked.append((kind, key))
+            self.unanswered += 1
+            return False
         if self.stopped is None and self.max_calls is not None:
             if len(self.asked) >= self.max_calls:
                 self.stopped = f"budget of {self.max_calls} reached"
