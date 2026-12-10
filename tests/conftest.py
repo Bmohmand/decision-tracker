@@ -12,6 +12,13 @@ def _bash() -> str:
     return git.bash()
 
 
+@pytest.fixture(autouse=True)
+def no_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A token in the developer's shell must not make the tests call GitHub."""
+    for name in ("GITHUB_TOKEN", "GH_TOKEN", "DT_PR_REASONS", "DT_GITHUB_MAX"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture(scope="session")
 def demo_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
     dest = tmp_path_factory.mktemp("demo") / "repo"

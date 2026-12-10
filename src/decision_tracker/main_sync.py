@@ -15,6 +15,7 @@ from typing import Any
 from decision_tracker import assumption_checks as ac
 from decision_tracker import checks, git, reasons
 from decision_tracker.detectors import detect_text
+from decision_tracker.github import GitHub
 from decision_tracker.models import Assumption, Decision, DecisionKind
 from decision_tracker.store import Store
 
@@ -89,6 +90,7 @@ def sync(
     start: str | None = None,
     merged: dict[int, str] | None = None,
     sender: str | None = None,
+    github: GitHub | None = None,
 ) -> SyncResult:
     """Steps 0-5 and 7 of spec 02 section 1. `start`: github.event.before, used only if no sync
     ran before; `merged`: {PR number: head branch} for the PRs this push merged; `sender`: the
@@ -134,7 +136,7 @@ def sync(
                     elif store.reactivate(d.id, to):
                         result.reactivated.append(d.id)
                 continue
-            reasons.find_reason(repo, d, text, rev=to)
+            reasons.find_reason(repo, d, text, rev=to, github=github)
             d.check = checks.build_and_validate(repo, d)
             new.append(d)
     if new:

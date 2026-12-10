@@ -219,6 +219,30 @@ class Store:
             row = s.get(db.Decision, decision_id)
             return _from_row(row) if row else None
 
+    def update_reason(self, decision_id: str, reason: str, source: str | None) -> bool:
+        """A refreshed reason for a stored decision (spec 04). False, and nothing written, if
+        it is the reason already stored. Only the reason and its source change."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Decision, decision_id)
+            if row is None or (row.reason, row.reason_source) == (reason, source):
+                return False
+            # event first (hard rule 3), then the projection
+            s.add(
+                db.Event(
+                    repo_id=row.repo_id,
+                    type="decision.reason_updated",
+                    payload={
+                        "id": decision_id,
+                        "before_source": row.reason_source,
+                        "source": source,
+                        "reason_chars": len(reason),
+                    },
+                )
+            )
+            s.flush()
+            row.reason, row.reason_source = reason, source
+            return True
+
     def set_approval(self, decision_id: str, login: str, approval: Approval) -> Decision | None:
         with self.session() as s, s.begin():
             row = s.get(db.Decision, decision_id)

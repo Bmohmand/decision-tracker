@@ -18,7 +18,8 @@ Spec 01, the LLM path:
   change that: status, provenance and approver are set here, not read from its output.
 
 Commit messages and code are untrusted text. They go to the model inside a data block whose tag
-is random per call, so the text can't close it, and whatever comes back is only a proposal. A
+is random per call and every piece is sealed (`untrusted.sealed`), so the text can't close it,
+and whatever comes back is only a proposal. A
 `pattern` check is evaluated on every PR, so a proposed regex must be short and free of nested
 quantifiers, and its globs simple (no ReDoS from a model's answer).
 
@@ -34,7 +35,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +46,7 @@ from decision_tracker import assumption_checks as ac
 from decision_tracker import git, semgrep_check
 from decision_tracker.models import Assumption, Decision, Level
 from decision_tracker.store import Store
+from decision_tracker.untrusted import data_tag, sealed
 
 DEFAULT_MAX = 20
 # below this the model is guessing: keep the statement, drop the check
@@ -230,17 +231,18 @@ def _ask(client: Client, prompt: str) -> Compiled | None:
 def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcome:
     """Propose one assumption for `d` and store it as a pending LLM assumption."""
     msg, context, deps = _context(repo, d)
+    tag = data_tag()
     prompt = _PROMPT.format(
-        tag=f"data-{secrets.token_hex(6)}",
+        tag=tag,
         semgrep=_SEMGREP_PROMPT if semgrep_check.available() else "",
-        path=d.path,
+        path=sealed(d.path, tag),
         kind=d.kind.value,
-        snippet=d.snippet,
-        reason=d.reason or "unknown",
-        reason_source=d.reason_source or "none",
-        commit_msg=msg or "(unknown)",
-        context=context,
-        deps=deps,
+        snippet=sealed(d.snippet, tag),
+        reason=sealed(d.reason or "unknown", tag),
+        reason_source=sealed(d.reason_source or "none", tag),
+        commit_msg=sealed(msg or "(unknown)", tag),
+        context=sealed(context, tag),
+        deps=sealed(deps, tag),
     )
     try:
         got = _ask(client, prompt)
