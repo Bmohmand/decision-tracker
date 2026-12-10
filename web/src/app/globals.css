@@ -1,25 +1,30 @@
 @import "tailwindcss";
 
-/* Colours from the prototype (docs/design/prototype/v2.html). Red is kept for STALE only. */
+/* The look: a decision ledger for code. Mineral paper, deep green ink, one signal red that
+   means STALE and nothing else. Type: Schibsted Grotesk for everything people read, IBM Plex
+   Mono only for code (self-hosted with next/font, src/app/layout.tsx and src/app/fonts). */
 @theme {
-  --color-bg: #f6f7f9;
-  --color-card: #ffffff;
-  --color-ink: #1c2330;
-  --color-muted: #667085;
-  --color-line: #e3e6ec;
-  --color-soft: #fafbfc;
-  --color-ok: #1f7a4d;
-  --color-okbg: #e6f4ec;
-  --color-stale: #b42318;
-  --color-stalebg: #fdecea;
-  --color-staleline: #f3b8b2;
-  --color-undo: #b54708;
-  --color-undobg: #fdf0e1;
-  --color-unk: #475467;
-  --color-unkbg: #eef0f3;
-  --color-accent: #2f5bd8;
-  --font-sans: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, Menlo, monospace;
+  --color-bg: #eceeea;
+  --color-card: #fbfbf9;
+  --color-ink: #17251f;
+  --color-muted: #5b6761;
+  --color-line: #d5dad4;
+  --color-soft: #f3f4f0;
+  --color-ok: #2e6b3f;
+  --color-okbg: #e2ecdf;
+  --color-stale: #c4321c;
+  --color-stalebg: #f8e6e0;
+  --color-staleline: #eab3a6;
+  --color-undo: #8f5a00;
+  --color-undobg: #f4ead6;
+  --color-unk: #4c5853;
+  --color-unkbg: #e5e8e3;
+  --color-accent: #1d5c4a;
+  --color-band: #17251f;
+  --color-bandink: #e9ede8;
+  --color-bandmuted: #9fb0a8;
+  --font-sans: var(--font-schibsted), -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, Menlo, monospace;
 }
 
 /* in the base layer so utility classes (text-white on a button link) still win */
@@ -28,18 +33,40 @@
     min-width: 1024px;
     background: var(--color-bg);
     color: var(--color-ink);
-    font-size: 14px;
-    line-height: 1.5;
+    font-size: 15.5px;
+    line-height: 1.55;
+  }
+
+  h1,
+  h2 {
+    letter-spacing: -0.01em;
+  }
+
+  /* on the dark header band the accent ring is too faint (2:1): use the band's light ink */
+  header :focus-visible {
+    outline-color: var(--color-bandink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
   }
 
   a {
     color: var(--color-accent);
   }
 
+  input,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+
   code {
     font-family: var(--font-mono);
-    font-size: 12.5px;
-    background: var(--color-unkbg);
+    font-size: 0.86em;
+    background: var(--color-soft);
+    border: 1px solid var(--color-line);
     padding: 1px 5px;
     border-radius: 4px;
   }

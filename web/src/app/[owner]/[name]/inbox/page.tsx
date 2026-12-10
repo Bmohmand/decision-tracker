@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 import { dismissFlag } from "@/app/actions";
-import { Badge, buttonClass, ErrorNote, Ticks } from "@/components/ui";
+import { Badge, buttonClass, ErrorNote, PageTitle, Ticks } from "@/components/ui";
 import { getFlags, listDecisions } from "@/lib/api";
 import type { FlagRecord } from "@/lib/api";
 import { decisionHref, evidence, firstLine, kindLabel, when } from "@/lib/format";
@@ -15,11 +15,11 @@ const TABS = [
 
 function Why({ flag }: { flag: FlagRecord }) {
   const d = flag.decision;
-  if (!d.reason) return <div className="text-undo">No reason recorded for this decision.</div>;
+  if (!d.reason) return <div className="text-undo">No reason recorded.</div>;
   const source = [d.origin, d.reason_source].filter(Boolean).join(", ");
   return (
     <div className="text-muted">
-      Why it exists: {firstLine(d.reason)}
+      Reason: {firstLine(d.reason)}
       {source && ` (${source})`}
     </div>
   );
@@ -55,19 +55,18 @@ function Flag({ flag, repo, back }: { flag: FlagRecord; repo: string; back: stri
               <code>{d.snippet}</code> was changed
             </>
           )}
-          <span className="font-normal text-muted">
-            {" "}
-            · {where}
-            {stale && " · not touched by this PR"}
-          </span>
+        </div>
+        <div className="text-[14px] text-muted">
+          <span className="font-mono">{where}</span>
+          {stale && ", not touched by this PR"}
         </div>
         {stale && flag.assumption && (
           <div>
-            Relied on: <b>{flag.assumption.statement}</b>.
+            Depends on <b>{flag.assumption.statement}</b>.
             {before && after && (
               <>
                 {" "}
-                Was <code>{before}</code>, this PR makes it <code>{after}</code>.
+                Before this PR: {before}. After: {after}.
               </>
             )}
           </div>
@@ -122,11 +121,16 @@ export default async function Inbox({
 
   return (
     <>
-      <h1 className="mb-1 text-xl font-semibold">Inbox</h1>
-      <p className="mb-4 text-muted">
-        Open flags, newest first. STALE: something a decision relied on changed. UNDO:
-        the decision&apos;s own line changed.
-      </p>
+      <PageTitle
+        lead={
+          <>
+            Everything waiting on a person, newest first. <b>STALE</b> means something a decision
+            depends on changed. <b>UNDO</b> means a PR changed the decision&apos;s own line.
+          </>
+        }
+      >
+        Inbox
+      </PageTitle>
       <ErrorNote message={error} />
       <div className="mb-3.5 flex gap-1.5">
         {TABS.map(([key, label, match]) => (
@@ -146,13 +150,13 @@ export default async function Inbox({
       {(tab[0] === "open" || tab[0] === "stale") && (
         <section className="mb-4" data-testid="stale-on-main">
           <div className="mb-2 flex items-baseline gap-2.5">
-            <b className="text-[15px]">Stale on main</b>
-            <span className="text-muted">decisions whose assumption broke in a merged change</span>
+            <b className="text-[16px]">Stale on main</b>
+            <span className="text-muted">a merged change broke something these depend on</span>
           </div>
           {onMain.length === 0 ? (
             <p className="rounded-lg border border-dashed border-line px-3.5 py-2.5 text-muted">
-              None right now. When a change that breaks an assumption merges, the decision is
-              marked stale on main and shows up here.
+              Nothing is stale on main. If a PR that breaks an assumption merges, the decision
+              shows up here.
             </p>
           ) : (
             onMain.map((d) => (
@@ -165,9 +169,8 @@ export default async function Inbox({
                   <span className="font-semibold">
                     The {kindLabel(d.kind)} <code>{d.snippet}</code> may no longer be needed
                   </span>
-                  <span className="text-muted">
-                    {" "}
-                    · {d.path}:{d.line}
+                  <span className="block font-mono text-[14px] text-muted">
+                    {d.path}:{d.line}
                   </span>
                 </div>
                 <Link href={decisionHref(repo, d.id)} className={buttonClass("primary", true)}>
@@ -178,22 +181,22 @@ export default async function Inbox({
           )}
         </section>
       )}
-      {shown.length === 0 && tab[0] !== "stale" && <p className="text-muted">Nothing here.</p>}
+      {shown.length === 0 && tab[0] !== "stale" && <p className="text-muted">Nothing in this tab.</p>}
       {[...prs].map(([number, group]) => {
         const title = group[0].detail?.pr_title;
         return (
           <section key={number} className="mb-4" data-testid="pr-group">
             <div className="mb-2 flex items-baseline gap-2.5">
-              <b className="text-[15px]">
+              <b className="text-[16px]">
                 PR #{number}
-                {title && ` · ${title}`}
+                {title && `: ${title}`}
               </b>
               <span className="text-muted">flagged {when(group[0].created_at)}</span>
               <a
                 href={`https://github.com/${repo}/pull/${number}`}
-                className="ml-auto text-[12.5px]"
+                className="ml-auto text-[14px]"
               >
-                Open PR
+                Open on GitHub
               </a>
             </div>
             {/* STALE first: it is the one nobody would have noticed */}

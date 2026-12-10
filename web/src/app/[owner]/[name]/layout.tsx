@@ -1,7 +1,9 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { NavLink } from "@/components/nav";
 import { getFlags, listDecisions } from "@/lib/api";
+import { toActOn } from "@/lib/format";
 
 export default async function RepoLayout({
   children,
@@ -12,38 +14,36 @@ export default async function RepoLayout({
 }) {
   const { owner, name } = await params;
   const repo = `${owner}/${name}`;
-  const [flags, onMain] = await Promise.all([getFlags(repo), listDecisions(repo, "stale")]);
-  // decisions that need an answer: stale on main, or flagged STALE by an open PR (once each)
-  const stale = new Set([
-    ...onMain.map((d) => d.id),
-    ...flags.filter((f) => f.kind === "stale" && f.state === "open").map((f) => f.decision.id),
-  ]).size;
+  const [flags, all] = await Promise.all([getFlags(repo), listDecisions(repo)]);
+  const live = all.filter((d) => d.status !== "retired" && d.status !== "superseded");
+  const staleOnMain = live.filter((d) => d.status === "stale").length;
+  const noReason = live.filter((d) => !d.reason).length;
   return (
     <>
-      <header className="flex items-center gap-6 border-b border-line bg-card px-6 py-3">
-        <Link href="/" className="text-base font-bold text-ink">
-          decision-tracker
-        </Link>
-        <nav className="flex gap-4">
-          <Link href={`/${repo}`} className="text-muted">
-            Overview
+      <header className="bg-band text-bandink">
+        <div className="mx-auto flex max-w-[1200px] items-center gap-8 px-8">
+          <Link href="/" className="text-[16px] font-bold tracking-tight text-bandink">
+            decision-tracker
           </Link>
-          <Link href={`/${repo}/inbox`} className="text-muted">
-            Inbox
-            {stale > 0 && (
-              <span
-                data-testid="inbox-count"
-                title={`${stale} stale ${stale === 1 ? "decision" : "decisions"} to answer`}
-                className="ml-1 rounded-full bg-stale px-1.5 text-xs font-bold text-white"
-              >
-                {stale}
-              </span>
-            )}
-          </Link>
-        </nav>
-        <span className="ml-auto text-muted">{repo}</span>
+          <nav className="flex gap-6">
+            <NavLink href={`/${repo}`} label="Overview" exact />
+            <NavLink
+              href={`/${repo}/inbox`}
+              label="Inbox"
+              count={toActOn(flags, staleOnMain)}
+              testId="inbox-count"
+            />
+            <NavLink href={`/${repo}/reasons`} label="Missing reasons" count={noReason} quiet />
+          </nav>
+          <a
+            href={`https://github.com/${repo}`}
+            className="ml-auto font-mono text-[13.5px] text-bandmuted hover:text-bandink"
+          >
+            {repo}
+          </a>
+        </div>
       </header>
-      <main className="mx-auto max-w-[1100px] p-6">{children}</main>
+      <main className="mx-auto max-w-[1200px] px-8 pt-8 pb-16">{children}</main>
     </>
   );
 }
