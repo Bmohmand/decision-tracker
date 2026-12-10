@@ -1,8 +1,8 @@
 # 0011: GitHub sign-in on the dashboard, and writing reasons and assumptions from it
 
-- Status: proposed (needs-decision #127, PR #128)
-- Decided by:
-- Date:
+- Status: accepted
+- Decided by: Bmohmand, choosing Auth.js over the hand-written flow in #127 (PR #128)
+- Date: 2026-12-10
 
 ## Context
 The deployed dashboard couldn't tell who was clicking, so every write happened in PR comments
@@ -14,6 +14,11 @@ benchmark), and adding an assumption.
 - Sign-in uses Auth.js (`next-auth` 5, GitHub provider), not our own OAuth code. Bahram asked
   for widely used tools over hand-written ones (Dec 10), and an independent review found an open
   redirect in the first, hand-written version.
+- `next-auth` is pinned to exactly `5.0.0-beta.32`: no `^`, since v5 is still a beta and
+  its API can change between betas. It pins `@auth/core` to exactly `0.41.3` itself, and CI
+  installs from the lockfile (`npm ci`). `tests/test_web_pins.py` fails if the pin is loosened.
+  Moving to another beta or to a stable 5.x is a deliberate change, made together with its
+  sign-in tests (`web/e2e/4-writes.spec.ts`).
 - Before any write, the dashboard asks GitHub whether the signed-in person can push to the repo,
   checks that the target belongs to that repo, and sends the login from the session (hard
   rule 2).
@@ -26,6 +31,7 @@ benchmark), and adding an assumption.
   FALSE ON MAIN with a Withdraw button. Spec 01's table has this as its own row.
 
 ## Assumptions (revisit if any stop being true)
+- `next-auth` 5.0.0-beta.32 supports our Next major (its peer range is `^14 || ^15 || ^16`).
 - The API is only reachable with `DT_API_TOKEN`, which only the dashboard server holds. The API
   still takes the login as text from that caller (the rest of #55).
 - Our repos are public. `GET /repos/{repo}` shows push access with the default scopes; private
