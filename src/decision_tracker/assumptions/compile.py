@@ -44,7 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import git, semgrep_check
-from decision_tracker.models import Assumption, Decision
+from decision_tracker.models import Assumption, Decision, Level
 from decision_tracker.store import Store
 
 DEFAULT_MAX = 20
@@ -107,12 +107,15 @@ _NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*}][^)]*\)\s*[+*{]")
 def _params(kind: str, raw: dict[str, Any]) -> dict[str, Any]:
     """The model's params for `kind`, or ValueError. Strict types, so a list or a number where a
     string belongs is rejected here instead of crashing a check later."""
-    try:
-        # by alias: the semgrep keys are stored as `pattern-not`, not `pattern_not`; and without
-        # the None of the pattern forms that were not used
-        params = _PARAMS[kind].model_validate(raw).model_dump(by_alias=True, exclude_none=True)
-    except ValidationError as e:
-        raise ValueError(e.errors()[0]["msg"]) from e
+    if kind == "semgrep":
+        # exactly the form a human pin is stored in (cli.parse_check), so one rule is never
+        # stored two ways: by alias (`pattern-not`), without the unused pattern forms
+        params = semgrep_check.parse(raw).model_dump(by_alias=True, exclude_none=True)
+    else:
+        try:
+            params = _PARAMS[kind].model_validate(raw).model_dump(by_alias=True, exclude_none=True)
+        except ValidationError as e:
+            raise ValueError(e.errors()[0]["msg"]) from e
     if kind == "pattern":
         if _NESTED_QUANTIFIER.search(params["regex"]):
             raise ValueError("regex has a nested quantifier (could backtrack forever)")
@@ -262,7 +265,18 @@ def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcom
             if not d.commit:
                 note = "prose only: no origin commit to validate the check at"
             else:
-                r = ac.evaluate(candidate, candidate_params, git.GitTree(repo, d.commit))
+                tree = git.GitTree(repo, d.commit)
+                if (
+                    candidate is ac.CheckKind.DEPENDENCY
+                    and d.level is Level.MODULE
+                    and ac.is_manifest(d.path)
+                    and ac.declares(candidate_params["package"], tree, d.path)
+                ):
+                    # a pin in a subfolder manifest that declares the package too: read it
+                    # there (spec 03 section 5). Otherwise the root manifests, as before. Set
+                    # in code, never taken from the model.
+                    candidate_params["file"] = d.path
+                r = ac.evaluate(candidate, candidate_params, tree)
                 origin_value = r.value.value
                 if r.value is ac.Truth.TRUE:
                     kind, params, result = candidate, candidate_params, r

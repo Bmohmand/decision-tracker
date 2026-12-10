@@ -150,10 +150,17 @@ def test_cli_without_semgrep_refuses_unless_forced(world, fake, capsys) -> None:
     assert event.payload["forced"] is True  # the log says it was not checked
 
 
-def test_cli_help_lists_the_kind(capsys) -> None:
+def test_cli_help_lists_every_form_of_a_check(capsys) -> None:
     with pytest.raises(SystemExit):
         cli.main(["assume", "--help"])
-    assert "semgrep" in capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())
+    # the three ways to write one: a requirement, another decision's id (#102), JSON params
+    assert "dependency:botocore<1.31" in out and "decision:<id" in out
+    assert "<type>:{json params} with type one of" in out and "'semgrep:{" in out
+    # every kind is named; `decision` takes an id, so it is not among the JSON ones
+    assert cli.JSON_KINDS == ("dependency", "pattern", "config_value", "symbol", "semgrep")
+    assert ", ".join(cli.JSON_KINDS) in out
+    assert {k.value for k in CheckKind} == {*cli.JSON_KINDS, "decision"}
 
 
 # ---------------------------------------------------------------- /assume
@@ -209,6 +216,34 @@ def test_slash_usage_reply_lists_the_kind_and_the_quoting(world) -> None:
     store, _, repo, _ = world
     reply = slash(store, repo, "/assume")
     assert "semgrep" in reply.message and "single quotes" in reply.message
+    # every form: a requirement, a decision edge (#82), and JSON params for each kind
+    assert "`dependency:<requirement>`" in reply.message
+    assert "`decision:<id>`" in reply.message
+    assert "(types: dependency, pattern, config_value, symbol, semgrep;" in reply.message
+    assert "--check '<type>:{...}'" in reply.message and "\n" not in reply.message
+
+
+def test_a_decision_check_keeps_its_own_replies_next_to_the_json_ones(world) -> None:
+    """`decision:<id>` (#102) is not JSON: no quoting reply. Since #82 a comment can pin one
+    through the resolver, so an unknown id is a bad check, not a quoting problem."""
+    store, _, repo, pin = world
+    assert cli.parse_check("decision:0123456789ab") == (
+        CheckKind.DECISION,
+        {"decision_id": "0123456789ab"},
+    )
+    reply = slash(store, repo, f'/assume {pin} "x" --check decision:0123456789ab')
+    assert (
+        not reply.ok
+        and reply.message.startswith("Bad check:")
+        and "single quotes" not in reply.message
+    )
+    # typed params are refused as a bad check, and the reply does not echo them
+    typed = 'decision:{"decision_id": "<img src=x>", "anchor": {}}'
+    reply = slash(store, repo, f"/assume {pin} \"x\" --check '{typed}'")
+    # (`<` is escaped for the comment, where it renders as `<id>`)
+    said = "Bad check: decision checks take a decision id (hex): decision:&lt;id>"
+    assert reply.message == said
+    assert store.list_assumptions(pin) == []
 
 
 SYMBOL = {"file": "payments/client.py", "qualname": "charge"}
@@ -238,6 +273,59 @@ def test_slash_assume_single_quoted_bad_json_is_a_bad_check_not_a_quoting_error(
     assert not reply.ok and reply.message.startswith(
         "Commands:"
     )  # a whole check, then a stray word
+
+
+ENVIRON = {k: v for k, v in PARAMS.items() if k != "patterns"} | {"pattern": "os.environ['X']"}
+
+
+def test_slash_assume_refuses_a_single_quote_that_shlex_dropped(world, fake) -> None:
+    """Review of #112: `'...os.environ['X']...'` used to pin `os.environ[X]`, the identifier `X`,
+    which with expect absent is always true: an approved check that can never flag."""
+    store, _, repo, pin = world
+    runner = fake(output())
+    typed = "semgrep:" + json.dumps(ENVIRON)
+    reply = slash(store, repo, f"/assume {pin} \"no env X\" --check '{typed}'")
+    assert not reply.ok and reply.message == commands.APOSTROPHE
+    assert "\\u0027" in reply.message and "\n" not in reply.message
+    # a quote that also cuts the check at a space gets the same reply
+    spaced = typed.replace("'X'", "'X Y'")
+    reply = slash(store, repo, f"/assume {pin} \"no env X\" --check '{spaced}'")
+    assert not reply.ok and reply.message == commands.APOSTROPHE
+    assert store.list_assumptions(pin) == [] and runner.calls == []
+    # written as the escape it suggests, the pattern is pinned exactly as meant
+    escaped = typed.replace("'", "\\u0027")
+    reply = slash(store, repo, f"/assume {pin} \"no env X\" --check '{escaped}'")
+    assert reply.ok, reply.message
+    [a] = store.list_assumptions(pin)
+    assert a.check_params is not None and a.check_params["pattern"] == "os.environ['X']"
+
+
+def test_slash_assume_bad_json_in_escaped_double_quotes_is_a_bad_check(world) -> None:
+    """Review of #112: the double quotes survived shlex, so the JSON error is the real one."""
+    store, _, repo, pin = world
+    broken = '"symbol:' + json.dumps(SYMBOL)[:-1].replace('"', '\\"') + ',}"'
+    reply = slash(store, repo, f'/assume {pin} "x" --check {broken}')
+    assert not reply.ok and reply.message.startswith("Bad check: the params are not valid JSON")
+    assert store.list_assumptions(pin) == []
+
+
+def test_slash_assume_stray_word_after_an_invalid_check_is_not_a_quoting_error(world) -> None:
+    """Review of #112: a whole check that fails validation, then a stray `{` word."""
+    store, _, repo, pin = world
+    cobol = "semgrep:" + json.dumps({**PARAMS, "language": "cobol"})
+    reply = slash(store, repo, f"/assume {pin} \"x\" --check '{cobol}' {{stray")
+    assert not reply.ok and reply.message.startswith("Commands:")
+    assert store.list_assumptions(pin) == []
+
+
+def test_slash_assume_quoting_hint_ignores_a_check_flag_in_the_statement(world, fake) -> None:
+    """Review of #112: only the check as typed decides the quoting reply, not the statement."""
+    store, _, repo, pin = world
+    fake(output())
+    bare = CHECK.replace(" ", "")
+    reply = slash(store, repo, f"/assume {pin} \"pin with --check '...'\" --check {bare}")
+    assert not reply.ok and reply.message == commands.QUOTING
+    assert store.list_assumptions(pin) == []
 
 
 @pytest.mark.parametrize("depth", [2_000, 30_000])

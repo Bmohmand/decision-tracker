@@ -692,6 +692,7 @@
                   "pattern",
                   "config_value",
                   "symbol",
+                  "decision",
                   "semgrep"
                 ]
               },

@@ -7,10 +7,20 @@ import { getDecision, getFlags, listDecisions } from "@/lib/api";
 import type { Assumption, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
 import { evidence, kindLabel, shortSha, when } from "@/lib/format";
 
+import { RejectButton } from "./reject-button";
+
 function checkText(a: Assumption): string {
   const p = a.check_params ?? {};
   if (a.check_type === "dependency" && typeof p.package === "string") {
     return `dependency: ${p.package} ${typeof p.specifier === "string" ? p.specifier : ""}`;
+  }
+  if (a.check_type === "decision" && typeof p.decision_id === "string") {
+    const anchor = p.anchor;
+    const path =
+      anchor && typeof anchor === "object" && "path" in anchor && typeof anchor.path === "string"
+        ? ` (${anchor.path})`
+        : "";
+    return `decision ${p.decision_id} still in place${path}`;
   }
   return `${a.check_type}: ${JSON.stringify(p)}`;
 }
@@ -358,6 +368,7 @@ export default async function DecisionPage({
           <button name="approve" value="true" className={buttonClass("primary", true)}>
             Approve decision
           </button>
+          <RejectButton />
         </form>
       )}
 

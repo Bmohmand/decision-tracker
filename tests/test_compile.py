@@ -439,3 +439,30 @@ def test_the_real_runner_is_unavailable_without_the_binary(
             return sg.RunOutput(0, "{}")
 
     assert sg.available(Bare()) is True
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        POST_TIMEOUT,
+        # the single-pattern form, keys in another order
+        {
+            "pattern": "eval(...)",
+            "expect": "absent",
+            "globs": ["payments/**/*.py"],
+            "language": "python",
+        },
+    ],
+)
+def test_an_llm_semgrep_check_is_stored_like_a_human_pin(
+    scanned, monkeypatch: pytest.MonkeyPatch, raw: dict[str, Any]
+) -> None:
+    """#95 review: the same rule is stored in one form, whether `dt assume` pinned it or the
+    LLM proposed it."""
+    store, repo, pin = scanned
+    semgrep_says(monkeypatch)
+    _, human = cli.parse_check("semgrep:" + json.dumps(raw))
+    assert _params("semgrep", dict(raw)) == human
+    compile_all(store, repo, [pin], "demo", client=FakeClient({**SEMGREP, "params": raw}))
+    [a] = store.list_assumptions(pin.id)
+    assert a.check_params == human
