@@ -143,6 +143,10 @@ def parse(params: Mapping[str, Any]) -> SemgrepParams:
         raise ValueError(f"semgrep check: {where + ': ' if where else ''}{err['msg']}") from e
 
 
+# what the Action and dt read secrets from; never passed on to Semgrep (#113 review)
+SECRET_ENV = frozenset({"DATABASE_URL", "GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY"})
+
+
 def rule_id(assumption_id: int) -> str:
     return f"dt-a{assumption_id}"
 
@@ -323,8 +327,13 @@ class SubprocessRunner:
                 raise SemgrepUnavailable(
                     f"could not stage the files for semgrep ({type(e).__name__})"
                 ) from e
-            # no SEMGREP_* setting of the caller's (rules, excludes, tokens, URLs) reaches the run
-            env = {k: v for k, v in os.environ.items() if not k.upper().startswith("SEMGREP_")}
+            # no SEMGREP_* setting of the caller's (rules, excludes, tokens, URLs) reaches the run,
+            # and none of dt's secrets either: Semgrep needs neither the database nor a token
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if not k.upper().startswith("SEMGREP_") and k.upper() not in SECRET_ENV
+            }
             env |= {"SEMGREP_SEND_METRICS": "off", "SEMGREP_ENABLE_VERSION_CHECK": "0"}
             try:
                 # its own session, so a timeout can stop Semgrep's worker processes too

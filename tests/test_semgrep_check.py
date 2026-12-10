@@ -432,6 +432,8 @@ def test_subprocess_runner_stages_only_the_files_and_cleans_up(
     monkeypatch.setenv("DT_SEMGREP_BIN", "opengrep")
     for name in ("SEMGREP_RULES", "SEMGREP_EXCLUDE", "SEMGREP_APP_TOKEN", "SEMGREP_URL"):
         monkeypatch.setenv(name, "p/ci")
+    for name in ("DATABASE_URL", "GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(name, "secret")
     popen.stdout_text = output(("payments/client.py", 2)).stdout
     r = sg.evaluate(PRESENT, TREE, sg.SubprocessRunner(timeout=7))
     seen = popen.seen
@@ -462,6 +464,9 @@ def test_subprocess_runner_stages_only_the_files_and_cleans_up(
         "SEMGREP_SEND_METRICS": "off",
         "SEMGREP_ENABLE_VERSION_CHECK": "0",
     }
+    # the database URL and the tokens of the job never reach Semgrep (#113 review)
+    assert not sg.SECRET_ENV & {k.upper() for k in env}
+    assert env.get("PATH") == os.environ.get("PATH")  # the rest of the environment does
     assert not seen["target"].exists()
 
 

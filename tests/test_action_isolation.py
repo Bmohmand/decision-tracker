@@ -17,7 +17,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 # a python interpreter at the start of a command: `python`, `python3`, `"$venv/bin/python"`
-_PYTHON = re.compile(r'(?:^|[\s;&|(!])"?(?:[^\s"]*/)?python3?(?:\.\d+)?"?(?=\s)')
+_PYTHON = re.compile(r'(?:^|[\s;&|(!`\'"])"?(?:[^\s"\'`]*/)?python3?(?:\.\d+)?"?(?=\s)')
 
 
 def _steps() -> list[dict]:
@@ -44,6 +44,11 @@ def test_the_pattern_finds_the_known_calls() -> None:
     assert any("pip install" in line and "ACTION_PATH" in line for line in lines)
     assert any("counts.json" in line for line in lines)
     assert any("-m venv" in line for line in lines)
+
+
+def test_the_pattern_sees_python_in_backticks_and_quotes() -> None:
+    for line in ("x=`python -m pip`", "bash -c 'python -m pip'", 'sh -c "python -m pip"'):
+        assert _PYTHON.search(line), line
 
 
 def test_every_python_call_in_the_action_is_isolated() -> None:
