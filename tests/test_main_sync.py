@@ -424,3 +424,31 @@ def test_lines_added_above_the_pins_move_their_line_numbers(world) -> None:
     # nothing moved since: no second event
     assert main_sync.sync(store, work, REPO, "main", sender="NoahSabb").relined == []
     assert len([e for e in store.events(REPO) if e.type == "main.lines"]) == 1
+
+
+def test_a_moved_decision_keeps_its_anchor_check(world) -> None:
+    """#105: the check of a renamed file's decision was validated at an origin commit where
+    the new path didn't exist yet, so it was dropped. It now moves with the decision."""
+    work, store, pin = world
+    _git(work, "checkout", "-q", "main")
+    _git(work, "mv", "requirements.txt", "requirements-prod.txt")
+    _git(work, "commit", "-q", "-m", "Rename the requirements file")
+    main_sync.sync(store, work, REPO, git.resolve(work, "main"))
+    moved = _live_pin(store)
+    assert moved.path == "requirements-prod.txt"
+    assert moved.check is not None and moved.check.path == "requirements-prod.txt"
+    assert pin.check is not None and moved.check.params == pin.check.params
+    [ev] = [e for e in store.decision_events(moved.id) if e.type == "decision.moved"]
+    assert ev.payload["check"]["path"] == "requirements-prod.txt"
+
+    # a PR that loosens the pin on the new path is told it undoes the decision
+    _git(work, "checkout", "-q", "-b", "loosen", "main")
+    p = work / "requirements-prod.txt"
+    p.write_text(p.read_text().replace("urllib3<2", "urllib3<3"))
+    _git(work, "commit", "-qam", "Loosen urllib3")
+    report = pipeline.check_pr(work, store.list_decisions(REPO), "main", "loosen")
+    assert moved.id in {f.decision.id for f in report.broken}
+
+    # and a new edge to the moved decision is accepted
+    params = cli.resolve_decision_check(store, REPO, moved.id)
+    assert params["decision_id"] == moved.id

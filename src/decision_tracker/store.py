@@ -436,6 +436,12 @@ class Store:
             old, new = s.get(db.Decision, old_id), s.get(db.Decision, new_id)
             if old is None or new is None or old_id == new_id:
                 return False
+            # the new id's check was validated at the line's origin commit, where the new path
+            # didn't exist yet, so it was dropped (#105). Same line, same content: the old check
+            # holds with the path rewritten
+            check = new.anchor.get("check")
+            if check is None and old.anchor.get("check") is not None:
+                check = {**old.anchor["check"], "path": new.scope_path}
             s.add(
                 db.Event(
                     repo_id=old.repo_id,
@@ -448,10 +454,12 @@ class Store:
                         "to": new.scope_path,
                         "status": old.status,
                         "approved_by": old.approved_by,
+                        "check": check,
                     },
                 )
             )
             new.status, new.approved_by = old.status, old.approved_by
+            new.anchor = {**new.anchor, "check": check}
             for a in s.scalars(select(db.Assumption).where(db.Assumption.decision_id == old_id)):
                 a.decision_id = new_id
             for f in s.scalars(
