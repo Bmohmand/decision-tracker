@@ -465,7 +465,10 @@ def refresh(
         if github is not None and github.stopped:
             out.not_reached = len(todo) - n  # this one's lookups were cut short
             break
-        answered = github is None or github.unanswered == before
+        # every lookup answered, and the client could still have asked more: a decision that
+        # spent the last call of the budget may have skipped its review and issue comments
+        # (#117 review), so it is asked about again next run
+        answered = github is None or (github.unanswered == before and github.available)
         if answered:
             out.looked_up.append(d.id)
         if not fresh.reason:
