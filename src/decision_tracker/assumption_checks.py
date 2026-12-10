@@ -1,6 +1,7 @@
 """The four spec 01 check types (`dependency`, `pattern`, `config_value`, `symbol`) and spec
 03's `decision` ("decision B is still in place") as pure functions over a file tree at one
-commit. Plain code, no LLM, no git, no database.
+commit. Plain code, no LLM, no git, no database. The sixth, `semgrep` (spec 05), lives in
+`semgrep_check.py`; its subprocess is behind a runner Protocol.
 
 A check evaluates to true / false / unknown. Unknown never flags. Each check's `reads` (the
 paths it looks at) is derived from its type + params, never typed by hand; the staleness funnel
@@ -36,6 +37,7 @@ class CheckKind(StrEnum):
     CONFIG_VALUE = "config_value"
     SYMBOL = "symbol"
     DECISION = "decision"
+    SEMGREP = "semgrep"
 
 
 class Truth(StrEnum):
@@ -75,14 +77,25 @@ class MemoryTree:
 _DEP_FILES = ("requirements*.txt", "pyproject.toml", "setup.cfg")
 
 
+def _repo_relative(path: str) -> list[str] | None:
+    """The `/`-separated parts of `path` if it stays inside the repo, else None: not empty, not
+    absolute, no drive letter, no `.` or `..` part. `\\` counts as a separator. The one "inside
+    the repo" rule, shared by the `dependency` check's `file` and the `decision` anchor path."""
+    parts = path.replace("\\", "/").split("/")
+    if not path or parts[0] == "" or ":" in parts[0] or ".." in parts or "." in parts:
+        return None
+    return parts
+
+
 def is_manifest(path: str) -> bool:
     """A dependency manifest the `dependency` check can read, in any folder: its `file` param.
-    One literal repo-relative path: no `..`, no globs, no drive letter, no padded parts."""
-    parts = path.split("/")
+    One literal repo-relative path (`_repo_relative`), and stricter still: no globs, no `\\`
+    or `:` anywhere, no empty or padded parts."""
+    parts = _repo_relative(path)
     return (
-        not path.startswith("/")
+        parts is not None
         and not re.search(r"[*?\[\\:]", path)
-        and not any(p in ("", ".", "..") or p != p.strip() for p in parts)
+        and not any(p == "" or p != p.strip() for p in parts)
         and any(matches(g, parts[-1]) for g in _DEP_FILES)
     )
 
@@ -143,6 +156,10 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
         if not isinstance(params["decision_id"], str):
             raise ValueError("decision check's decision_id must be a string")
         _anchor(params)
+    elif kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        semgrep_check.parse(params)
     else:
         raise ValueError(f"no validation for check type {kind!r}")
 
@@ -168,6 +185,10 @@ def reads(kind: CheckKind, params: Mapping[str, Any]) -> list[str]:
             return [_anchor(params).path]
         except ValueError:
             return []
+    if kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        return semgrep_check.reads(params)
     raise ValueError(f"no reads for check type {kind!r}")
 
 
@@ -212,7 +233,30 @@ def evaluate(kind: CheckKind, params: Mapping[str, Any], tree: Tree) -> Result:
         return _symbol(params["file"], params["qualname"], tree)
     if kind is CheckKind.DECISION:
         return _decision(params, tree)
+    if kind is CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        return semgrep_check.evaluate(params, tree)
     raise ValueError(f"no evaluation for check type {kind!r}")
+
+
+def evaluate_many(
+    checks: Mapping[int, tuple[CheckKind, Mapping[str, Any]]], tree: Tree
+) -> dict[int, Result]:
+    """Several assumptions' checks (keyed by assumption id) at one tree. All the `semgrep` ones
+    share one Semgrep run (spec 05 §1.4); the other kinds are evaluated one by one."""
+    out: dict[int, Result] = {}
+    batch: dict[int, Mapping[str, Any]] = {}
+    for key, (kind, params) in checks.items():
+        if kind is CheckKind.SEMGREP:
+            batch[key] = params
+        else:
+            out[key] = evaluate(kind, params, tree)
+    if batch:
+        from decision_tracker import semgrep_check
+
+        out |= semgrep_check.evaluate_many(batch, tree)
+    return out
 
 
 # dependency ------------------------------------------------------------------
@@ -473,8 +517,7 @@ def _anchor(params: Mapping[str, Any]) -> Check:
         anchor = Check.model_validate(params.get("anchor"))
     except ValidationError as e:
         raise ValueError("decision check's anchor is not a stored anchor check") from e
-    parts = anchor.path.replace("\\", "/").split("/")
-    if not anchor.path or parts[0] == "" or ":" in parts[0] or ".." in parts:
+    if _repo_relative(anchor.path) is None:
         raise ValueError(f"decision check's anchor path {anchor.path!r} is not inside the repo")
     missing = [k for k in _ANCHOR_KEYS[anchor.type] if k not in anchor.params]
     if missing:

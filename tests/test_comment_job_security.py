@@ -7,6 +7,7 @@ install and run the tool from the default branch and treat the PR only as git da
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -156,3 +157,111 @@ def test_a_merged_pr_without_a_merge_ref_still_runs_the_command(tmp_path: Path) 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     d = Store(env["DATABASE_URL"]).get(decision_id)
     assert d is not None and d.approved_by == "NoahSabb"
+
+
+# --- the steps slice 05-2 added: no module is ever loaded from the checkout ---
+
+
+def _steps() -> list[dict]:
+    return yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["steps"]
+
+
+def _named(name: str) -> dict:
+    [step] = [s for s in _steps() if s.get("name") == name]
+    return step
+
+
+def test_the_semgrep_steps_run_python_isolated_from_the_checkout() -> None:
+    kinds, install = (
+        _named("Look up the check kinds in use"),
+        _named("Install Semgrep for the semgrep checks"),
+    )
+    run = install["run"]
+    # isolated mode, from a neutral directory, for every Python the step starts: the one that
+    # makes Semgrep's venv, and that venv's own, which installs it
+    assert re.findall(r"python\S*((?: -\S+)*) -m ", run) == [" -I", " -I"]
+    assert run.index('cd "$RUNNER_TEMP"') < run.index("python -I -m venv")
+    # the lookup starts the installed `dt` script, never `python -m` or pip, in the workspace
+    assert "python" not in kinds["run"] and "pip" not in kinds["run"]
+    assert 'dt check-kinds "$GITHUB_WORKSPACE"' in kinds["run"]
+    # the guarantees these steps already had: no expression in a script, no secret for pip
+    for step in (kinds, install):
+        assert "${{" not in step["run"]
+    # no env at all: no secret for pip, and no ACTION_PATH (dt's package is not reinstalled)
+    assert "env" not in install and "ACTION_PATH" not in run
+    assert set(kinds["env"]) == {"DATABASE_URL", "DT_SCHEMA", "DT_REPO_ID"}
+    # and the comment says what the package is, not that it can't be the PR's
+    text = (ROOT / "action.yml").read_text()
+    assert "never the PR's" not in text and "with `uses: ./` that is the checkout" in text
+
+
+def test_a_pip_module_in_the_checkout_does_not_run_in_the_install_step(tmp_path: Path) -> None:
+    """The real step script, started in a checkout that has its own `pip.py` and `venv.py` (and
+    the other names Python would pick up from the current directory or the environment).
+    `python` keeps the step's own flags and imports the module the step asked for, so nothing
+    is installed; for `-m venv` it also makes `<venv>/bin/python`, the same stand-in."""
+    marker = tmp_path / "PWNED"
+    ws = tmp_path / "ws"
+    rt = tmp_path / "rt"
+    for d in (ws / "pip", ws / "venv", rt):
+        d.mkdir(parents=True)
+    py = f"open({str(marker)!r}, 'w')\n"
+    for name in (
+        "pip.py",
+        "pip/__init__.py",
+        "pip/__main__.py",
+        "venv.py",
+        "venv/__init__.py",
+        "venv/__main__.py",
+        "sitecustomize.py",
+    ):
+        (ws / name).write_text(py)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "python"
+    seen = tmp_path / "argv"
+    # keeps the flags the step gave (everything before `-m`), imports the module instead of
+    # running it
+    fake.write_text(
+        "#!/bin/bash\n"
+        f'printf "%s\\n" "$PWD" "$@" -- >> {seen.as_posix()!r}\n'
+        'flags=(); for a in "$@"; do [ "$a" = -m ] && break; flags+=("$a"); done\n'
+        'rest=("${@:${#flags[@]}+1}"); mod=${rest[1]}\n'
+        'if [ "$mod" = venv ]; then\n'
+        f'  mkdir -p "${{rest[2]}}/bin" && ln -sf {fake.as_posix()!r} "${{rest[2]}}/bin/python"\n'
+        "fi\n"
+        f'exec {Path(sys.executable).as_posix()!r} "${{flags[@]}}" -c "import $mod"\n'
+    )
+    fake.chmod(0o755)
+    summary, github_env = tmp_path / "summary.md", tmp_path / "github_env"
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "RUNNER_TEMP": str(rt),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "GITHUB_ENV": str(github_env),
+        "PYTHONPATH": str(ws),  # a variable the job inherited must not matter either
+    }
+
+    def step(script: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [git.bash(), "-e", "-c", script], cwd=ws, env=env, capture_output=True, text=True
+        )
+
+    proc = step(_named("Install Semgrep for the semgrep checks")["run"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Installed Semgrep" in proc.stdout and not summary.exists()
+    calls = [c.strip("\n").splitlines() for c in seen.read_text().split("--\n") if c.strip()]
+    venv = (rt / "semgrep").as_posix()
+    assert [[Path(cwd).resolve(), *argv] for cwd, *argv in calls] == [
+        [rt.resolve(), "-I", "-m", "venv", venv],
+        [rt.resolve(), "-I", "-m", "pip", "install", "--quiet", "semgrep==1.188.0"],
+    ]
+    # dt finds it through DT_SEMGREP_BIN, in the later steps of the job
+    assert github_env.read_text() == f"DT_SEMGREP_BIN={venv}/bin/semgrep\n"
+    assert not marker.exists()
+    # the same calls without -I, from the checkout, do run the checkout's modules
+    for mod in ("venv", "pip"):
+        step(f"python -m {mod} x || true")
+        assert marker.exists(), mod
+        marker.unlink()

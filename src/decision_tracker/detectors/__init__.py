@@ -107,7 +107,8 @@ _SKIP = re.compile(
 
 
 # A module-wide skip: `pytestmark = pytest.mark.skip(...)` / `skipif(...)`, alone or in a list
-# (which may span lines, so the marks are matched until the brackets close).
+# (which may span lines, so the marks are matched until the brackets close). Out of scope:
+# marks spelled without the `pytest.` prefix (`from pytest import mark; mark.skip(...)`).
 _PYTESTMARK = re.compile(r"^pytestmark\b[^=]*=")
 _MARK_SKIP = re.compile(r"\bpytest\.mark\.skip(if)?\b")
 _PYTESTMARK_MAX_LINES = 50
@@ -193,7 +194,7 @@ def _spans(text: str) -> list[tuple[int, int, str, bool]]:
     return spans
 
 
-def _norm(path: str) -> str:
+def norm_path(path: str) -> str:
     """`./a/b.py` -> `a/b.py`, so a leading `./` never reads as a folder."""
     while path.startswith("./"):
         path = path[2:].lstrip("/")
@@ -207,7 +208,7 @@ def place(decision: Decision, text: str) -> Decision:
     below the root. Other code inside a function is function-level; everything else is
     file-level."""
     name = Path(decision.path).name
-    nested = "/" in _norm(decision.path)
+    nested = "/" in norm_path(decision.path)
     if decision.kind is DecisionKind.VERSION_PIN or name in {"pyproject.toml", "setup.cfg"}:
         decision.level = Level.MODULE if nested else Level.REPO
         return decision
@@ -313,7 +314,7 @@ _COMMENT_DETECTORS: set[Detector] = {detect_suppressions, detect_markers}
 
 
 def detect_text(path: str, text: str) -> list[Decision]:
-    path = _norm(path)
+    path = norm_path(path)
     views = _py_views(text) if path.endswith(".py") else None
     original = text.splitlines()
     by_line: dict[int, Decision] = {}

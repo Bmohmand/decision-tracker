@@ -240,11 +240,30 @@ def test_dependency_file_reads_only_that_manifest():
         "a /setup.cfg",
         "a/setup.cfg ",
         "C:/repo/requirements.txt",
+        "..\\requirements.txt",
+        "a\\requirements.txt",
     ],
 )
 def test_dependency_file_must_be_a_manifest_inside_the_repo(file):
     with pytest.raises(ValueError, match="file must be"):
         validate(DEP, {"package": "botocore", "specifier": "<1.31", "file": file})
+
+
+def test_one_inside_the_repo_rule_for_manifests_and_anchors():
+    # `is_manifest` and the `decision` anchor share `_repo_relative`: what it rejects, both reject
+    from decision_tracker.assumption_checks import _repo_relative, is_manifest
+
+    for path in (
+        "",
+        "/x/setup.cfg",
+        "C:/setup.cfg",
+        "../setup.cfg",
+        "a/./setup.cfg",
+        "a\\..\\setup.cfg",
+    ):
+        assert _repo_relative(path) is None and not is_manifest(path)
+    assert _repo_relative("a\\b/setup.cfg") == ["a", "b", "setup.cfg"]
+    assert _repo_relative("a/setup.cfg") == ["a", "setup.cfg"] and is_manifest("a/setup.cfg")
 
 
 def test_dependency_file_accepts_known_manifests():

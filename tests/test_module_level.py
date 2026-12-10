@@ -92,7 +92,12 @@ def test_api_and_mcp_lookups_include_module_level(work: Path, tmp_path: Path, mo
     monkeypatch.setenv("DT_REPO_ID", REPO)
     try:
         c = TestClient(api.app)
-        for path, expected in (("services/api/x.py", True), ("web/app.ts", False)):
+        for path, expected in (
+            ("services/api/x.py", True),
+            ("./services/api/x.py", True),  # spelled with ./ or Windows separators by an agent
+            ("services\\api\\x.py", True),
+            ("web/app.ts", False),
+        ):
             over_http = c.get("/decisions", params={"repo": REPO, "path": path}).json()
             for snippets in (
                 {d["snippet"] for d in over_http},

@@ -7,6 +7,10 @@ give "botocore is below 1.31" with the check `dependency: botocore <1.31`, witho
 Spec 01, the LLM path:
 - The model returns JSON (statement, check_type, params, confidence). All of it is validated by
   Pydantic, params with one strict model per check kind, then by `assumption_checks.validate`.
+  A `semgrep` check (spec 05) uses the model from `semgrep_check.py`: same allowlist and caps
+  as every other way to pin one. Where Semgrep is not installed the prompt does not offer the
+  kind at all (it is then the prompt from before spec 05), so the model proposes a `pattern`
+  check it can be held to instead of a `semgrep` one that could only be unknown.
 - A check is kept only if it is **true at the decision's origin commit**. Otherwise the
   assumption is stored prose-only (no check, never flagged).
 - Saved as provenance `llm`, status `pending`, no approver. A pending assumption never flags
@@ -53,7 +57,7 @@ from pydantic import (
 )
 
 from decision_tracker import assumption_checks as ac
-from decision_tracker import git
+from decision_tracker import git, semgrep_check
 from decision_tracker.cli import resolve_decision_check
 from decision_tracker.models import Assumption, Decision, Level
 from decision_tracker.store import Store
@@ -76,7 +80,9 @@ class Compiled(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
     statement: str | None = Field(default=None, max_length=200)
-    check_type: Literal["dependency", "pattern", "config_value", "symbol", "decision"] | None = None
+    check_type: (
+        Literal["dependency", "pattern", "config_value", "symbol", "decision", "semgrep"] | None
+    ) = None
     params: dict[str, Any] | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
@@ -122,12 +128,13 @@ class DecisionParams(_Strict):
         return v
 
 
-_PARAMS: dict[str, type[_Strict]] = {
+_PARAMS: dict[str, type[BaseModel]] = {
     "dependency": DependencyParams,
     "pattern": PatternParams,
     "config_value": ConfigValueParams,
     "symbol": SymbolParams,
     "decision": DecisionParams,
+    "semgrep": semgrep_check.SemgrepParams,
 }
 # a group with a quantifier inside, quantified again: (a+)+, (a*)*, (a|b+){2,}
 _NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*}][^)]*\)\s*[+*{]")
@@ -137,13 +144,18 @@ def _params(kind: str, raw: dict[str, Any], candidates: Collection[str] = ()) ->
     """The model's params for `kind`, or ValueError. Strict types, so a list or a number where a
     string belongs is rejected here instead of crashing a check later. For `decision` only the
     id comes back (one of `candidates`); the caller resolves it against the store."""
-    try:
-        model = _PARAMS[kind].model_validate(raw, context={"candidates": candidates})
-    except ValidationError as e:
-        raise ValueError(e.errors()[0]["msg"]) from e
-    params = model.model_dump()
-    if kind == "decision":
-        return params
+    if kind == "semgrep":
+        # exactly the form a human pin is stored in (cli.parse_check), so one rule is never
+        # stored two ways: by alias (`pattern-not`), without the unused pattern forms
+        params = semgrep_check.parse(raw).model_dump(by_alias=True, exclude_none=True)
+    else:
+        try:
+            model = _PARAMS[kind].model_validate(raw, context={"candidates": candidates})
+        except ValidationError as e:
+            raise ValueError(e.errors()[0]["msg"]) from e
+        params = model.model_dump(by_alias=True, exclude_none=True)
+        if kind == "decision":
+            return params
     if kind == "pattern":
         if _NESTED_QUANTIFIER.search(params["regex"]):
             raise ValueError("regex has a nested quantifier (could backtrack forever)")
@@ -188,7 +200,7 @@ version range of a package must satisfy, e.g. {{"package": "botocore", "specifie
 regex with no nested quantifiers
 - config_value: params {{"file": str, "name": str, "value": str}}, a NAME = value assignment
 - symbol: params {{"file": str, "qualname": str}}, a function or class that must exist
-{decision_type}
+{decision_type}{semgrep}
 Prefer an assumption about something OTHER than the decision's own line: the line changing is \
 already caught separately. If the evidence doesn't say why, return statement null.
 
@@ -268,6 +280,18 @@ def _candidate_line(o: Decision) -> str:
     )
 
 
+# goes into the prompt only where Semgrep can run; `{semgrep}` is empty otherwise
+_SEMGREP_PROMPT = """- semgrep: params {"language": "python" | "javascript" | "typescript" | "go" \
+| "java" | "yaml" | "json" | "generic", "globs": [str], "expect": "present" | "absent"} plus \
+exactly one of "pattern": str, "patterns": [up to 8 objects with one key each: "pattern", \
+"pattern-not", "pattern-inside" or "pattern-not-inside"], "pattern-either": [str]. No other \
+keys. "Every X does Y" is "absent" with patterns [{"pattern": X}, {"pattern-not": X with Y}]
+
+Use semgrep for facts about calls, decorators, arguments and imports; use pattern for plain \
+text; use dependency for versions.
+"""
+
+
 def _context(repo: Path, d: Decision) -> tuple[str, str, str]:
     """Commit message, ~20 lines around the decision, dependency files: all at the origin. The
     decision's line number is today's; at the origin the line may sit elsewhere, so find the
@@ -315,6 +339,7 @@ def compile_one(
     listed = "\n".join(_candidate_line(o) for o in candidates)
     prompt = _PROMPT.format(
         tag=f"data-{secrets.token_hex(6)}",
+        semgrep=_SEMGREP_PROMPT if semgrep_check.available() else "",
         path=d.path,
         kind=d.kind.value,
         snippet=d.snippet,
@@ -379,6 +404,8 @@ def compile_one(
                 else:
                     # spec 01: must hold where the decision was made, or it's prose only
                     note = f"prose only: the check is {r.value.value} at the origin commit"
+                    if candidate is ac.CheckKind.SEMGREP and not semgrep_check.available():
+                        note += " (Semgrep is not installed, so it could not be checked)"
     elif got.check_type:
         note = f"prose only: confidence {got.confidence:.2f} is too low for a check"
 

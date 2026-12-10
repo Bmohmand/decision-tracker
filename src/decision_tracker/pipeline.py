@@ -11,7 +11,7 @@ from typing import Any
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import checks, git, reasons
-from decision_tracker.detectors import detect_repo, detect_text
+from decision_tracker.detectors import detect_repo, detect_text, norm_path
 from decision_tracker.models import (
     Assumption,
     Decision,
@@ -39,10 +39,19 @@ def scan(repo: Path) -> list[Decision]:
 # --- decision tree ----------------------------------------------------------
 
 
+def query_path(path: str) -> str:
+    """A file path as a caller (API, MCP agent) spelled it, in the form the scan stores:
+    `./a/b.py` and `a\\b.py` (Windows) both become `a/b.py`. Scanned paths come from git and
+    never need the backslash step, so this is for lookups only."""
+    return norm_path(path.replace("\\", "/"))
+
+
 def applies_to(d: Decision, path: str) -> bool:
     """Does `d` apply to the file at `path`? Its own file always; repo-level ones everywhere;
     module-level ones anywhere under their folder, `dirname(d.path)` (spec 03 section 5).
-    The one rule behind `in_scope`, `GET /decisions?path=` and MCP `get_decisions`."""
+    The one rule behind `in_scope`, `GET /decisions?path=` and MCP `get_decisions`.
+    `path` goes through `query_path` first, so `./x` or `a\\b` can't drop module-level pins."""
+    path = query_path(path)
     if d.level is Level.REPO or d.path == path:
         return True
     return d.level is Level.MODULE and path.startswith(posixpath.dirname(d.path) + "/")
@@ -145,32 +154,51 @@ def stale_assumptions(
     """Staleness funnel (spec 01): approved assumptions whose `reads` meet the diff, evaluated
     at base and at the merge commit. Only true -> false flags; false at base is already stale,
     unknown on either side is nothing. Pending assumptions never flag."""
+    return funnel(repo, known, assumptions, changed, base, merge)[0]
+
+
+def funnel(
+    repo: Path,
+    known: list[Decision],
+    assumptions: list[Assumption],
+    changed: list[str],
+    base: str,
+    merge: str,
+) -> tuple[list[StaleFlag], list[int]]:
+    """The staleness funnel, plus the ids of the assumptions it could not judge (unknown at
+    base or at the merge commit): a flag one of those raised earlier must stay as it is. Each
+    tree is evaluated in one batch, so all the semgrep checks share one run per tree."""
     by_id = {d.id: d for d in known}
-    base_tree, merge_tree = git.GitTree(repo, base), git.GitTree(repo, merge)
-    out: list[StaleFlag] = []
+    picked: dict[int, tuple[Decision, Assumption, ac.CheckKind, dict[str, Any]]] = {}
     for a in assumptions:
         d = by_id.get(a.decision_id)
         if d is None or a.status != "approved" or not a.check_type or a.check_params is None:
             continue
         kind = ac.CheckKind(a.check_type)
-        if not ac.touches(a.reads or ac.reads(kind, a.check_params), changed):
-            continue
-        before = ac.evaluate(kind, a.check_params, base_tree)
-        if before.value is not ac.Truth.TRUE:
-            continue
-        after = ac.evaluate(kind, a.check_params, merge_tree)
-        if after.value is ac.Truth.FALSE:
-            out.append(
-                StaleFlag(
-                    decision=d,
-                    assumption=a,
-                    before=before.detail,
-                    after=after.detail,
-                    depends_on=by_id.get(edge_target(a) or ""),
-                    dependents=[o for _, o in dependents(d.id, by_id, assumptions)],
-                )
-            )
-    return out
+        if ac.touches(a.reads or ac.reads(kind, a.check_params), changed):
+            picked[a.id] = (d, a, kind, a.check_params)
+    before = ac.evaluate_many(
+        {i: (kind, params) for i, (_, _, kind, params) in picked.items()},
+        git.GitTree(repo, base),
+    )
+    held = [i for i in picked if before[i].value is ac.Truth.TRUE]
+    after = ac.evaluate_many(
+        {i: (picked[i][2], picked[i][3]) for i in held}, git.GitTree(repo, merge)
+    )
+    stale = [
+        StaleFlag(
+            decision=picked[i][0],
+            assumption=picked[i][1],
+            before=before[i].detail,
+            after=after[i].detail,
+            depends_on=by_id.get(edge_target(picked[i][1]) or ""),
+            dependents=[o for _, o in dependents(picked[i][0].id, by_id, assumptions)],
+        )
+        for i in held
+        if after[i].value is ac.Truth.FALSE
+    ]
+    results = [*before.items(), *after.items()]
+    return stale, sorted({i for i, r in results if r.value is ac.Truth.UNKNOWN})
 
 
 def check_pr(
@@ -230,7 +258,7 @@ def _report(
             if d.id not in known_ids:
                 new.append(d)
 
-    stale = stale_assumptions(repo, known, assumptions, changed, base, merge)
+    stale, unknown = funnel(repo, known, assumptions, changed, base, merge)
     scoped_ids = {d.id for d in scoped}
     to_approve = [
         a
@@ -248,6 +276,7 @@ def _report(
         stale=stale,
         new_decisions=new,
         to_approve=to_approve,
+        unknown=unknown,
     )
 
 

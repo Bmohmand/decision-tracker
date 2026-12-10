@@ -1,5 +1,6 @@
 """LLM assumption compiler (#40), with a recorded fake client: no network in CI."""
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -8,8 +9,9 @@ from typing import Any
 import pytest
 
 from decision_tracker import cli, pipeline
+from decision_tracker import semgrep_check as sg
 from decision_tracker.assumptions import compile as compile_mod
-from decision_tracker.assumptions.compile import compile_all
+from decision_tracker.assumptions.compile import _params, compile_all
 from decision_tracker.models import Check, CheckType, Decision, DecisionKind, Level
 from decision_tracker.store import Store
 
@@ -294,11 +296,30 @@ def test_a_proposed_edge_is_pending_with_the_snapshot_from_the_store(scanned) ->
     )
     assert pin.id not in prompt.split("Other decisions in this repository")[1]
     assert "prefer dependency over decision" in prompt
-    # the same edge proposed again is refused by the resolver (already pinned)
+    # proposed again while the first is pending: allowed, since only an approved edge blocks a
+    # re-pin (fbc8e97: a proposal on an abandoned branch must not lock the human path out)
     again = compile_mod.compile_one(
         store, repo, pin, FakeClient(_edge(b.id)), "demo", store.list_decisions("demo")
     )
-    assert again.status == "prose" and "already relies on" in again.note
+    assert again.status == "check"
+    # once the edge is approved (here: pinned by a human), the same proposal is refused
+    store.add_assumption(
+        pin.id,
+        a.statement,
+        check_type="decision",
+        check_params=a.check_params,
+        reads=a.reads,
+        provenance="human",
+        status="approved",
+        actor_login="Bmohmand",
+        commit=None,
+        value=None,
+        detail=None,
+    )
+    third = compile_mod.compile_one(
+        store, repo, pin, FakeClient(_edge(b.id)), "demo", store.list_decisions("demo")
+    )
+    assert third.status == "prose" and "already relies on" in third.note
 
 
 def test_an_id_outside_the_candidates_is_refused(scanned) -> None:
@@ -382,8 +403,11 @@ def test_candidates_are_nearest_first_and_capped_at_30() -> None:
     assert "\n" not in shown and len(shown.split(" · ")[3]) == compile_mod.CANDIDATE_SNIPPET_MAX
 
 
-def test_without_other_decisions_the_prompt_has_no_candidates(scanned) -> None:
+def test_without_other_decisions_the_prompt_has_no_candidates(
+    scanned, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store, repo, pin = scanned
+    semgrep_says(monkeypatch, missing=True)  # and no semgrep block: the bare check list
     client = FakeClient(_edge("0123456789ab"), BOTOCORE)
     alone = compile_mod.compile_one(store, repo, pin, client, "demo", [pin])
     assert alone.status == "prose" and "not one of the listed candidates" in alone.note
@@ -406,3 +430,219 @@ def test_a_candidate_is_one_line_whatever_its_fields_hold() -> None:
     long = _d("svc/" + "d/" * 300 + "a.py", 3)
     path = compile_mod._candidate_line(long).split(" · ")[2]
     assert path == long.path[: compile_mod.CANDIDATE_PATH_MAX] + ":3"
+
+
+# ---------------------------------------------------------------- semgrep checks (spec 05, 05-4)
+
+# at the pin's origin commit payments/client.py has one requests.post, with a timeout
+POST_TIMEOUT: dict[str, Any] = {
+    "language": "python",
+    "globs": ["payments/**/*.py"],
+    "expect": "absent",
+    "patterns": [
+        {"pattern": "requests.post(...)"},
+        {"pattern-not": "requests.post(..., timeout=$T, ...)"},
+    ],
+}
+SEMGREP = {
+    "statement": "every payments POST has a timeout",
+    "check_type": "semgrep",
+    "params": POST_TIMEOUT,
+    "confidence": 0.9,
+}
+
+
+def semgrep_says(monkeypatch: pytest.MonkeyPatch, *hits: int, missing: bool = False):
+    """Install the fake runner: a clean run over payments/client.py with a match per line."""
+    results = [
+        {"check_id": sg.RULE_ID, "path": "payments/client.py", "start": {"line": n}} for n in hits
+    ]
+    doc = {"results": results, "errors": [], "paths": {"scanned": ["payments/client.py"]}}
+    out = sg.SemgrepUnavailable("semgrep is not installed") if missing else None
+    runner = sg.FakeRunner(out or sg.RunOutput(0, json.dumps(doc)))
+    monkeypatch.setattr(sg, "runner", runner)
+    return runner
+
+
+def test_a_semgrep_check_true_at_origin_is_kept(scanned, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, repo, pin = scanned
+    runner = semgrep_says(monkeypatch)
+    [out] = compile_all(store, repo, [pin], "demo", client=FakeClient(SEMGREP))
+    assert (out.status, out.origin_value) == ("check", "true")
+    [a] = store.list_assumptions(pin.id)
+    assert (a.provenance, a.status, a.approved_by) == ("llm", "pending", None)
+    assert (a.check_type, a.check_params) == ("semgrep", POST_TIMEOUT)  # hyphens survive the store
+    assert (a.reads, a.value, a.commit) == (["payments/**/*.py"], "true", pin.commit)
+    [(rule, files)] = runner.calls
+    assert list(files) == ["payments/client.py"]  # the origin commit's files
+    assert rule["rules"][0]["patterns"] == POST_TIMEOUT["patterns"]
+
+
+@pytest.mark.parametrize(
+    ("hits", "missing", "value"), [((7,), False, "false"), ((), True, "unknown")]
+)
+def test_a_semgrep_check_not_true_at_origin_is_kept_as_prose(
+    scanned, monkeypatch: pytest.MonkeyPatch, hits, missing, value
+) -> None:
+    store, repo, pin = scanned
+    semgrep_says(monkeypatch, *hits, missing=missing)
+    [out] = compile_all(store, repo, [pin], "demo", client=FakeClient(SEMGREP))
+    assert (out.status, out.origin_value, out.proposed_check) == ("prose", value, True)
+    assert out.note.startswith(f"prose only: the check is {value} at the origin commit")
+    assert ("Semgrep is not installed" in out.note) is missing
+    [a] = store.list_assumptions(pin.id)
+    assert (a.statement, a.check_type, a.check_params, a.value) == (
+        "every payments POST has a timeout",
+        None,
+        None,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {**POST_TIMEOUT, "pattern-regex": "requests\\.post"},
+        {**POST_TIMEOUT, "metavariable-regex": {"metavariable": "$T", "regex": ".*"}},
+        {**POST_TIMEOUT, "fix": "pass"},
+        {**POST_TIMEOUT, "config": "p/python"},  # a registry id
+        {**POST_TIMEOUT, "config": "https://semgrep.dev/c/p/python"},
+        {**POST_TIMEOUT, "patterns": [{"pattern": "f(...)"}] * 9},  # too many clauses
+        {**POST_TIMEOUT, "patterns": [{"pattern": "f(...)", "pattern-not": "g(...)"}]},
+        {**POST_TIMEOUT, "patterns": [{"pattern_not": "f(...)"}]},  # only the alias is a key
+        {**POST_TIMEOUT, "patterns": [{"pattern": "x" * 401}]},
+        {**POST_TIMEOUT, "globs": ["**/**/*.py"]},
+        {**POST_TIMEOUT, "globs": ["a.py"] * 6},
+        {**POST_TIMEOUT, "language": "ruby"},
+        {**POST_TIMEOUT, "pattern": "requests.post(...)"},  # two pattern forms at once
+    ],
+)
+def test_invalid_semgrep_params_are_kept_as_prose(
+    scanned, monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]
+) -> None:
+    store, repo, pin = scanned
+    runner = semgrep_says(monkeypatch)
+    answer = {**SEMGREP, "params": params}
+    [out] = compile_all(store, repo, [pin], "demo", client=FakeClient(answer))
+    assert (out.status, out.proposed_check) == ("prose", False)
+    assert "the proposed check is malformed" in out.note
+    [a] = store.list_assumptions(pin.id)
+    assert a.check_type is None and a.check_params is None
+    assert runner.calls == []  # Semgrep never sees a rule the model made up
+
+
+def test_semgrep_params_keep_every_hyphenated_key() -> None:
+    aliased = {
+        f.alias
+        for model in (sg.SemgrepParams, sg.Clause)
+        for f in model.model_fields.values()
+        if f.alias
+    }
+    assert aliased == {"pattern-not", "pattern-inside", "pattern-not-inside", "pattern-either"}
+    base = {"language": "python", "globs": ["src/*.py"], "expect": "present"}
+    clauses = [{"pattern": "f(...)"}] + [
+        {key: "g(...)"} for key in sorted(aliased - {"pattern-either"})
+    ]
+    for raw in (
+        {**base, "patterns": clauses},
+        {**base, "pattern-either": ["f(...)", "g(...)"]},
+        {**base, "pattern": "f(...)"},
+    ):
+        assert _params("semgrep", raw) == raw
+
+
+def test_other_kinds_are_stored_as_before() -> None:
+    assert _params("pattern", {"regex": "x", "globs": ["*.py"]}) == {
+        "regex": "x",
+        "globs": ["*.py"],
+        "expect": "present",
+    }
+    assert _params("symbol", {"file": "a.py", "qualname": "f"}) == {"file": "a.py", "qualname": "f"}
+
+
+def test_the_prompt_says_when_to_use_semgrep(scanned, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, repo, pin = scanned
+    semgrep_says(monkeypatch)
+    client = FakeClient(BOTOCORE)
+    compile_all(store, repo, [pin], "demo", client=client)
+    rules, data = client.prompts[0].split("\n<data-", 1)
+    assert (
+        "Use semgrep for facts about calls, decorators, arguments and imports; use pattern for "
+        "plain text; use dependency for versions." in rules
+    )
+    assert (
+        '"pattern-not-inside"' in rules and '[{"pattern": X}, {"pattern-not": X with Y}]' in rules
+    )
+    assert "{{" not in rules and "}}" not in rules
+
+
+# sha256 of the instructions (all text before the data block, tag replaced by TAG) as they were
+# before the compiler knew about semgrep (commit dc44f84)
+PROMPT_BEFORE_SEMGREP = "e068236457310b369a0cb1ca5d562e72f0199fca649f2f40e02cb953c064f32d"
+
+
+def test_without_semgrep_the_prompt_is_the_one_from_before(
+    scanned, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, repo, pin = scanned
+    semgrep_says(monkeypatch, missing=True)
+    client = FakeClient(BOTOCORE)
+    # without a repo id no other decisions are listed (spec 03's `decision` block, #85), so
+    # this is the prompt from before semgrep and edges
+    out = compile_mod.compile_one(store, repo, pin, client)
+    assert out.status == "check"  # the model was offered, and gave, a kind that can be checked
+    prompt = re.sub(r"data-[0-9a-f]{12}", "TAG", client.prompts[0])
+    assert "semgrep" not in prompt
+    rules = prompt.split("\n<TAG>\n")[0]
+    assert hashlib.sha256(rules.encode()).hexdigest() == PROMPT_BEFORE_SEMGREP
+
+    # the same instructions with Semgrep there: only the semgrep block is added
+    semgrep_says(monkeypatch)
+    [other] = [d for d in store.list_decisions("demo") if d.reason and d.id != pin.id][:1]
+    compile_mod.compile_one(store, repo, other, client)
+    with_block = re.sub(r"data-[0-9a-f]{12}", "TAG", client.prompts[1]).split("\n<TAG>\n")[0]
+    start = with_block.index("- semgrep: params")
+    end = with_block.index("Prefer an assumption")
+    assert with_block[:start] + "\n" + with_block[end:] == rules
+
+
+def test_the_real_runner_is_unavailable_without_the_binary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DT_SEMGREP_BIN", "no-such-semgrep-binary")
+    assert sg.available(sg.SubprocessRunner()) is False
+    monkeypatch.setattr(sg.shutil, "which", lambda name: f"/opt/bin/{name}")
+    assert sg.available(sg.SubprocessRunner()) is True
+
+    class Bare:  # a runner that cannot say is asked to run
+        def run(self, rule: Any, files: Any) -> sg.RunOutput:
+            return sg.RunOutput(0, "{}")
+
+    assert sg.available(Bare()) is True
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        POST_TIMEOUT,
+        # the single-pattern form, keys in another order
+        {
+            "pattern": "eval(...)",
+            "expect": "absent",
+            "globs": ["payments/**/*.py"],
+            "language": "python",
+        },
+    ],
+)
+def test_an_llm_semgrep_check_is_stored_like_a_human_pin(
+    scanned, monkeypatch: pytest.MonkeyPatch, raw: dict[str, Any]
+) -> None:
+    """#95 review: the same rule is stored in one form, whether `dt assume` pinned it or the
+    LLM proposed it."""
+    store, repo, pin = scanned
+    semgrep_says(monkeypatch)
+    _, human = cli.parse_check("semgrep:" + json.dumps(raw))
+    assert _params("semgrep", dict(raw)) == human
+    compile_all(store, repo, [pin], "demo", client=FakeClient({**SEMGREP, "params": raw}))
+    [a] = store.list_assumptions(pin.id)
+    assert a.check_params == human

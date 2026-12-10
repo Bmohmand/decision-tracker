@@ -66,8 +66,8 @@ def _brief(d: Decision) -> dict[str, Any]:
 @mcp.tool
 def get_decisions(path: str) -> list[dict[str, Any]]:
     """Decisions that apply to a file: ones in that file, module-level ones for its folder
-    and repo-level ones. Call this
-    before editing a file so you know which choices were deliberate."""
+    and repo-level ones. Call this before editing a file so you know which choices were
+    deliberate."""
     out = []
     for d in _known():
         if pipeline.applies_to(d, path):
@@ -139,9 +139,16 @@ def propose_assumption(
 
     `check` is `dependency:<requirement>` (add `@<path>` for a subfolder manifest, e.g.
     `dependency:httpx<0.28@services/api/requirements.txt`), `decision:<id>` when this decision
-    relies on another one staying in place (an id from `get_decisions`), or
-    `<type>:{json params}` for the types pattern, config_value and symbol. Leave it out for a
+    relies on another one staying in place (an id from `get_decisions`), or `<type>:{json
+    params}` for the types pattern, config_value, symbol and semgrep. Leave it out for a
     prose-only assumption (kept, never flagged).
+
+    Use semgrep for a fact about code structure (a call, a decorator, an argument, an import):
+    `semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent",
+    "patterns": [{"pattern": "requests.get(...)"}, {"pattern-not": "requests.get(...,
+    timeout=$T, ...)"}]}`. Give exactly one of `pattern`, `patterns` (entries keyed `pattern`,
+    `pattern-not`, `pattern-inside`, `pattern-not-inside`) or `pattern-either`; any other key
+    is refused. Without Semgrep installed the check is unknown, and it is refused too.
 
     The proposal is saved as pending on the current branch, and pending never flags. It starts
     to count only after a human approves it and a push to main finds it true there (spec 01).

@@ -54,7 +54,28 @@ def add_api_service(demo: Path) -> None:
             raise RuntimeError(f"git {' '.join(args)} failed:\n{proc.stderr}")
 
 
-def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str | None = None) -> Store:
+# an agent's semgrep proposal (spec 05): "no payments GET without a timeout", as `patterns` with a
+# `pattern-not`. With --e2e a second one carries markup in a pattern, which the dashboard must
+# show as text
+TIMEOUT_CHECK = (
+    'semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent", '
+    '"patterns": [{"pattern": "requests.get(...)"}, '
+    '{"pattern-not": "requests.get(..., timeout=$T, ...)"}]}'
+)
+MARKUP_CHECK = (
+    'semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent", '
+    '"patterns": [{"pattern": "render(\\"<img src=x>\\")"}, '
+    '{"pattern-not-inside": "def test_$F(...): ..."}]}'
+)
+
+
+def seed(
+    db_url: str,
+    demo: Path,
+    repo: str = "acme/payments",
+    bash: str | None = None,
+    e2e: bool = False,
+) -> Store:
     script = (ROOT / "scripts" / "make_demo_repo.sh").as_posix()
     proc = subprocess.run(
         [bash or git.bash(), script, demo.as_posix()], capture_output=True, text=True
@@ -150,6 +171,27 @@ def seed(db_url: str, demo: Path, repo: str = "acme/payments", bash: str | None 
             demo, store.list_decisions(repo), "main", branch, store.list_assumptions()
         )
         store.record_flags(repo, number, report, pr_title=title)
+
+    # after the PR checks, so the flags above stay the demo story; pending never flags anyway
+    [retry] = [d for d in store.list_decisions(repo) if d.snippet.startswith("RETRY_TIMEOUT_S")]
+    proposals = [("payments GETs always pass a timeout", TIMEOUT_CHECK)]
+    if e2e:
+        proposals.append(("nothing renders <img src=x>", MARKUP_CHECK))
+    for statement, check in proposals:
+        kind, params = parse_check(check)
+        store.add_assumption(
+            retry.id,
+            statement,
+            check_type=kind.value,
+            check_params=params,
+            reads=ac.reads(kind, params),
+            provenance="agent",
+            status="pending",
+            actor_login=None,
+            commit=None,
+            value=None,
+            detail=None,
+        )
     return store
 
 
@@ -183,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
         choices=[n for n, _, _ in PRS],
         help="don't reseed: merge this demo PR into main and run the push sync on the existing db",
     )
+    p.add_argument(
+        "--e2e", action="store_true", help="also seed the data only the Playwright tests need"
+    )
     args = p.parse_args(argv)
     db = Path(args.db)
     if args.merge_pr is not None:
@@ -193,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     db.parent.mkdir(parents=True, exist_ok=True)
     db.unlink(missing_ok=True)
-    store = seed(f"sqlite:///{db.as_posix()}", Path(args.demo), args.repo)
+    store = seed(f"sqlite:///{db.as_posix()}", Path(args.demo), args.repo, e2e=args.e2e)
     flags = store.list_flags(args.repo)
     print(
         f"seeded {args.repo}: {len(store.list_decisions(args.repo))} decisions, "

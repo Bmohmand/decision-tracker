@@ -231,6 +231,7 @@ def list_decisions(
         ds = [d for d in ds if d.status == status]
     if path is None:
         return ds
+    path = pipeline.query_path(path)
     return [
         d
         for d in ds
