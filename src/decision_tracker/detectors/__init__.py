@@ -106,10 +106,30 @@ _SKIP = re.compile(
 )
 
 
+# A module-wide skip: `pytestmark = pytest.mark.skip(...)` / `skipif(...)`, alone or in a list
+# (which may span lines, so the marks are matched until the brackets close). Out of scope:
+# marks spelled without the `pytest.` prefix (`from pytest import mark; mark.skip(...)`).
+_PYTESTMARK = re.compile(r"^pytestmark\b[^=]*=")
+_MARK_SKIP = re.compile(r"\bpytest\.mark\.skip(if)?\b")
+_PYTESTMARK_MAX_LINES = 50
+
+
 def detect_skipped_tests(path: str, text: str) -> Iterator[Decision]:
+    # `left` > 0 while inside a `pytestmark = [...]` that is still open. It is bounded three
+    # ways, so a bracket the counter misreads can't leave it on: brackets are counted without
+    # trailing comments, a new statement at column 0 ends it, and so do 50 lines.
+    left, depth = 0, 0
     for i, line in enumerate(text.splitlines(), 1):
-        if _SKIP.search(line):
+        if path.endswith(".py") and _PYTESTMARK.match(line):
+            left, depth = _PYTESTMARK_MAX_LINES, 0
+        elif left and line[:1] not in ("", " ", "\t", ")", "]", "}", "#"):
+            left = 0
+        if _SKIP.search(line) or (left and _MARK_SKIP.search(line.split("#", 1)[0])):
             yield _mk(DecisionKind.SKIPPED_TEST, path, i, line)
+        if left:
+            code = line.split("#", 1)[0]
+            depth += sum(code.count(c) for c in "([{") - sum(code.count(c) for c in ")]}")
+            left = left - 1 if depth > 0 else 0
 
 
 # --- marker comments --------------------------------------------------------
@@ -151,45 +171,66 @@ ALL_DETECTORS: list[Detector] = [
 # --- placement in the decision tree ----------------------------------------
 
 
-def _function_spans(text: str) -> list[tuple[int, int, str]]:
-    """(start, end, qualified name) for every Python function. Stand-in for tree-sitter."""
+def _spans(text: str) -> list[tuple[int, int, str, bool]]:
+    """(start, end, qualified name, is a class) for every Python function and class.
+    Stand-in for tree-sitter."""
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return []
-    spans: list[tuple[int, int, str]] = []
+    spans: list[tuple[int, int, str, bool]] = []
 
     def walk(node: ast.AST, prefix: str) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
                 qual = f"{prefix}{child.name}"
-                if not isinstance(child, ast.ClassDef):
-                    # include decorators, so a @pytest.mark.skip belongs to its test
-                    start = min([child.lineno] + [d.lineno for d in child.decorator_list])
-                    spans.append((start, child.end_lineno or child.lineno, qual))
+                # include decorators, so a @pytest.mark.skip belongs to its test
+                start = min([child.lineno] + [d.lineno for d in child.decorator_list])
+                end = child.end_lineno or child.lineno
+                spans.append((start, end, qual, isinstance(child, ast.ClassDef)))
                 walk(child, qual + ".")
 
     walk(tree, "")
     return spans
 
 
+def norm_path(path: str) -> str:
+    """`./a/b.py` -> `a/b.py`, so a leading `./` never reads as a folder."""
+    while path.startswith("./"):
+        path = path[2:].lstrip("/")
+    return path
+
+
 def place(decision: Decision, text: str) -> Decision:
-    """Set symbol + level. Dependency manifests are repo-level; code inside a function is
-    function-level; everything else is file-level."""
+    """Set symbol + level. Dependency manifests configure their folder: repo-level at the repo
+    root, module-level below it (spec 03, the module is the file's folder). So does code at
+    module scope (not in a function or class) in a `conftest.py`, and in an `__init__.py`
+    below the root. Other code inside a function is function-level; everything else is
+    file-level."""
     name = Path(decision.path).name
+    nested = "/" in norm_path(decision.path)
     if decision.kind is DecisionKind.VERSION_PIN or name in {"pyproject.toml", "setup.cfg"}:
-        decision.level = Level.REPO
+        decision.level = Level.MODULE if nested else Level.REPO
         return decision
     if decision.path.endswith(".py"):
         innermost: tuple[int, int, str] | None = None
-        for start, end, qual in _function_spans(text):
-            if start <= decision.line <= end and (
-                innermost is None or end - start < innermost[1] - innermost[0]
-            ):
+        in_class = False
+        for start, end, qual, is_class in _spans(text):
+            if not start <= decision.line <= end:
+                continue
+            if is_class:
+                in_class = True
+            elif innermost is None or end - start < innermost[1] - innermost[0]:
                 innermost = (start, end, qual)
         if innermost:
             decision.symbol = innermost[2]
             decision.level = Level.FUNCTION
+            return decision
+        if not in_class and name == "conftest.py":
+            decision.level = Level.MODULE if nested else Level.REPO
+            return decision
+        if not in_class and name == "__init__.py" and nested:
+            decision.level = Level.MODULE
             return decision
     decision.level = Level.FILE
     return decision
@@ -273,6 +314,7 @@ _COMMENT_DETECTORS: set[Detector] = {detect_suppressions, detect_markers}
 
 
 def detect_text(path: str, text: str) -> list[Decision]:
+    path = norm_path(path)
     views = _py_views(text) if path.endswith(".py") else None
     original = text.splitlines()
     by_line: dict[int, Decision] = {}

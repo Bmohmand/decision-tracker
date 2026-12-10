@@ -70,3 +70,43 @@ test("a decision the merge added can be approved from its page", async ({
   await expect(page.getByTestId("approve-decision")).toHaveCount(0);
   await expect(page.getByText("approved by e2e")).toBeVisible();
 });
+
+// Retires fastapi==0.115.0 for good: keep this the last test that looks at that pin
+// (1-overview only reads it, before this file runs).
+test("a pending decision can be marked not a decision, and it is closed", async ({
+  page,
+}) => {
+  await page.goto("/acme/payments");
+  await page
+    .getByTestId("decision-row")
+    .filter({ hasText: "fastapi==0.115.0" })
+    .click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "pending",
+  );
+
+  // it can't be undone from the dashboard, so it asks first; cancelling leaves it pending
+  const asked: string[] = [];
+  page.once("dialog", (d) => {
+    asked.push(d.message());
+    void d.dismiss();
+  });
+  await page.getByRole("button", { name: "Not a decision" }).click();
+  await expect.poll(() => asked).toEqual([
+    "Mark as not a decision? This can't be undone from the dashboard.",
+  ]);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "pending",
+  );
+  await expect(page.getByTestId("approve-decision")).toHaveCount(1);
+
+  page.once("dialog", (d) => void d.accept());
+  await page.getByRole("button", { name: "Not a decision" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "retired",
+  );
+  await expect(page.getByTestId("approve-decision")).toHaveCount(0);
+  await expect(page.getByTestId("history")).toContainText(
+    "Marked not a decision",
+  );
+});

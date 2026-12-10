@@ -74,9 +74,20 @@ small `SemgrepRunner` Protocol so tests can fake it):
    - with no network: no registry, no login. The exact flags are pinned and tested in slice
      05-1 against the version we pin.
 3. Map the result:
-   - matches → `true` or `false` per `expect`, and the detail names up to 3 match locations;
-   - Semgrep missing, a timeout, a non-zero exit with errors, or a parse error in a target
-     file → **`unknown`**.
+   - **a match is positive evidence:** any match → `true` (`present`) or `false` (`absent`),
+     and the detail names up to 3 match locations. That holds even if other files could not be
+     checked. Those are files that don't parse, aren't UTF-8 text, or that Semgrep skipped or
+     reported a per-file error for. Files that parse are still staged and run, so one broken
+     file can't hide a match in another (review of #103);
+   - no match, and every staged file was checked → `false` (`present`) or `true` (`absent`);
+   - no match, and some file was not checked → **`unknown`**;
+   - Semgrep missing, a timeout, a non-zero exit, no JSON, or an error that names no file
+     (e.g. a rule Semgrep rejects) → **`unknown`**, with the last ~500 bytes of Semgrep's
+     stderr in the detail.
+
+   Only files with one of the language's extensions are selected (`generic` takes every
+   file). A glob wider than the language, like `payments/**`, therefore doesn't make the check
+   unknown forever.
 
    Unknown never flags (spec 01), so a machine without Semgrep never gets a wrong flag, only
    no flag.
@@ -88,28 +99,61 @@ small `SemgrepRunner` Protocol so tests can fake it):
      gets its own `paths.include` from its globs, and matches are also post-filtered with
      `ac.matches`, so a rule never sees another rule's files.
    - **Per-rule failure.** A parse error is attributed by path: only rules whose globs cover the
-     failing file become unknown. The file cap is counted per rule too, so one rule with broad
-     globs can't make every other rule unknown.
+     failing file can become unknown, and then only if they have no match (step 3). Step 3
+     holds for each rule of a batch and for each rule run alone after a failed batch: its own
+     files by its language's extensions, its own matches, its own unchecked files. The file cap
+     is counted per rule too, so one rule with broad globs can't make every other rule unknown.
+   - **A run that fails as a whole falls back to one run per rule.** A timeout, an error exit
+     that doesn't name the rule, no output, or files that can't be staged together are no
+     answer for any rule of the batch. Each rule is then run on its own (its own files, its own
+     timeout), so one bad rule or one hostile file leaves the other checks their answers. The
+     fallback takes at most 4 timeouts per tree; rules not reached by then are unknown.
    - **One run per tree, even across callers.** `main_sync` evaluates at `to` twice (promotion
      in step 3, the funnel in step 4). A per-tree result cache shares one Semgrep run between
      them.
 
    Rule ids are `dt-a<assumption_id>`, and matches are split back out by rule id.
 
+   **Known divergence, one way only.** A batch that mixes languages adds one `dt-seen-<lang>`
+   rule per language (a `pattern-regex` that matches every file) to learn which files each
+   language scanned. That rule makes Semgrep parse files its prefilter would otherwise skip, so
+   a file that doesn't parse (e.g. broken JavaScript) can show up as a gap for a rule that,
+   alone, never looked at it. A batched rule can then be **unknown where the same rule alone
+   has an answer** (3 of ~42 comparisons with the real binary in the review of #111). It never
+   goes the other way: a batch never answers where the rule alone is unknown, and never answers
+   true where the rule alone says false or the reverse (a fake-runner test holds this). Unknown
+   never flags, so the cost is a missed flag, never a wrong one.
+
 **Validity** (spec 01's rules, unchanged): a human's check must be true at the pin commit, an
 agent's at the branch head, and the LLM's at the decision's origin commit, or it is kept as prose
 only (hard rule 4).
 
 **Engine.** It runs on `semgrep` from `PATH`, or `DT_SEMGREP_BIN`. That lets a team point it at
-**Opengrep** (an LGPL fork of the same engine) if they prefer. It ships as an optional extra:
-`pip install "decision-tracker[semgrep]"`.
+**Opengrep** (an LGPL fork of the same engine) if they prefer. It ships as an optional extra,
+`pip install "decision-tracker[semgrep]"`, for a local install where sharing one environment is
+fine. Semgrep pins some of its dependencies (`click`, `opentelemetry-*`) and can downgrade dt's
+own, so the Action and CI never use the extra: they install Semgrep into a venv of its own and
+point `DT_SEMGREP_BIN` at it (section 2). That is the recommended setup anywhere dt and Semgrep
+would otherwise share an interpreter.
 
 ## 2. Where it runs
 - **PR check and push sync:** through the existing funnel. No new step.
-- **The Action:** installs the `semgrep` extra **only if the repo has any `semgrep`
+- **The Action:** installs Semgrep **only if the repo has any `semgrep`
   assumptions**, in **every mode that evaluates checks**: PR, push, and the comment job's
-  re-render, which runs `dt check --pr` again. A new `dt check-kinds` prints the check kinds in use, so the step can
-  decide. That keeps the common case fast. If it can't install, those checks are unknown and the job summary says so.
+  re-render, which runs `dt check --pr` again. A new `dt check-kinds` prints the check kinds in
+  use by assumptions that can be evaluated (`approved` or `pending`), so the step can decide.
+  That keeps the common case fast. If `dt check-kinds` fails (e.g. the database can't be read
+  yet), the log gets a `::notice` and nothing is installed. If it can't install, those checks
+  are unknown and the job summary says so.
+  - **Its own venv.** The step runs `python -I -m venv "$RUNNER_TEMP/semgrep"`, installs
+    `semgrep==1.188.0` there with that venv's own pip (`-I`, from `$RUNNER_TEMP`), and writes
+    `DT_SEMGREP_BIN=$RUNNER_TEMP/semgrep/bin/semgrep` to `$GITHUB_ENV` for the later steps. dt's
+    interpreter is never touched: installing the extra next to dt downgraded `click` and
+    `opentelemetry-api` under it (review of #111, the same coupling as #103).
+  - **The pin** is the same as the `semgrep` CI job's (section 5): the runner's flags and the
+    extension map were checked on that version. CI's `check` job installs the same pin the same
+    way, so the real-binary tests run on every PR (their skip condition honours
+    `DT_SEMGREP_BIN`).
 - **Windows (`make check` on Bahram's machine):** Semgrep says its CLI now runs natively on
   Windows. Tests that need the real binary are marked and skipped when it's missing; every other
   test uses the fake runner.
@@ -136,7 +180,10 @@ only (hard rule 4).
 - **Comment command:** `/assume A "…" --check '<type>:{…}'` on one line, as spec 02 requires.
   The JSON **must be single-quoted**: `commands.py` splits the line with `shlex`, which would
   otherwise strip the inner double quotes and split on spaces. The reply to a parse error says
-  so. Long rules are for the CLI or the dashboard.
+  so. A `'` inside the pattern would end the quoting, so it is written as the JSON escape
+  `'` (`"os.environ['X']"`); a single-quoted check that shlex did not keep
+  character for character is refused with a reply that says this, never pinned as changed.
+  Long rules are for the CLI or the dashboard.
 - **MCP:** `propose_assumption(..., check='semgrep:{...}')`. The tool takes `check` as a
   `<type>:<params>` string, as it does today. Pending, and must be true at the branch head.
 - **LLM compiler** (`compile.py`): a strict `SemgrepParams` model, with the same caps and
@@ -170,7 +217,8 @@ A `semgrep` job in `.github/workflows/ci.yml`:
      `dangerouslySetInnerHTML` in `web/`.
 
    Each rule has a positive and a negative test file under `.semgrep/tests/`, run by
-   `semgrep --test`.
+   `bash .semgrep/test.sh` (it calls `semgrep --test` once per file;
+   `semgrep --test .semgrep/` tests nothing, because Semgrep skips rule files in a dot folder).
 
 ## Events
 None new. Pins, evaluations and flags use spec 01's existing events. `check_type:
@@ -192,7 +240,7 @@ None new. Pins, evaluations and flags use spec 01's existing events. `check_type
 - **Funnel:** one Semgrep process per tree, whatever the number of semgrep assumptions.
 - **LLM compiler:** a recorded fake proposes a semgrep check. It is kept if true at the origin
   and dropped to prose if false there.
-- **CI rules:** `semgrep --test .semgrep/`.
+- **CI rules:** `bash .semgrep/test.sh` (not `semgrep --test .semgrep/`, which finds no tests).
 
 ## Slices
 | # | Slice | Depends on |
