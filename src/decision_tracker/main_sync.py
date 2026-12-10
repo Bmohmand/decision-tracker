@@ -164,7 +164,14 @@ def sync(
             ),
             None,
         )
-        if same and store.move_decision(d.id, same.id, to):
+        carried = None
+        if same and same.check is None and d.check is not None:
+            # the old anchor check, moved with its line (#105). Kept only if it holds on the
+            # renamed file at this commit: the rename may have changed other lines it reads
+            moved = d.check.model_copy(update={"path": same.path})
+            if checks.evaluate(moved, git.show_file(repo, to, same.path)).passed:
+                carried = moved
+        if same and store.move_decision(d.id, same.id, to, carried):
             result.moved.append((d.id, same.id))
             moved_onto.add(same.id)
             continue
