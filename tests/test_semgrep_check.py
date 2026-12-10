@@ -730,12 +730,16 @@ def test_a_relative_binary_is_made_absolute(
 
 # ---------------------------------------------------------------- the real binary
 
-real_semgrep = pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+# DT_SEMGREP_BIN (how CI and the Action install it, in a venv of its own) or `semgrep` from
+# PATH, the way SubprocessRunner looks it up
+SEMGREP_BIN = shutil.which(os.environ.get("DT_SEMGREP_BIN") or "semgrep")
+real_semgrep = pytest.mark.skipif(SEMGREP_BIN is None, reason="semgrep not installed")
 
 
 @pytest.fixture
 def real(monkeypatch: pytest.MonkeyPatch) -> sg.SubprocessRunner:
-    monkeypatch.delenv("DT_SEMGREP_BIN", raising=False)
+    assert SEMGREP_BIN is not None
+    monkeypatch.setenv("DT_SEMGREP_BIN", SEMGREP_BIN)  # the binary the skip condition found
     # nothing listens here, so a run that needed the network would fail or hang
     for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
         monkeypatch.setenv(var, "http://127.0.0.1:9")

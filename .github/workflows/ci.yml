@@ -18,6 +18,13 @@ jobs:
           cache: pip
       - run: pip install -e ".[dev,mcp,llm]"
       - run: git config --global user.email ci@example.com && git config --global user.name ci
+      # the real-binary tests (marker `semgrep`), with Semgrep in its own venv the way the
+      # Action installs it, so its pins can't change dt's dependencies; the same pin as below
+      - name: Semgrep for the real-binary tests (own venv, found through DT_SEMGREP_BIN)
+        run: |
+          python -I -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/python" -I -m pip install --quiet "semgrep==1.188.0"
+          echo "DT_SEMGREP_BIN=$RUNNER_TEMP/semgrep/bin/semgrep" >> "$GITHUB_ENV"
       - run: make check
       - name: Coverage table (the 85% floor itself is enforced by make check)
         if: always()
