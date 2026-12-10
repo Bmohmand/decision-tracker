@@ -11,6 +11,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { ApiError, post } from "@/lib/api";
+import { safeBack } from "@/lib/paths";
 
 const str = (form: FormData, key: string) => {
   const v = form.get(key);
@@ -18,9 +19,8 @@ const str = (form: FormData, key: string) => {
 };
 
 async function write(form: FormData, path: string, body: Record<string, unknown>) {
-  // only ever send the visitor back to a page of this site: "/x", not "//host" or "/\host"
-  const raw = str(form, "back");
-  const back = /^\/(?![/\\])/.test(raw) ? raw.split("?")[0] : "/";
+  // only ever send the visitor back to a page of this site (lib/paths.ts)
+  const back = safeBack(str(form, "back")).split("?")[0];
   const login = process.env.DT_DASHBOARD_LOGIN;
   const shared =
     process.env.NODE_ENV !== "production" || process.env.DT_DASHBOARD_ALLOW_SHARED_LOGIN === "1";
