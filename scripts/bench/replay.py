@@ -91,6 +91,10 @@ class Recorder:
         self.lookups = 0
 
     @property
+    def available(self) -> bool:
+        return self.inner.available
+
+    @property
     def repo(self) -> str:
         return self.inner.repo
 
