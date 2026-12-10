@@ -142,18 +142,12 @@ def run(
         kind = params = result = None
         commit = git.resolve(repo, at or "HEAD")
         if len(args) == 4:
-            from decision_tracker.cli import parse_check
+            from decision_tracker.cli import pinned_check
 
             try:
-                kind, params = parse_check(args[3])
+                kind, params = pinned_check(store, repo_id, d.id, args[3])
             except ValueError as e:
                 return Reply(False, f"Bad check: {e}")
-            if kind is ac.CheckKind.DECISION:  # the store resolver comes to comments in 03-4
-                return Reply(
-                    False,
-                    "`decision:` checks can't be pinned from a comment yet "
-                    "(#82). Use `dt assume` for now.",
-                )
             result = ac.evaluate(kind, params, git.GitTree(repo, commit))
             if result.value is not ac.Truth.TRUE:
                 return Reply(

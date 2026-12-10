@@ -138,9 +138,10 @@ def propose_assumption(
     `urllib3<2` pin: "botocore is below 1.31", with check `dependency:botocore<1.31`.
 
     `check` is `dependency:<requirement>` (add `@<path>` for a subfolder manifest, e.g.
-    `dependency:httpx<0.28@services/api/requirements.txt`) or `<type>:{json params}` for the
-    types pattern, config_value and symbol. Leave it out for a prose-only assumption (kept,
-    never flagged).
+    `dependency:httpx<0.28@services/api/requirements.txt`), `decision:<id>` when this decision
+    relies on another one staying in place (an id from `get_decisions`), or `<type>:{json
+    params}` for the types pattern, config_value and symbol. Leave it out for a prose-only
+    assumption (kept, never flagged).
 
     The proposal is saved as pending on the current branch, and pending never flags. It starts
     to count only after a human approves it and a push to main finds it true there (spec 01).
@@ -155,11 +156,9 @@ def propose_assumption(
     kind = params = result = None
     if check:
         try:
-            kind, params = cli.parse_check(check)
+            kind, params = cli.pinned_check(store(), cli._repo_name(root), decision_id, check)
         except ValueError as e:
             return {"error": f"bad check: {e}"}
-        if kind is ac.CheckKind.DECISION:  # the store resolver comes to MCP in 03-4
-            return {"error": "decision: checks can't be proposed over MCP yet (#82); use dt assume"}
         result = ac.evaluate(kind, params, git.GitTree(root, commit))
         if result.value is not ac.Truth.TRUE:
             return {

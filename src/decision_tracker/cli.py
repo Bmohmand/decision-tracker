@@ -300,6 +300,17 @@ def resolve_decision_check(
         raise ValueError("no repo to look the decision up in")
     if b_id == a_id:
         raise ValueError("a decision can't depend on itself")
+    if a_id is not None:
+        # only an approved edge blocks: pending proposals are promoted only from branches that
+        # merge, so one on an abandoned branch must not lock the human path out for good
+        for a in store.list_assumptions(a_id):
+            same = a.check_type == "decision" and (a.check_params or {}).get("decision_id") == b_id
+            if same and a.status == "approved":
+                raise ValueError(
+                    f"decision {a_id} already relies on {b_id} (approved assumption {a.id}); "
+                    f"once {a_id} is stale, `/still-valid {a_id}` sets it aside if it went "
+                    "false, or pin the edge to another decision"
+                )
     b = next((d for d in store.list_decisions(repo_id) if d.id == b_id), None)
     if b is None:
         raise ValueError(f"no decision {b_id} stored for {repo_id}")
@@ -310,6 +321,18 @@ def resolve_decision_check(
     params = {"decision_id": b.id, "anchor": b.check.model_dump(mode="json")}
     ac.validate(ac.CheckKind.DECISION, params)
     return params
+
+
+def pinned_check(
+    store: Store, repo_id: str, a_id: str, spec: str
+) -> tuple[ac.CheckKind, dict[str, Any]]:
+    """The check an entry point (`dt assume`, `/assume`, MCP `propose_assumption`) saves for
+    `spec` on decision `a_id`: `parse_check`, then the resolver for a `decision:<id>` edge, so
+    all three store the same params. ValueError with a one-line reason if it can't be pinned."""
+    kind, params = parse_check(spec)
+    if kind is ac.CheckKind.DECISION:
+        params = resolve_decision_check(store, repo_id, params["decision_id"], a_id=a_id)
+    return kind, params
 
 
 def cmd_assume(args: argparse.Namespace) -> int:
@@ -329,11 +352,7 @@ def cmd_assume(args: argparse.Namespace) -> int:
     kind = params = result = None
     if args.check:
         try:
-            kind, params = parse_check(args.check)
-            if kind is ac.CheckKind.DECISION:
-                params = resolve_decision_check(
-                    store, repo_id, params["decision_id"], a_id=args.decision
-                )
+            kind, params = pinned_check(store, repo_id, args.decision, args.check)
         except ValueError as e:
             print(f"Bad --check: {e}", file=sys.stderr)
             return 2

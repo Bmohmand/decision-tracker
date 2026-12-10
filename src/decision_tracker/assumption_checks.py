@@ -112,8 +112,16 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
         if missing:
             raise ValueError(f"{kind} check needs {', '.join(missing)}")
 
+    def text(*keys: str) -> None:
+        # typed JSON can put a number or a list where a string belongs: refuse it here, so
+        # nothing downstream (re.compile, SpecifierSet, a path lookup) raises a TypeError
+        wrong = [k for k in keys if not isinstance(params.get(k), str)]
+        if wrong:
+            raise ValueError(f"{kind} check needs text for {', '.join(wrong)}")
+
     if kind is CheckKind.DEPENDENCY:
         need("package", "specifier")
+        text("package", "specifier")
         try:
             SpecifierSet(params["specifier"])
         except InvalidSpecifier as e:
@@ -125,6 +133,12 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
             )
     elif kind is CheckKind.PATTERN:
         need("regex", "globs")
+        text("regex")
+        globs = params["globs"]
+        if not isinstance(globs, str) and not (
+            isinstance(globs, list) and all(isinstance(g, str) for g in globs)
+        ):
+            raise ValueError("pattern check needs globs as text or a list of text")
         if params.get("expect", "present") not in ("present", "absent"):
             raise ValueError("expect must be 'present' or 'absent'")
         try:
@@ -133,8 +147,10 @@ def validate(kind: CheckKind, params: Mapping[str, Any]) -> None:
             raise ValueError(f"bad regex: {e}") from e
     elif kind is CheckKind.CONFIG_VALUE:
         need("file", "name", "value")
+        text("file", "name")
     elif kind is CheckKind.SYMBOL:
         need("file", "qualname")
+        text("file", "qualname")
     elif kind is CheckKind.DECISION:
         need("decision_id", "anchor")
         if not isinstance(params["decision_id"], str):
