@@ -57,15 +57,19 @@ const STEPS: [string, ReactNode][] = [
   ],
 ];
 
-/** The STALE part of the comment the bot posts on the demo's botocore PR, word for word
- *  (pipeline.render_comment). The full comment also lists the UNDO flag on botocore itself. */
+/** The STALE part of the comment the bot posted on the demo's botocore PR, word for word
+ *  (Bmohmand/decision-tracker-demo#2). The full comment also lists the UNDO flag on botocore
+ *  itself. */
 function SampleComment() {
   return (
     <figure className="overflow-hidden rounded-lg border border-line bg-card text-[14.5px] shadow-[0_1px_0_rgba(23,37,31,0.04)]">
       <figcaption className="flex items-center gap-2 border-b border-line bg-soft px-4 py-2.5 text-[14px] text-muted">
         <span className="inline-block size-5 rounded-full bg-band" aria-hidden />
         <span>
-          <b className="text-ink">decision-tracker</b> on PR #2, Upgrade botocore to 1.31.0
+          <b className="text-ink">decision-tracker</b> on{" "}
+          <a href="https://github.com/Bmohmand/decision-tracker-demo/pull/2">
+            PR #2, Upgrade botocore to 1.31.0
+          </a>{" "}
           (excerpt)
         </span>
       </figcaption>
@@ -84,7 +88,7 @@ function SampleComment() {
             <span className="text-ink line-through decoration-stale decoration-[1.5px]">
               Pin urllib3&lt;2: botocore 1.29 breaks on urllib3 2.0
             </span>{" "}
-            <i>(commit 5159e41)</i>
+            <i>(commit 94314ba)</i>
           </li>
           <li>decided by: Alice Chen</li>
           <li>the decision may no longer be needed: keep, supersede or retire it</li>

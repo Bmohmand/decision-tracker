@@ -7,6 +7,14 @@ request when it undoes a decision or makes one pointless.
 
 CS146S Aut26 · Bahram Mohmand & Noah Sabbavarapu
 
+**Live:** the [dashboard](https://decision-tracker-bmo-0f17.vercel.app) (read-only) and the
+[API](https://decision-tracker-api-cipj.onrender.com/repos) it reads. To see the bot at work, open
+the two PRs in [decision-tracker-demo](https://github.com/Bmohmand/decision-tracker-demo/pulls):
+[#1](https://github.com/Bmohmand/decision-tracker-demo/pull/1) undoes two decisions, and
+[#2](https://github.com/Bmohmand/decision-tracker-demo/pull/2) makes the `urllib3<2` pin stale
+without touching it. The API is on a free plan, so its first request after a quiet spell takes
+about 30 seconds.
+
 ## Try it
 
 Needs Python 3.12 or newer and git, on macOS, Linux, or Windows with Git Bash (activate with
