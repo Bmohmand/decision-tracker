@@ -2,15 +2,17 @@
 
 // Writes go through the server so the API token never reaches the browser.
 //
-// Who is acting: the API takes the login as text (a known gap, see PR #55), so the dashboard
-// does not ask the visitor for one. It acts as DT_DASHBOARD_LOGIN, and with that unset the
-// dashboard is read-only. A production build also refuses writes unless
-// DT_DASHBOARD_ALLOW_SHARED_LOGIN=1, because every visitor would act as that one login: only set
-// it behind access control (hard rule 2 wants the real person's login; that needs OAuth).
+// Who is acting (#127): the person signed in with GitHub, and only if GitHub says they can push
+// to the repo. The login sent to the API comes from that session, never from the form (hard
+// rule 2). Without sign-in, the dev-only shared login (DT_DASHBOARD_LOGIN) still works outside
+// production; otherwise the dashboard is read-only. The API itself still takes the login as
+// text from whoever holds DT_API_TOKEN (the rest of #55).
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { ApiError, post } from "@/lib/api";
+import { signIn, signOut } from "@/auth";
+import { writer } from "@/lib/auth";
+import { ApiError, getDecision, getFlags, listDecisions, post } from "@/lib/api";
 import { safeBack } from "@/lib/paths";
 
 const str = (form: FormData, key: string) => {
@@ -18,25 +20,59 @@ const str = (form: FormData, key: string) => {
   return typeof v === "string" ? v : "";
 };
 
-async function write(form: FormData, path: string, body: Record<string, unknown>) {
-  // only ever send the visitor back to a page of this site (lib/paths.ts)
+/** The repo a write is about: the page it came from, /owner/name/... */
+function repoOf(back: string): string | null {
+  const [owner, name] = back.split("?")[0].split("/").filter(Boolean);
+  return owner && name ? `${owner}/${name}` : null;
+}
+
+type Target =
+  | { decision: string }
+  | { flag: number }
+  | { assumption: number; decision: string };
+
+/** The thing being changed must belong to the repo the person was checked against, or a form
+ *  posted from one repo's page could change another repo's data. */
+async function belongs(repo: string, t: Target): Promise<boolean> {
+  if ("flag" in t) return (await getFlags(repo)).some((f) => f.id === t.flag);
+  const ids = new Set((await listDecisions(repo)).map((d) => d.id));
+  if (!ids.has(t.decision)) return false;
+  if ("assumption" in t) {
+    const d = await getDecision(t.decision);
+    return Boolean(d?.assumptions.some((a) => a.id === t.assumption));
+  }
+  return true;
+}
+
+async function write(
+  form: FormData,
+  target: Target,
+  path: string,
+  body: Record<string, unknown>,
+  also: string[] = [],
+) {
   const back = safeBack(str(form, "back")).split("?")[0];
-  const login = process.env.DT_DASHBOARD_LOGIN;
-  const shared =
-    process.env.NODE_ENV !== "production" || process.env.DT_DASHBOARD_ALLOW_SHARED_LOGIN === "1";
+  const repo = repoOf(back);
   let error: string | null = null;
-  if (!login) {
-    error = "This dashboard is read-only (DT_DASHBOARD_LOGIN is not set).";
-  } else if (!shared) {
-    error =
-      "Writes are off: every visitor would act as one shared login. Set " +
-      "DT_DASHBOARD_ALLOW_SHARED_LOGIN=1 only behind access control.";
+  if (!repo) {
+    error = "Unknown repository.";
   } else {
-    try {
-      await post(path, { login, ...body });
-    } catch (e) {
-      if (!(e instanceof ApiError)) throw e;
-      error = e.message;
+    const who = await writer(repo);
+    if ("error" in who) {
+      error = who.error;
+    } else if (!(await belongs(repo, target))) {
+      error = "That isn't part of this repository.";
+    } else if (also.length > 0) {
+      const ids = new Set((await listDecisions(repo)).map((d) => d.id));
+      if (also.some((id) => !ids.has(id))) error = "That isn't part of this repository.";
+    }
+    if (!error && !("error" in who)) {
+      try {
+        await post(path, { ...body, login: who.login });
+      } catch (e) {
+        if (!(e instanceof ApiError)) throw e;
+        error = e.message;
+      }
     }
   }
   if (error) redirect(`${back}?error=${encodeURIComponent(error)}`);
@@ -44,30 +80,69 @@ async function write(form: FormData, path: string, body: Record<string, unknown>
   redirect(back);
 }
 
+const decisionPath = (id: string, action: string) => `/decisions/${encodeURIComponent(id)}/${action}`;
+
 export async function resolveDecision(form: FormData) {
+  const id = str(form, "id");
   const action = str(form, "action");
   // "still valid" on a STALE that only an open PR raised answers that PR's flag (decision 0008)
   const pr = Number(str(form, "pr"));
-  await write(form, `/decisions/${encodeURIComponent(str(form, "id"))}/resolve`, {
-    action,
-    ...(action === "supersede" ? { superseded_by: str(form, "superseded_by") } : {}),
-    ...(action === "still_valid" && Number.isInteger(pr) && pr > 0 ? { pr } : {}),
-  });
+  const by = str(form, "superseded_by");
+  await write(
+    form,
+    { decision: id },
+    decisionPath(id, "resolve"),
+    {
+      action,
+      ...(action === "supersede" ? { superseded_by: by } : {}),
+      ...(action === "still_valid" && Number.isInteger(pr) && pr > 0 ? { pr } : {}),
+    },
+    action === "supersede" ? [by] : [],
+  );
 }
 
 export async function approveDecision(form: FormData) {
+  const id = str(form, "id");
   // false marks it "not a decision": the API retires it (store._STATUS)
-  await write(form, `/decisions/${encodeURIComponent(str(form, "id"))}/approve`, {
+  await write(form, { decision: id }, decisionPath(id, "approve"), {
     approve: str(form, "approve") === "true",
   });
 }
 
 export async function reviewAssumption(form: FormData) {
-  await write(form, `/assumptions/${Number(str(form, "id"))}/approve`, {
+  const id = Number(str(form, "id"));
+  await write(form, { assumption: id, decision: str(form, "decision") }, `/assumptions/${id}/approve`, {
     approve: str(form, "approve") === "true",
   });
 }
 
 export async function dismissFlag(form: FormData) {
-  await write(form, `/flags/${Number(str(form, "id"))}/dismiss`, {});
+  const id = Number(str(form, "id"));
+  await write(form, { flag: id }, `/flags/${id}/dismiss`, {});
+}
+
+export async function writeReason(form: FormData) {
+  const id = str(form, "id");
+  await write(form, { decision: id }, decisionPath(id, "reason"), {
+    reason: str(form, "reason").trim(),
+  });
+}
+
+export async function addAssumption(form: FormData) {
+  const id = str(form, "id");
+  const check = str(form, "check").trim();
+  await write(form, { decision: id }, decisionPath(id, "assumptions"), {
+    statement: str(form, "statement").trim(),
+    ...(check ? { check } : {}),
+  });
+}
+
+// Sign-in and sign-out go through Auth.js. As server actions they get Next's same-origin check,
+// so another site can't post them.
+export async function signInWithGitHub(form: FormData) {
+  await signIn("github", { redirectTo: safeBack(str(form, "back")) });
+}
+
+export async function signOutOfGitHub(form: FormData) {
+  await signOut({ redirectTo: safeBack(str(form, "back")) });
 }

@@ -22,3 +22,36 @@ test("a STALE from an open PR is answered with still valid, not retire", async (
   // only PR #2's flag is answered: the decision on main is not touched (decision 0008)
   await expect(page.getByTestId("history")).toContainText("Reviewed: still valid despite PR #2");
 });
+
+test("a missing reason can be written from the dashboard", async ({ page }) => {
+  await page.goto("/acme/payments/reasons");
+  const item = page.getByTestId("missing-reason").filter({ hasText: "fastapi==0.115.0" });
+  await item.getByRole("textbox").fill("0.116 changed the lifespan API we rely on");
+  await item.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByTestId("missing-reason")).toHaveCount(1);
+  await page.goto("/acme/payments?q=fastapi");
+  const row = page.getByTestId("decision-row").filter({ hasText: "fastapi==0.115.0" });
+  await expect(row).toContainText("0.116 changed the lifespan API we rely on");
+  await row.click();
+  await expect(page.getByText("From note by e2e")).toBeVisible();
+  await expect(page.getByTestId("history")).toContainText("Reason written");
+});
+
+test("an assumption with a check is added, approved, and waits for main", async ({ page }) => {
+  await page.goto("/acme/payments?q=fastapi");
+  await page.getByTestId("decision-row").filter({ hasText: "fastapi==0.115.0" }).click();
+  const form = page.getByTestId("assume-form");
+  await form.getByText("Add an assumption").click();
+  await form.getByLabel("What has to stay true").fill("starlette is below 0.42");
+  await form.getByLabel(/Check/).fill("dependency:nonsense!!");
+  await form.getByRole("button", { name: "Add assumption" }).click();
+  await expect(page.getByTestId("error-note")).toContainText("bad check");
+
+  await form.getByText("Add an assumption").click();
+  await form.getByLabel("What has to stay true").fill("fastapi stays on 0.115");
+  await form.getByLabel(/Check/).fill("dependency:fastapi==0.115.0");
+  await form.getByRole("button", { name: "Add assumption" }).click();
+  const added = page.getByTestId("assumption").filter({ hasText: "fastapi stays on 0.115" });
+  await expect(added).toContainText("PENDING");
+  await expect(added).toContainText("Approved by e2e");
+});

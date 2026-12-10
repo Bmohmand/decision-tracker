@@ -27,12 +27,21 @@ npm run dev                                         # http://localhost:3000
 |---|---|
 | `NEXT_PUBLIC_API_URL` | Where the API is. Default `http://127.0.0.1:8000`. |
 | `DT_API_TOKEN` | Sent as a bearer token on writes. Needed when the API has the same variable set. Server side only, it never reaches the browser. |
-| `DT_DASHBOARD_LOGIN` | The login the dashboard acts as when someone clicks Approve, Dismiss or Retire. Unset means read-only: the buttons answer with a note and change nothing. |
+| `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | A GitHub OAuth app for sign-in ([Auth.js](https://authjs.dev/getting-started/providers/github)). Its callback URL is `<dashboard URL>/api/auth/callback/github`. |
+| `AUTH_SECRET` | Encrypts the session cookie. Make one with `npx auth secret`. Changing it signs everyone out. |
+| `AUTH_URL` | The dashboard's public URL, e.g. `https://dt.example.com`. Not needed on Vercel, which Auth.js detects. Anywhere else in production (Docker, `next start` behind a proxy), set this or `AUTH_TRUST_HOST=true`, or sign-in fails with `UntrustedHost`. |
+| `DT_DASHBOARD_LOGIN` | Local development only: every visitor acts as this login, with no sign-in. Ignored when GitHub sign-in is set up, and in a production build unless `DT_DASHBOARD_ALLOW_SHARED_LOGIN=1`. |
 
-`DT_DASHBOARD_LOGIN` is a stopgap. The API takes the login as plain text until there is GitHub
-sign-in, so the dashboard uses one fixed login instead of asking the visitor to type one. Leave
-it unset on a deployment that strangers can open, or anyone could retire a decision under that
-name.
+### Who can change things
+
+Sign-in is [Auth.js](https://authjs.dev) with its GitHub provider. With the three `AUTH_`
+variables set, the header has a **Sign in with GitHub** button. Before
+any change (approve, resolve, dismiss, write a reason, add an assumption), the dashboard asks
+GitHub whether the signed-in person can push to that repo, and only then calls the API with
+their login. Without sign-in and without `DT_DASHBOARD_LOGIN`, the dashboard is read-only.
+
+The API still takes the login as text from whoever holds `DT_API_TOKEN`, so keep that token on
+the dashboard server only. Moving the check into the API is the rest of #55. See #127.
 
 ## API types
 
