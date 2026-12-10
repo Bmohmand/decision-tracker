@@ -300,8 +300,13 @@ class Store:
         detail: str | None,
         forced: bool = False,
         branch: str | None = None,
+        approved_by: str | None = None,
     ) -> Assumption | None:
-        """Pin an assumption (and its evaluation at `commit`). Event first, then projections."""
+        """Pin an assumption (and its evaluation at `commit`). Event first, then projections.
+        `approved_by` records a person's approval of an assumption that is still pending (one
+        added from the dashboard with a check, #127); an approved one is approved by its actor."""
+        if status == "approved":
+            approved_by = actor_login
         with self.session() as s, s.begin():
             decision = s.get(db.Decision, decision_id)
             if not decision:
@@ -319,6 +324,7 @@ class Store:
                 "detail": detail,
                 "forced": forced,
                 "branch": branch,
+                "approved_by": approved_by,
             }
             s.add(
                 db.Event(
@@ -337,9 +343,7 @@ class Store:
                 provenance=provenance,
                 status=status,
                 branch=branch,
-                # a person's own assumption carries their approval even while it waits for main
-                # to confirm its check (spec 01: approved + true on main promotes it)
-                approved_by=actor_login if status == "approved" or provenance == "human" else None,
+                approved_by=approved_by,
             )
             s.add(row)
             s.flush()

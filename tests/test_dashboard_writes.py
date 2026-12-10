@@ -97,6 +97,8 @@ def test_an_assumption_with_a_check_waits_for_main_then_counts(demo_repo: Path, 
     # the API has no checkout: approved by the person, pending until main confirms it
     assert a["status"] == "pending" and a["approved_by"] == "Bmohmand"
     assert a["check_type"] == "dependency" and a["reads"]
+    [event] = [e for e in store.decision_events(pin) if e.type == "assumption.pinned"]
+    assert event.payload["approved_by"] == "Bmohmand"  # the approval is in the event log
 
     work = tmp_path / "work"
     subprocess.run(["git", "clone", "-q", str(demo_repo), str(work)], check=True)
@@ -125,3 +127,25 @@ def test_assumption_errors(demo_repo: Path, tmp_path: Path):
     assert (
         c.post(f"/decisions/{pin}/assumptions", json={**body, "statement": "x"}).status_code == 422
     )
+
+
+def test_a_check_that_is_false_on_main_stays_pending_and_says_so(demo_repo: Path, tmp_path: Path):
+    # found in review of #128: it must not sit pending forever with nothing to show for it
+    c, store, ids = _setup(demo_repo, tmp_path)
+    pin = ids["urllib3<2"]
+    a = c.post(
+        f"/decisions/{pin}/assumptions",
+        json={
+            "login": "Bmohmand",
+            "statement": "botocore is ancient",
+            "check": "dependency:botocore<1.0",
+        },
+    ).json()
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(demo_repo), str(work)], check=True)
+    result = main_sync.sync(store, work, REPO, git.resolve(work, "main"))
+    assert result.promoted == []
+    shown = c.get(f"/decisions/{pin}").json()["assumptions"]
+    [mine] = [x for x in shown if x["id"] == a["id"]]
+    # the dashboard shows this as false on main (decisions/[id]/page.tsx)
+    assert mine["status"] == "pending" and mine["value"] == "false"

@@ -72,7 +72,11 @@ function AssumptionCard({ a, flag, back }: {
   const pending = a.status === "pending";
   const broken = !pending && (flag !== undefined || a.value === "false");
   // false on main is BROKEN; false only in an open PR says which PR
-  const [tone, label] = pending
+  // a person's own check that a push to main found false: it won't count until fixed (#128)
+  const deadOnMain = pending && a.approved_by && a.value === "false";
+  const [tone, label] = deadOnMain
+    ? (["undo", "FALSE ON MAIN"] as const)
+    : pending
     ? (["unk", "PENDING"] as const)
     : a.status === "rejected"
       ? (["unk", "REJECTED"] as const)
@@ -163,7 +167,22 @@ function AssumptionCard({ a, flag, back }: {
       {pending && (
         <div className="mt-2.5 flex items-center gap-2 text-[14px] text-muted">
           {a.approved_by ? (
-            <>Approved by {a.approved_by}. It starts counting once it&apos;s true on main.</>
+            deadOnMain ? (
+              <>
+                <form action={reviewAssumption}>
+                  <input type="hidden" name="id" value={a.id} />
+                  <input type="hidden" name="decision" value={a.decision_id} />
+                  <input type="hidden" name="back" value={back} />
+                  <button name="approve" value="false" className={buttonClass("plain", true)}>
+                    Withdraw
+                  </button>
+                </form>
+                Approved by {a.approved_by}, but the check is false on main, so it doesn&apos;t
+                count. Withdraw it and add one with a corrected check.
+              </>
+            ) : (
+              <>Approved by {a.approved_by}. It starts counting once it&apos;s true on main.</>
+            )
           ) : (
             <>
               <form action={reviewAssumption} className="flex gap-2">

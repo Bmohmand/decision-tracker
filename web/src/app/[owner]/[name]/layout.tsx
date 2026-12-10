@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 
 import { Account } from "@/components/account";
 import { NavLink } from "@/components/nav";
-import { signInConfigured, viewer } from "@/lib/auth";
+import { authConfigured } from "@/auth";
+import { viewer } from "@/lib/auth";
 import { getFlags, listDecisions } from "@/lib/api";
 import { toActOn } from "@/lib/format";
 
@@ -43,7 +44,7 @@ export default async function RepoLayout({
           >
             {repo}
           </a>
-          <Account login={me?.login ?? null} via={me?.via ?? null} canSignIn={signInConfigured()} />
+          <Account login={me?.login ?? null} via={me?.via ?? null} canSignIn={authConfigured()} />
         </div>
       </header>
       <main className="mx-auto max-w-[1200px] px-8 pt-8 pb-16">{children}</main>

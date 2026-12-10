@@ -387,6 +387,7 @@ def add_assumption(decision_id: str, req: AssumeRequest) -> Assumption:
         provenance="human",
         status="pending" if kind else "approved",
         actor_login=req.login,
+        approved_by=req.login,
         commit=None,
         value=None,
         detail=None,

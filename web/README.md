@@ -27,13 +27,14 @@ npm run dev                                         # http://localhost:3000
 |---|---|
 | `NEXT_PUBLIC_API_URL` | Where the API is. Default `http://127.0.0.1:8000`. |
 | `DT_API_TOKEN` | Sent as a bearer token on writes. Needed when the API has the same variable set. Server side only, it never reaches the browser. |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | A GitHub OAuth app for sign-in. Its callback URL is `<dashboard URL>/auth/callback`. |
-| `DT_SESSION_SECRET` | 32 or more random characters. Seals the sign-in cookie. Changing it signs everyone out. |
-| `DT_DASHBOARD_LOGIN` | Local development only: every visitor acts as this login, with no sign-in. Ignored in a production build unless `DT_DASHBOARD_ALLOW_SHARED_LOGIN=1`. |
+| `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | A GitHub OAuth app for sign-in ([Auth.js](https://authjs.dev/getting-started/providers/github)). Its callback URL is `<dashboard URL>/api/auth/callback/github`. |
+| `AUTH_SECRET` | Encrypts the session cookie. Make one with `npx auth secret`. Changing it signs everyone out. |
+| `DT_DASHBOARD_LOGIN` | Local development only: every visitor acts as this login, with no sign-in. Ignored when GitHub sign-in is set up, and in a production build unless `DT_DASHBOARD_ALLOW_SHARED_LOGIN=1`. |
 
 ### Who can change things
 
-With the three sign-in variables set, the header has a **Sign in with GitHub** button. Before
+Sign-in is [Auth.js](https://authjs.dev) with its GitHub provider. With the three `AUTH_`
+variables set, the header has a **Sign in with GitHub** button. Before
 any change (approve, resolve, dismiss, write a reason, add an assumption), the dashboard asks
 GitHub whether the signed-in person can push to that repo, and only then calls the API with
 their login. Without sign-in and without `DT_DASHBOARD_LOGIN`, the dashboard is read-only.

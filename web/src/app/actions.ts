@@ -10,9 +10,10 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { signIn, signOut } from "@/auth";
 import { writer } from "@/lib/auth";
 import { ApiError, getDecision, getFlags, listDecisions, post } from "@/lib/api";
-import { safeBack } from "@/lib/session";
+import { safeBack } from "@/lib/paths";
 
 const str = (form: FormData, key: string) => {
   const v = form.get(key);
@@ -134,4 +135,14 @@ export async function addAssumption(form: FormData) {
     statement: str(form, "statement").trim(),
     ...(check ? { check } : {}),
   });
+}
+
+// Sign-in and sign-out go through Auth.js. As server actions they get Next's same-origin check,
+// so another site can't post them.
+export async function signInWithGitHub(form: FormData) {
+  await signIn("github", { redirectTo: safeBack(str(form, "back")) });
+}
+
+export async function signOutOfGitHub(form: FormData) {
+  await signOut({ redirectTo: safeBack(str(form, "back")) });
 }
