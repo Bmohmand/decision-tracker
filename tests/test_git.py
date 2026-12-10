@@ -3,7 +3,7 @@
 import subprocess
 from pathlib import Path
 
-from decision_tracker import git
+from decision_tracker import git, pipeline
 
 
 def _run(repo: Path, *args: str) -> None:
@@ -56,3 +56,23 @@ def test_merge_tree_is_the_merged_result_or_head_on_conflict(tmp_path: Path) -> 
 
     tree, merged = git.merge_tree(repo, "main", "clash")
     assert not merged and tree == git.resolve(repo, "clash")
+
+
+def test_a_binary_file_reads_as_none_and_a_pr_adding_one_is_checked(
+    demo_repo: Path, tmp_path: Path
+):
+    # #129: a PR that adds a font crashed the PR check with UnicodeDecodeError
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(demo_repo), str(work)], check=True)
+    run = ["git", "-C", str(work), "-c", "user.name=T", "-c", "user.email=t@example.com"]
+    subprocess.run([*run, "checkout", "-qb", "fonts"], check=True)
+    (work / "font.woff2").write_bytes(b"wOF2\x00\x01\xa0\xff\xfe" * 20)
+    (work / "notes.txt").write_text("line one\r\nline two\r\n")
+    subprocess.run([*run, "add", "font.woff2", "notes.txt"], check=True)
+    subprocess.run([*run, "commit", "-qm", "Add a font"], check=True)
+
+    assert git.show_file(work, "fonts", "font.woff2") is None
+    assert git.show_file(work, "fonts", "notes.txt") == "line one\nline two\n"
+    decisions = pipeline.scan(work)
+    report = pipeline.check_pr(work, decisions, "main", "fonts")
+    assert report.new_decisions == []

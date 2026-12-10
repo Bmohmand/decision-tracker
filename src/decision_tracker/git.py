@@ -93,9 +93,17 @@ def commit_message(repo: Path, rev: str) -> str | None:
 
 
 def show_file(repo: Path, rev: str, path: str) -> str | None:
+    """The file's text at `rev`, or None when it doesn't exist there or isn't UTF-8 text (a
+    font, an image): like `dt scan`, which skips files it can't decode (#129)."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True, check=False
+    )
+    if proc.returncode != 0:
+        return None
     try:
-        return _git(repo, "show", f"{rev}:{path}")
-    except GitError:
+        # text=True in _git would also turn \r\n into \n; keep that for callers that count lines
+        return proc.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
         return None
 
 
