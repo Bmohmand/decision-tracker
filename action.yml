@@ -270,6 +270,13 @@ runs:
           jq -r '"recorded \(.recorded|length) · reactivated \(.reactivated|length) · moved \(.moved|length) · superseded \(.superseded|length) · retired \(.retired|length) · promoted \(.promoted|length) · stale \(.stale|length) · lines moved \(.relined|length) · PR flags closed \(.closed_flags)"' "$out/sync.json"
           echo "issues opened $opened · issues closed $closed"
         } >> "$GITHUB_STEP_SUMMARY"
+        # spec 04: reasons from PR threads for decisions that still have none, a few per push
+        # (DT_GITHUB_MAX calls each). Last and never fatal: the sync above is already saved
+        if dt reasons "$GITHUB_WORKSPACE" --refresh --only-unknown > "$out/reasons.txt"; then
+          tail -n 1 "$out/reasons.txt" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "::warning title=decision-tracker::The reason backfill failed; the next push tries again."
+        fi
 
     # NOTE: an issue_comment run gets the repo's secrets even on a fork's PR. So this job runs the
     # tool from the default branch (the workflow's checkout) and only fetches the PR's merge
