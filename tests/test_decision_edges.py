@@ -103,9 +103,14 @@ def test_assume_command_refuses_what_the_resolver_refuses(world) -> None:
     ]:
         reply = _comment(store, work, f'/assume {a.id} "relies on it" --check {check}')
         assert not reply.ok and reply.message.startswith("Bad check:") and why in reply.message
-    # true on main, false at the PR's merge commit: not pinned from that PR
-    head = git.resolve(work, PR_BRANCH)
-    reply = _comment(store, work, f'/assume {a.id} "relies on it" --check decision:{b.id}', head)
+    # true on main, false at the PR's merge commit (a real --no-ff merge, as the Action
+    # checks out): not pinned from that PR
+    _git(work, "checkout", "-q", "--detach", "main")
+    _git(work, "merge", "-q", "--no-ff", "-m", f"Merge {PR_BRANCH}", PR_BRANCH)
+    merge = git.resolve(work, "HEAD")
+    _git(work, "checkout", "-q", "main")
+    assert merge not in (git.resolve(work, "main"), git.resolve(work, PR_BRANCH))
+    reply = _comment(store, work, f'/assume {a.id} "relies on it" --check decision:{b.id}', merge)
     assert not reply.ok and "TIMEOUT changed from 30 to 5" in reply.message
     assert store.list_assumptions(a.id) == []
 
@@ -134,7 +139,9 @@ def test_the_same_edge_is_pinned_once_and_wrong_typed_params_are_a_bad_check(wor
     edge = f'/assume {a.id} "relies on it" --check decision:{b.id}'
     assert _comment(store, work, edge).ok
     again = _comment(store, work, edge)
+    [pinned] = store.list_assumptions(a.id)
     assert not again.ok and "already relies on" in again.message
+    assert f"approved assumption {pinned.id}" in again.message and "/still-valid" in again.message
     assert "already relies on" in mcp.propose_assumption(a.id, "x", f"decision:{b.id}")["error"]
     with pytest.raises(ValueError, match="already relies on"):
         cli.pinned_check(store, REPO, a.id, f"decision:{b.id}")
@@ -185,6 +192,44 @@ def test_mcp_proposes_the_same_edge_pending_on_the_branch(world, mcp) -> None:
         work, store.list_decisions(REPO), "main", PR_BRANCH, store.list_assumptions()
     )
     assert [f.decision.id for f in report.broken] == [b.id] and report.stale == []
+
+
+def test_a_pending_proposal_never_blocks_the_edge_but_an_approved_one_does(world, mcp) -> None:
+    work, store, a, b = world
+    # an agent proposes A->B on a branch that is then abandoned (never merged)
+    _git(work, "checkout", "-q", "-b", "agent/abandoned")
+    assert mcp.propose_assumption(a.id, "relies on it", f"decision:{b.id}")["saved"]
+    _git(work, "checkout", "-q", "main")
+    # another agent on another branch may propose it too
+    _git(work, "checkout", "-q", "-b", "agent/other")
+    assert mcp.propose_assumption(a.id, "relies on it", f"decision:{b.id}")["saved"]
+    _git(work, "checkout", "-q", "main")
+    # and a human can still pin it
+    edge = f'/assume {a.id} "relies on it" --check decision:{b.id}'
+    reply = _comment(store, work, edge)
+    assert reply.ok, reply.message
+    [approved] = [x for x in store.list_assumptions(a.id) if x.status == "approved"]
+    # once approved, it does block, naming the assumption that holds it
+    again = _comment(store, work, edge)
+    assert not again.ok and f"approved assumption {approved.id}" in again.message
+    refused = mcp.propose_assumption(a.id, "x", f"decision:{b.id}")["error"]
+    assert f"approved assumption {approved.id}" in refused
+
+
+def test_dt_assume_and_mcp_store_the_same_edge(
+    world, mcp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work, store, a, b = world
+    _git(work, "checkout", "-q", "-b", "agent/tidy")
+    proposed = mcp.propose_assumption(a.id, "relies on it", f"decision:{b.id}")["saved"]
+    _git(work, "checkout", "-q", "main")
+    _git(work, "config", "user.name", "Dana Reyes")
+    db = f"sqlite:///{(tmp_path / 'e.db').as_posix()}"
+    argv = ["--db", db, "assume", a.id, "relies on it", "--check", f"decision:{b.id}"]
+    assert cli.main([*argv, "--repo", str(work)]) == 0
+    [pinned] = [x for x in store.list_assumptions(a.id) if x.provenance == "human"]
+    assert pinned.check_params == proposed["check_params"]
+    assert pinned.reads == proposed["reads"] == ["payments/config.py"]
 
 
 def test_mcp_refuses_what_the_resolver_refuses(world, mcp) -> None:

@@ -18,6 +18,13 @@ jobs:
           cache: pip
       - run: pip install -e ".[dev,mcp,llm]"
       - run: git config --global user.email ci@example.com && git config --global user.name ci
+      # the real-binary tests (marker `semgrep`), with Semgrep in its own venv the way the
+      # Action installs it, so its pins can't change dt's dependencies; the same pin as below
+      - name: Semgrep for the real-binary tests (own venv, found through DT_SEMGREP_BIN)
+        run: |
+          python -I -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/python" -I -m pip install --quiet "semgrep==1.188.0"
+          echo "DT_SEMGREP_BIN=$RUNNER_TEMP/semgrep/bin/semgrep" >> "$GITHUB_ENV"
       - run: make check
       - name: Coverage table (the 85% floor itself is enforced by make check)
         if: always()
@@ -55,3 +62,28 @@ jobs:
       - run: npm run lint
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+
+  # Semgrep on our own repo (spec 05 section 5): our hard rules as rules, plus registry rulesets.
+  # No secrets, no login, metrics off. Allow-list and triage: .semgrep/README.md
+  semgrep:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      SEMGREP_SEND_METRICS: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "semgrep==1.188.0"
+      - name: Rule tests (semgrep --test, positive and negative files per rule)
+        run: bash .semgrep/test.sh
+      - name: Our own rules (.semgrep/rules.yml), any finding fails
+        run: semgrep scan --config .semgrep/rules.yml --error --metrics=off src scripts web/src
+      # Its own step, after our rules, so nothing here can hide a failure of ours. Findings fail
+      # the job (spec 05 section 5). Exit 2 or 7 with a network error in the log (registry
+      # unreachable) is a warning, so an outage does not block every PR; any other failure
+      # fails. Exit-code handling and its tests: .semgrep/registry.sh, tests/test_semgrep_ci.py
+      - name: Registry rulesets (Python, GitHub Actions), error severity fails
+        run: bash .semgrep/registry.sh

@@ -79,6 +79,11 @@ before saving:
 Raw JSON params are refused for this kind: the snapshot must come from B's stored row, not
 from typed text.
 
+**An edge is pinned once.** The resolver refuses A→B when an **approved** `decision`
+assumption A→B already exists, and the refusal names that assumption's id. Pending proposals
+never block: they are promoted only from branches that merge, so one on an abandoned branch
+must not lock the human path out.
+
 ## 2. What a PR and a push do with it
 Nothing new is needed. The staleness funnel (spec 01) already does this:
 1. The PR changes `B.path`, so A's `decision` assumption is touched (`reads ∩ diff`).
@@ -167,7 +172,10 @@ to module level would vanish from both.
 manifests today (`_declared` matches whole paths, and `reads` lists root file names). So a
 module-level pin's `dependency` assumption would always be unknown and never touched. Slice
 03-2 adds an optional `file` param to `dependency`: read that manifest instead, and derive
-`reads` from it. The LLM compiler fills it in for a module-level decision.
+`reads` from it. The LLM compiler fills it in for a module-level decision, in code and never
+from the model's answer, and only when that subfolder manifest declares the package at the
+decision's origin commit; otherwise the check reads the root manifests, as before (a pin in
+`services/api/requirements.txt` whose assumption is about a root-only package like `botocore`).
 
 **Storage.** No new column. The module is `dirname(scope_path)`, derived wherever it's needed.
 `in_scope` changes from `c.startswith(d.path + "/")` to

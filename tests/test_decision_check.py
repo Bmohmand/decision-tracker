@@ -27,6 +27,12 @@ SAMPLES: dict[CheckKind, dict[str, Any]] = {
     CheckKind.CONFIG_VALUE: {"file": "s.py", "name": "A", "value": "1"},
     CheckKind.SYMBOL: {"file": "m.py", "qualname": "f"},
     CheckKind.DECISION: EDGE,
+    CheckKind.SEMGREP: {
+        "language": "python",
+        "globs": ["*.py"],
+        "expect": "present",
+        "pattern": "f()",
+    },
 }
 
 
@@ -75,6 +81,8 @@ def _anchored(**changes: Any) -> dict[str, Any]:
         _anchored(path="/etc/passwd"),
         _anchored(path="../other/config.py"),
         _anchored(path="payments/../../config.py"),
+        _anchored(path="./payments/config.py"),
+        _anchored(path="payments/./config.py"),
         _anchored(path="C:\\repo\\config.py"),
         _anchored(path=""),
     ],

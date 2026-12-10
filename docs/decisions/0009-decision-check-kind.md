@@ -37,6 +37,10 @@ overrides with a warning), pending never flags, unknown never flags.
 - A decision's anchor check is enough to tell that the decision is still in place.
 - Clients treat an unknown `check_type` as "some check" and don't fail on a new enum value.
 - Edges are few enough per repo that the resolver can list a repo's decisions to find B.
+- The snapshot can drift from B on purpose: if B is legitimately re-anchored later (answered
+  still valid at a new value, then re-scanned), the edge goes false the next time B's file is
+  touched, and A gets a STALE flag. That is intended: a human re-pins the edge with
+  `--check decision:B` rather than the tool silently following B.
 
 ## Alternatives considered
 - **Look B up in the store at evaluation time.** No snapshot to keep in step, but evaluation

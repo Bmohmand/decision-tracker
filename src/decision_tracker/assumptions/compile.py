@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import git
-from decision_tracker.models import Assumption, Decision
+from decision_tracker.models import Assumption, Decision, Level
 from decision_tracker.store import Store
 
 DEFAULT_MAX = 20
@@ -242,7 +242,18 @@ def compile_one(store: Store, repo: Path, d: Decision, client: Client) -> Outcom
             if not d.commit:
                 note = "prose only: no origin commit to validate the check at"
             else:
-                r = ac.evaluate(candidate, candidate_params, git.GitTree(repo, d.commit))
+                tree = git.GitTree(repo, d.commit)
+                if (
+                    candidate is ac.CheckKind.DEPENDENCY
+                    and d.level is Level.MODULE
+                    and ac.is_manifest(d.path)
+                    and ac.declares(candidate_params["package"], tree, d.path)
+                ):
+                    # a pin in a subfolder manifest that declares the package too: read it
+                    # there (spec 03 section 5). Otherwise the root manifests, as before. Set
+                    # in code, never taken from the model.
+                    candidate_params["file"] = d.path
+                r = ac.evaluate(candidate, candidate_params, tree)
                 origin_value = r.value.value
                 if r.value is ac.Truth.TRUE:
                     kind, params, result = candidate, candidate_params, r
