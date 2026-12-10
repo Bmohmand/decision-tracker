@@ -187,3 +187,85 @@ def test_falsy_config_values_are_valid_and_compare() -> None:
         params = {"file": "s.py", "name": name, "value": value}
         validate(CheckKind.CONFIG_VALUE, params)
         assert evaluate(CheckKind.CONFIG_VALUE, params, tree).value is Truth.TRUE
+
+
+# dependency: a subfolder manifest (`file`, spec 03 slice 03-2) ------------------------
+
+
+def test_dependency_file_reads_only_that_manifest():
+    tree = MemoryTree(
+        {
+            "requirements.txt": "botocore==1.31.0\n",
+            "services/api/requirements.txt": "botocore==1.29.0\n",
+            "services/web/pyproject.toml": '[project]\ndependencies = ["botocore>=1.33,<2"]\n',
+            "services/job/setup.cfg": "[options]\ninstall_requires =\n    botocore==1.30.0\n",
+        }
+    )
+
+    def at(file: str | None, specifier: str = "<1.31") -> Truth:
+        params = {"package": "botocore", "specifier": specifier}
+        return evaluate(DEP, params if file is None else {**params, "file": file}, tree).value
+
+    assert at(None) is Truth.FALSE  # without `file`: the root manifests, as before
+    assert at("services/api/requirements.txt") is Truth.TRUE
+    assert at("services/web/pyproject.toml") is Truth.FALSE
+    assert at("services/job/setup.cfg") is Truth.TRUE
+    missing = evaluate(
+        DEP, {"package": "botocore", "specifier": "<2", "file": "nope/requirements.txt"}, tree
+    )
+    assert missing.value is Truth.UNKNOWN and "nope/requirements.txt" in missing.detail
+
+    params = {"package": "botocore", "specifier": "<1.31", "file": "services/api/requirements.txt"}
+    assert reads(DEP, params) == ["services/api/requirements.txt"]
+    assert touches(reads(DEP, params), ["services/api/requirements.txt"])
+    assert not touches(reads(DEP, params), ["requirements.txt"])
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        "../requirements.txt",
+        "/etc/requirements.txt",
+        "a/../requirements.txt",
+        "services/api/x.py",
+        "services/api/",
+        "./requirements.txt",
+        "a//setup.cfg",
+        "",
+        3,
+        "services/*/requirements.txt",
+        "a/requirements?.txt",
+        "a/[ab]/setup.cfg",
+        " a/setup.cfg",
+        "a /setup.cfg",
+        "a/setup.cfg ",
+        "C:/repo/requirements.txt",
+        "..\\requirements.txt",
+        "a\\requirements.txt",
+    ],
+)
+def test_dependency_file_must_be_a_manifest_inside_the_repo(file):
+    with pytest.raises(ValueError, match="file must be"):
+        validate(DEP, {"package": "botocore", "specifier": "<1.31", "file": file})
+
+
+def test_one_inside_the_repo_rule_for_manifests_and_anchors():
+    # `is_manifest` and the `decision` anchor share `_repo_relative`: what it rejects, both reject
+    from decision_tracker.assumption_checks import _repo_relative, is_manifest
+
+    for path in (
+        "",
+        "/x/setup.cfg",
+        "C:/setup.cfg",
+        "../setup.cfg",
+        "a/./setup.cfg",
+        "a\\..\\setup.cfg",
+    ):
+        assert _repo_relative(path) is None and not is_manifest(path)
+    assert _repo_relative("a\\b/setup.cfg") == ["a", "b", "setup.cfg"]
+    assert _repo_relative("a/setup.cfg") == ["a", "setup.cfg"] and is_manifest("a/setup.cfg")
+
+
+def test_dependency_file_accepts_known_manifests():
+    for file in ("requirements-dev.txt", "services/api/pyproject.toml", "a/b/setup.cfg"):
+        validate(DEP, {"package": "botocore", "specifier": "<1.31", "file": file})

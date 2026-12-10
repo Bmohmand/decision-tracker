@@ -6,7 +6,8 @@ Order of sources, cheapest first:
 3. with a GitHub client (spec 04): the PR that introduced the commit (body, title, review
    comments on the file, conversation comments), then the issues that PR closes
 4. optional LLM pass (ANTHROPIC_API_KEY set) that reads 1+2 and writes a one-sentence
-   reason + the assumption behind it, returned as JSON and schema-validated.
+   reason + the assumption behind it, returned as JSON and schema-validated. It is skipped when
+   a PR or issue passage was chosen, since it never sees that text (until 04-3, #89).
 
 PR and issue text is untrusted: anyone who can comment wrote it. It can only become the reason
 text and its source, and only a passage (a paragraph or one comment) that names something on
@@ -146,7 +147,7 @@ _CLOSES = re.compile(
 _PARAGRAPH = re.compile(r"\n\s*\n")
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|$)", re.S)
 # control characters (not \n, \t) and the Unicode marks that reorder displayed text
-_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
+_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 # where a pasted changelog starts: a line that is only this heading, or a folded block
 _DUMP = re.compile(
     r"^\W*(?:release notes|change ?log|full changelog|what'?s changed|commits)\W*$|<details",
@@ -276,9 +277,12 @@ def _title_and_body(item: dict[str, Any]) -> list[str]:
 
 
 def _closed_issues(github: GitHub, pr: dict[str, Any]) -> list[int]:
-    """Same-repo issues the PR body closes, before any pasted changelog (its "fixes #12" are
-    another repo's)."""
+    """Same-repo issues the PR body closes, outside HTML comments (a template's `<!-- e.g.
+    Closes #123 -->` closes nothing; `_clean` drops them from reason text too) and before any
+    pasted changelog (its "fixes #12" are another repo's)."""
     body = _authored(pr, "body")[:BODY_BYTES]
+    while _HTML_COMMENT.search(body):  # until none is left, as in `_clean`
+        body = _HTML_COMMENT.sub("", body)
     dump = _DUMP.search(body)
     closed: list[int] = []
     for m in _CLOSES.finditer(body[: dump.start()] if dump else body):
@@ -290,26 +294,35 @@ def _closed_issues(github: GitHub, pr: dict[str, Any]) -> list[int]:
 
 def _candidates(github: GitHub, d: Decision, commit: str) -> Iterator[tuple[str, str]]:
     """(source, text) in spec 04's order. Lazy: a GitHub call is made only when the passages
-    before it didn't match, so an early match spends less of the run's budget."""
+    before it didn't match, so an early match spends less of the run's budget. Once the client
+    is no longer `available` (rate limited or stopped), no further lookup is made."""
     pr = _pick_pr(github.pulls_for_commit(commit))
     if pr is None:
         return
     n: int = pr["number"]
     for text in _title_and_body(pr):
         yield f"PR #{n}", text
+    if not github.available:
+        return
     on_file = [c for c in github.review_comments(n) if c.get("path") == d.path]
     on_file.sort(key=lambda c: d.snippet not in str(c.get("diff_hunk") or ""))  # on the line first
     for c in on_file[:THREAD_COMMENTS]:
         yield f"PR #{n} review", _text(c, "body")
+    if not github.available:
+        return
     for c in github.issue_comments(n)[:THREAD_COMMENTS]:
         yield f"PR #{n}", _text(c, "body")
     for number in _closed_issues(github, pr):
+        if not github.available:
+            return
         issue = github.issue(number)
         if issue is None:
             continue
         source = f"issue #{number} via PR #{n}"
         for text in _title_and_body(issue):
             yield source, text
+        if not github.available:
+            return
         for c in github.issue_comments(number)[:THREAD_COMMENTS]:
             yield source, _text(c, "body")
 
@@ -364,6 +377,10 @@ def find_reason(
     elif blame and from_commit:
         d.reason, d.reason_source = commit_msg.strip(), f"commit {blame.commit[:7]}"
 
+    if passage:
+        # the LLM only sees the commit message and the code, so it must not overwrite (and claim
+        # as its source) a PR or issue passage it never read. 04-3 (#89) gives it the thread.
+        return d
     context = "\n".join(lines[max(0, d.line - 4) : d.line + 3])
     llm = _llm_reason(d, commit_msg, context)
     if llm and llm.reason.lower() != "unknown":

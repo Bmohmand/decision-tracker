@@ -16,8 +16,9 @@ Provenance = Literal["human", "agent", "llm"]
 Truth = Literal["true", "false", "unknown"]
 FlagKind = Literal["undo", "stale"]
 FlagState = Literal["open", "dismissed", "resolved"]
-# the four spec 01 assumption check kinds (assumption_checks.CheckKind)
-AssumptionCheck = Literal["dependency", "pattern", "config_value", "symbol"]
+# the four spec 01 assumption check kinds plus spec 03's `decision` and spec 05's `semgrep`
+# (assumption_checks.CheckKind)
+AssumptionCheck = Literal["dependency", "pattern", "config_value", "symbol", "decision", "semgrep"]
 
 
 class DecisionKind(StrEnum):
@@ -133,6 +134,9 @@ class PRReport(BaseModel):
     # pending assumptions on the decisions in scope that no human has approved yet (spec 01:
     # shown for approval; they never flag)
     to_approve: list[Assumption] = Field(default_factory=list)
+    # ids of approved assumptions the diff touches whose check was unknown at base or at the
+    # merge commit: nothing to flag, and nothing to close either (spec 05 §2)
+    unknown: list[int] = Field(default_factory=list)
 
 
 class FlagDetail(BaseModel):

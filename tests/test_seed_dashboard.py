@@ -35,6 +35,29 @@ def test_seed_tells_the_demo_story(tmp_path: Path):
     assert stale.decision.id == pin.id and stale.assumption and stale.assumption.id == held.id
     assert stale.detail.pr_title == "Upgrade botocore to 1.31.0"
 
+    # an agent's semgrep proposal, stored as a human pin would store it (hyphenated keys)
+    [retry] = [d for d in store.list_decisions(repo) if d.snippet.startswith("RETRY_TIMEOUT_S")]
+    [timeout] = store.list_assumptions(retry.id)
+    assert (timeout.status, timeout.check_type, timeout.value) == ("pending", "semgrep", None)
+    assert timeout.check_params["patterns"][1] == {
+        "pattern-not": "requests.get(..., timeout=$T, ...)"
+    }
+    assert timeout.reads == ["payments/**/*.py"]
+
+
+def test_seed_for_e2e_adds_a_check_with_markup(tmp_path: Path):
+    spec = importlib.util.spec_from_file_location("seed_dashboard", SCRIPT)
+    assert spec and spec.loader
+    seed_dashboard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seed_dashboard)
+
+    repo = "acme/payments"
+    db = f"sqlite:///{(tmp_path / 'seed.db').as_posix()}"
+    store = seed_dashboard.seed(db, tmp_path / "repo", repo, bash=_bash(), e2e=True)
+    [retry] = [d for d in store.list_decisions(repo) if d.snippet.startswith("RETRY_TIMEOUT_S")]
+    _, markup = store.list_assumptions(retry.id)
+    assert markup.check_params["patterns"][0] == {"pattern": 'render("<img src=x>")'}
+
 
 def test_merging_pr_2_makes_the_pin_stale_on_main(tmp_path: Path):
     spec = importlib.util.spec_from_file_location("seed_dashboard", SCRIPT)
