@@ -20,28 +20,30 @@ export default async function RepoLayout({
   ]).size;
   return (
     <>
-      <header className="flex items-center gap-6 border-b border-line bg-card px-6 py-3">
-        <Link href="/" className="text-base font-bold text-ink">
-          decision-tracker
-        </Link>
-        <nav className="flex gap-4">
-          <Link href={`/${repo}`} className="text-muted">
-            Overview
+      <header className="bg-band text-bandink">
+        <div className="mx-auto flex max-w-[1100px] items-center gap-7 px-6 py-3.5">
+          <Link href="/" className="text-[15px] font-bold tracking-tight text-bandink">
+            decision-tracker
           </Link>
-          <Link href={`/${repo}/inbox`} className="text-muted">
-            Inbox
-            {stale > 0 && (
-              <span
-                data-testid="inbox-count"
-                title={`${stale} stale ${stale === 1 ? "decision" : "decisions"} to answer`}
-                className="ml-1 rounded-full bg-stale px-1.5 text-xs font-bold text-white"
-              >
-                {stale}
-              </span>
-            )}
-          </Link>
-        </nav>
-        <span className="ml-auto text-muted">{repo}</span>
+          <nav className="flex gap-5 text-[14px]">
+            <Link href={`/${repo}`} className="text-bandmuted hover:text-bandink">
+              Overview
+            </Link>
+            <Link href={`/${repo}/inbox`} className="text-bandmuted hover:text-bandink">
+              Inbox
+              {stale > 0 && (
+                <span
+                  data-testid="inbox-count"
+                  title={`${stale} stale ${stale === 1 ? "decision" : "decisions"} to answer`}
+                  className="ml-1.5 rounded-full bg-stale px-1.5 text-xs font-bold text-white"
+                >
+                  {stale}
+                </span>
+              )}
+            </Link>
+          </nav>
+          <span className="ml-auto font-mono text-[13px] text-bandmuted">{repo}</span>
+        </div>
       </header>
       <main className="mx-auto max-w-[1100px] p-6">{children}</main>
     </>

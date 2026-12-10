@@ -48,7 +48,21 @@ function DecisionRow({ d, repo, open, depth }: {
       </span>
       <code className="max-w-[260px] flex-none truncate">{d.snippet}</code>
       <span className={`flex-1 truncate ${d.reason ? "text-muted" : "text-undo"}`}>
-        {d.reason ? firstLine(d.reason) : "no reason recorded"}
+        {/* the reason reads struck through once it no longer holds on main, and underlined
+            in red while an open PR only questions it */}
+        <span
+          className={
+            !d.reason
+              ? ""
+              : d.status === "stale"
+                ? "text-ink line-through decoration-stale decoration-[1.5px]"
+                : stale
+                  ? "text-ink underline decoration-stale decoration-wavy decoration-1 underline-offset-[3px]"
+                  : ""
+          }
+        >
+          {d.reason ? firstLine(d.reason) : "no reason recorded"}
+        </span>
         {d.reason && d.origin ? ` · ${d.origin}` : ""}
       </span>
       <StatusBadge d={d} open={open} />

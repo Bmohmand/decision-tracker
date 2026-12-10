@@ -5,13 +5,13 @@ const TONES = {
   undo: "bg-undobg text-undo",
   unk: "bg-unkbg text-unk",
   // the only solid, red badge on any page
-  stale: "bg-stale text-white tracking-wide",
+  stale: "bg-stale text-white",
 } as const;
 
 export function Badge({ tone, children }: { tone: keyof typeof TONES; children: ReactNode }) {
   return (
     <span
-      className={`inline-block rounded-full px-2 py-px text-xs font-semibold whitespace-nowrap ${TONES[tone]}`}
+      className={`inline-block rounded px-1.5 py-px text-xs font-semibold whitespace-nowrap ${TONES[tone]}`}
     >
       {children}
     </span>
@@ -28,7 +28,7 @@ export function Card({ className = "", children }: { className?: string; childre
 
 export function SectionTitle({ children }: { children: ReactNode }) {
   return (
-    <h2 className="mt-6 mb-2 text-[13px] font-semibold tracking-wide text-muted uppercase">
+    <h2 className="mt-8 mb-2.5 text-[17px] font-semibold text-ink">
       {children}
     </h2>
   );
