@@ -87,7 +87,7 @@ export function StaleBanner({ title, children, actions }: {
 export function ErrorNote({ message }: { message?: string }) {
   if (!message) return null;
   return (
-    <p role="alert" className="mb-4 rounded-md border border-line bg-undobg px-3 py-2 text-undo">
+    <p role="alert" data-testid="error-note" className="mb-4 rounded-md border border-line bg-undobg px-3 py-2 text-undo">
       {message}
     </p>
   );

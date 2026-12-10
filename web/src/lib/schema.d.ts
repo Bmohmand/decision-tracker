@@ -154,6 +154,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/decisions/{decision_id}/reason": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Write Reason
+         * @description A person writes down why a decision exists (#127). Saved with source `note by <login>`,
+         *     and a later scan that finds no reason keeps it.
+         */
+        post: operations["write_reason_decisions__decision_id__reason_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/decisions/{decision_id}/assumptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Assumption
+         * @description Add an assumption to a decision from the dashboard (#127).
+         */
+        post: operations["add_assumption_decisions__decision_id__assumptions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/assumptions/{assumption_id}/approve": {
         parameters: {
             query?: never;
@@ -234,6 +275,18 @@ export interface components {
              * @default true
              */
             approve: boolean;
+        };
+        /** AssumeRequest */
+        AssumeRequest: {
+            /** Login */
+            login: string;
+            /** Statement */
+            statement: string;
+            /**
+             * Check
+             * @description same format as `dt assume --check`, e.g. "dependency:botocore<1.31"
+             */
+            check?: string | null;
         };
         /**
          * Assumption
@@ -501,6 +554,16 @@ export interface components {
         LoginRequest: {
             /** Login */
             login: string;
+        };
+        /** ReasonRequest */
+        ReasonRequest: {
+            /** Login */
+            login: string;
+            /**
+             * Reason
+             * @description why the decision exists
+             */
+            reason: string;
         };
         /** RepoStats */
         RepoStats: {
@@ -841,6 +904,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Decision"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    write_reason_decisions__decision_id__reason_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                decision_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReasonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Decision"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_assumption_decisions__decision_id__assumptions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                decision_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssumeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Assumption"];
                 };
             };
             /** @description Validation Error */

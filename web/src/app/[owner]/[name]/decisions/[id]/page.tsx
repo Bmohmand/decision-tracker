@@ -1,7 +1,13 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { approveDecision, resolveDecision, reviewAssumption } from "@/app/actions";
+import {
+  addAssumption,
+  approveDecision,
+  resolveDecision,
+  reviewAssumption,
+  writeReason,
+} from "@/app/actions";
 import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner, Ticks } from "@/components/ui";
 import { getDecision, getFlags, listDecisions } from "@/lib/api";
 import type { Assumption, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
@@ -162,6 +168,7 @@ function AssumptionCard({ a, flag, back }: {
             <>
               <form action={reviewAssumption} className="flex gap-2">
                 <input type="hidden" name="id" value={a.id} />
+                <input type="hidden" name="decision" value={a.decision_id} />
                 <input type="hidden" name="back" value={back} />
                 <button name="approve" value="true" className={buttonClass("primary", true)}>
                   Approve
@@ -210,6 +217,8 @@ function describe(
                 : `Superseded by ${name(p.superseded_by)}`,
         tone: "good",
       };
+    case "decision.reason_written":
+      return { text: `Reason written: "${String(p.reason ?? "").split("\n")[0]}"`, tone: "good" };
     case "flag.dismissed":
       return { text: "UNDO flag dismissed" };
     case "flag.answered":
@@ -285,6 +294,77 @@ function History({ d, name }: { d: DecisionDetail; name: (id: unknown) => string
         </span>
       </li>
     </ol>
+  );
+}
+
+const field = "w-full rounded-md border border-line bg-card px-3 py-2";
+
+function ReasonForm({ id, back }: { id: string; back: string }) {
+  return (
+    <form action={writeReason} className="mt-3" data-testid="reason-form">
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="back" value={back} />
+      <label className="mb-1 block text-[14px] font-medium" htmlFor="reason">
+        Write down why
+      </label>
+      <textarea
+        id="reason"
+        name="reason"
+        required
+        minLength={3}
+        maxLength={2000}
+        rows={2}
+        placeholder="For example: 0.116 changed the lifespan API we rely on"
+        className={field}
+      />
+      <div className="mt-2 flex items-center gap-3">
+        <button className={buttonClass("primary", true)}>Save reason</button>
+        <span className="text-[14px] text-muted">Saved under your GitHub name.</span>
+      </div>
+    </form>
+  );
+}
+
+function AssumeForm({ id, back }: { id: string; back: string }) {
+  return (
+    <details className="rounded-lg border border-dashed border-line px-4 py-3" data-testid="assume-form">
+      <summary className="cursor-pointer font-medium text-accent">Add an assumption</summary>
+      <form action={addAssumption} className="mt-3 grid gap-3">
+        <input type="hidden" name="id" value={id} />
+        <input type="hidden" name="back" value={back} />
+        <label className="grid gap-1 text-[14px]">
+          <span className="font-medium">What has to stay true</span>
+          <input
+            name="statement"
+            required
+            minLength={3}
+            maxLength={300}
+            placeholder="botocore is below 1.31"
+            className={field}
+          />
+        </label>
+        <label className="grid gap-1 text-[14px]">
+          <span className="font-medium">
+            Check <span className="font-normal text-muted">(optional)</span>
+          </span>
+          <input
+            name="check"
+            maxLength={2000}
+            placeholder="dependency:botocore<1.31"
+            className={`${field} font-mono text-[14px]`}
+          />
+          <span className="text-muted">
+            Same format as <code>/assume</code>: <code>dependency:</code>, <code>pattern:</code>,{" "}
+            <code>config_value:</code>, <code>symbol:</code>, <code>semgrep:</code> or{" "}
+            <code>decision:</code>. With a check, it starts counting after the next push to main
+            finds it true. Without one, it&apos;s a note and never raises a flag.
+          </span>
+        </label>
+        <div>
+          <button className={buttonClass("primary", true)}>Add assumption</button>
+        </div>
+      </form>
+    </details>
   );
 }
 
@@ -461,9 +541,11 @@ export default async function DecisionPage({
               </blockquote>
             ) : (
               <p className="text-undo">
-                No reason recorded.{d.origin && ` ${d.origin} wrote this line and probably knows.`}{" "}
-                <Link href={`/${repo}/reasons`}>How to add one</Link>
+                No reason recorded.{d.origin && ` ${d.origin} wrote this line and probably knows.`}
               </p>
+            )}
+            {!d.reason && (
+              <ReasonForm id={id} back={back} />
             )}
             <div className="mt-2.5 text-[14px] text-muted">
               {[
@@ -478,11 +560,10 @@ export default async function DecisionPage({
 
           <SectionTitle>What it depends on</SectionTitle>
           {d.assumptions.length === 0 && (
-            <Card className="text-muted">
-              Nothing to check yet. Comment{" "}
-              <code>/assume {d.id} &quot;what has to stay true&quot;</code> on a PR, or run{" "}
-              <code>dt assume</code>.
-            </Card>
+            <p className="mb-2.5 text-muted">
+              Nothing to check yet. What would have to change for this line to stop being
+              needed?
+            </p>
           )}
           {d.assumptions.map((a) => (
             <AssumptionCard
@@ -492,6 +573,7 @@ export default async function DecisionPage({
               flag={staleFlags.find((f) => f.assumption?.id === a.id)}
             />
           ))}
+          <AssumeForm id={id} back={back} />
         </div>
 
         <div>

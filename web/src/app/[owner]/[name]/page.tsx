@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-import { Badge, buttonClass, Card, SectionTitle, StaleBanner } from "@/components/ui";
+import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner } from "@/components/ui";
 import { getFlags, getStats, getTree } from "@/lib/api";
 import type { DecisionSummary, FlagRecord, TreeNode } from "@/lib/api";
 import { decisionHref, firstLine, kindLabel, openFlags, plural, sentence, toActOn } from "@/lib/format";
@@ -232,7 +232,7 @@ export default async function Overview({
   searchParams,
 }: {
   params: Promise<{ owner: string; name: string }>;
-  searchParams: Promise<{ q?: string; kind?: string; show?: string }>;
+  searchParams: Promise<{ q?: string; kind?: string; show?: string; error?: string }>;
 }) {
   const { owner, name } = await params;
   const sp = await searchParams;
@@ -278,6 +278,7 @@ export default async function Overview({
 
   return (
     <>
+      <ErrorNote message={sp.error} />
       {alert && <Banner repo={repo} onMain={onMain} flags={staleFlags} />}
 
       <div className="grid grid-cols-4 gap-4">

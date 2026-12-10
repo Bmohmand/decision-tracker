@@ -88,6 +88,14 @@ def _short(value: Any) -> Any:
     return value
 
 
+NOTE_PREFIX = "note by "
+
+
+def _is_note(source: str | None) -> bool:
+    """A reason a person wrote (`write_reason`), as opposed to one the scan found."""
+    return bool(source and source.startswith(NOTE_PREFIX))
+
+
 def _scanned(row: db.Decision) -> dict[str, Any]:
     """The stored fields a re-scan can overwrite, keyed as in `decision.rescanned`. The
     anchor is flattened (`anchor.line`, `anchor.check`, ...), so a payload carries only the
@@ -183,6 +191,9 @@ class Store:
                     # keep what humans decided across rescans. Carry the stored status, not
                     # the alpha Approval, so a stale/superseded row isn't reset to pending.
                     status, approved_by = existing.status, existing.approved_by
+                    if d.reason is None and _is_note(existing.reason_source):
+                        # a reason a person wrote in the dashboard stays until the scan finds one
+                        d.reason, d.reason_source = existing.reason, existing.reason_source
                     before = _scanned(existing)
                     after = _scanned(_to_row(d, existing.repo_id))  # never added to the session
                     changed = {
@@ -214,10 +225,43 @@ class Store:
                 q = q.join(db.Repo).where(db.Repo.full_name == repo)
             return [_from_row(r) for r in s.scalars(q)]
 
+    def repo_of(self, decision_id: str) -> str | None:
+        """The full name of the repo a decision belongs to."""
+        with self.session() as s:
+            row = s.get(db.Decision, decision_id)
+            if not row:
+                return None
+            repo = s.get(db.Repo, row.repo_id)
+            return repo.full_name if repo else None
+
     def get(self, decision_id: str) -> Decision | None:
         with self.session() as s:
             row = s.get(db.Decision, decision_id)
             return _from_row(row) if row else None
+
+    def write_reason(self, decision_id: str, login: str, reason: str) -> Decision | None:
+        """A person records why a decision exists (from the dashboard). Event first, then the
+        projection; the source names who wrote it, so it is never mistaken for a scanned one."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Decision, decision_id)
+            if not row:
+                return None
+            source = f"{NOTE_PREFIX}{login}"
+            s.add(
+                db.Event(
+                    repo_id=row.repo_id,
+                    type="decision.reason_written",
+                    payload={
+                        "id": decision_id,
+                        "reason": reason,
+                        "before": _short(row.reason),
+                        "source": source,
+                    },
+                    actor_login=login,
+                )
+            )
+            row.reason, row.reason_source = reason, source
+            return _from_row(row)
 
     def set_approval(self, decision_id: str, login: str, approval: Approval) -> Decision | None:
         with self.session() as s, s.begin():
@@ -293,7 +337,9 @@ class Store:
                 provenance=provenance,
                 status=status,
                 branch=branch,
-                approved_by=actor_login if status == "approved" else None,
+                # a person's own assumption carries their approval even while it waits for main
+                # to confirm its check (spec 01: approved + true on main promotes it)
+                approved_by=actor_login if status == "approved" or provenance == "human" else None,
             )
             s.add(row)
             s.flush()

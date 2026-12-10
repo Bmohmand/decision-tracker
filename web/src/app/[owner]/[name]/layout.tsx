@@ -1,7 +1,9 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { Account } from "@/components/account";
 import { NavLink } from "@/components/nav";
+import { signInConfigured, viewer } from "@/lib/auth";
 import { getFlags, listDecisions } from "@/lib/api";
 import { toActOn } from "@/lib/format";
 
@@ -14,7 +16,7 @@ export default async function RepoLayout({
 }) {
   const { owner, name } = await params;
   const repo = `${owner}/${name}`;
-  const [flags, all] = await Promise.all([getFlags(repo), listDecisions(repo)]);
+  const [flags, all, me] = await Promise.all([getFlags(repo), listDecisions(repo), viewer()]);
   const live = all.filter((d) => d.status !== "retired" && d.status !== "superseded");
   const staleOnMain = live.filter((d) => d.status === "stale").length;
   const noReason = live.filter((d) => !d.reason).length;
@@ -41,6 +43,7 @@ export default async function RepoLayout({
           >
             {repo}
           </a>
+          <Account login={me?.login ?? null} via={me?.via ?? null} canSignIn={signInConfigured()} />
         </div>
       </header>
       <main className="mx-auto max-w-[1200px] px-8 pt-8 pb-16">{children}</main>

@@ -441,6 +441,116 @@
         }
       }
     },
+    "/decisions/{decision_id}/reason": {
+      "post": {
+        "summary": "Write Reason",
+        "description": "A person writes down why a decision exists (#127). Saved with source `note by <login>`,\nand a later scan that finds no reason keeps it.",
+        "operationId": "write_reason_decisions__decision_id__reason_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "decision_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Decision Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Decision"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/decisions/{decision_id}/assumptions": {
+      "post": {
+        "summary": "Add Assumption",
+        "description": "Add an assumption to a decision from the dashboard (#127).",
+        "operationId": "add_assumption_decisions__decision_id__assumptions_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "decision_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Decision Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssumeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assumption"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/assumptions/{assumption_id}/approve": {
       "post": {
         "summary": "Review Assumption",
@@ -668,6 +778,38 @@
           "login"
         ],
         "title": "ApproveRequest"
+      },
+      "AssumeRequest": {
+        "properties": {
+          "login": {
+            "type": "string",
+            "title": "Login"
+          },
+          "statement": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 3,
+            "title": "Statement"
+          },
+          "check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check",
+            "description": "same format as `dt assume --check`, e.g. \"dependency:botocore<1.31\""
+          }
+        },
+        "type": "object",
+        "required": [
+          "login",
+          "statement"
+        ],
+        "title": "AssumeRequest"
       },
       "Assumption": {
         "properties": {
@@ -1500,6 +1642,27 @@
           "login"
         ],
         "title": "LoginRequest"
+      },
+      "ReasonRequest": {
+        "properties": {
+          "login": {
+            "type": "string",
+            "title": "Login"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 3,
+            "title": "Reason",
+            "description": "why the decision exists"
+          }
+        },
+        "type": "object",
+        "required": [
+          "login",
+          "reason"
+        ],
+        "title": "ReasonRequest"
       },
       "RepoStats": {
         "properties": {

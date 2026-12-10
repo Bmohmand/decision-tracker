@@ -1,11 +1,12 @@
 import Link from "next/link";
 
-import { Badge, Card, PageTitle } from "@/components/ui";
+import { writeReason } from "@/app/actions";
+import { Badge, buttonClass, Card, ErrorNote, PageTitle } from "@/components/ui";
 import { listDecisions } from "@/lib/api";
 import type { Decision } from "@/lib/api";
 import { commentPrefix, decisionHref, githubLine, kindLabel, sentence, shortSha } from "@/lib/format";
 
-function Missing({ d, repo }: { d: Decision; repo: string }) {
+function Missing({ d, repo, back }: { d: Decision; repo: string; back: string }) {
   const indent = d.snippet.match(/^\s*/)?.[0] ?? "";
   return (
     <Card className="mb-3">
@@ -34,6 +35,20 @@ function Missing({ d, repo }: { d: Decision; repo: string }) {
             {"\n"}
             {d.snippet}
           </pre>
+          <form action={writeReason} className="mt-3 flex items-start gap-2.5">
+            <input type="hidden" name="id" value={d.id} />
+            <input type="hidden" name="back" value={back} />
+            <input
+              name="reason"
+              required
+              minLength={3}
+              maxLength={2000}
+              aria-label={`Reason for ${d.snippet}`}
+              placeholder="Or write the reason here if you know it"
+              className="min-w-0 flex-1 rounded-md border border-line bg-card px-3 py-1.5"
+            />
+            <button className={buttonClass("primary")}>Save</button>
+          </form>
         </div>
         <div className="flex flex-none flex-col items-end gap-1.5 text-[14px]">
           <a href={githubLine(repo, d.path, d.line, d.commit)}>View on GitHub</a>
@@ -46,10 +61,13 @@ function Missing({ d, repo }: { d: Decision; repo: string }) {
 
 export default async function MissingReasons({
   params,
+  searchParams,
 }: {
   params: Promise<{ owner: string; name: string }>;
+  searchParams: Promise<{ error?: string }>;
 }) {
   const { owner, name } = await params;
+  const { error } = await searchParams;
   const repo = `${owner}/${name}`;
   const all = await listDecisions(repo);
   const live = all.filter((d) => d.status !== "retired" && d.status !== "superseded");
@@ -69,14 +87,15 @@ export default async function MissingReasons({
           <>
             These lines look deliberate, but we couldn&apos;t find out why they were written. The
             scan reads a comment on the line or the line above it, then the commit message that
-            added it. The easiest fix is to ask whoever wrote the line, add a short comment above
-            it, and run <code>dt scan</code> again.
+            added it. If you know why, write it here. Otherwise ask whoever wrote the line and add
+            a short comment above it, and the next <code>dt scan</code> picks it up.
           </>
         }
       >
         Missing reasons
       </PageTitle>
 
+      <ErrorNote message={error} />
       {missing.length === 0 ? (
         <Card className="text-muted">
           Every decision in {repo} has a recorded reason.
@@ -85,7 +104,7 @@ export default async function MissingReasons({
         <div className="grid grid-cols-[1fr_260px] items-start gap-6">
           <div>
             {missing.map((d) => (
-              <Missing key={d.id} d={d} repo={repo} />
+              <Missing key={d.id} d={d} repo={repo} back={`/${repo}/reasons`} />
             ))}
           </div>
           <Card>

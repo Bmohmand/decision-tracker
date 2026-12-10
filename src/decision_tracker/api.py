@@ -16,7 +16,9 @@ from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+from decision_tracker import assumption_checks as ac
 from decision_tracker import pipeline, view
+from decision_tracker.cli import pinned_check
 from decision_tracker.models import (
     Approval,
     Assumption,
@@ -327,9 +329,71 @@ def resolve(decision_id: str, req: ResolveRequest) -> Decision:
     return d
 
 
+class ReasonRequest(BaseModel):
+    login: str
+    reason: str = Field(min_length=3, max_length=2000, description="why the decision exists")
+
+
+@app.post("/decisions/{decision_id}/reason", dependencies=[Depends(require_token)])
+def write_reason(decision_id: str, req: ReasonRequest) -> Decision:
+    """A person writes down why a decision exists (#127). Saved with source `note by <login>`,
+    and a later scan that finds no reason keeps it."""
+    reason = req.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(422, "write a few words")
+    d = store().write_reason(decision_id, req.login, reason)
+    if not d:
+        raise HTTPException(404, "no such decision")
+    return d
+
+
 # --- assumptions ------------------------------------------------------------
-# Pinning stays in `dt assume` / the Action: it has to evaluate the check at a commit, and the
-# deployed API has no checkout of the repo.
+# `dt assume` and the Action's `/assume` evaluate the check at a commit before pinning. The
+# deployed API has no checkout of the repo, so an assumption added here with a check is saved
+# pending, approved by the person who added it, and a push to main promotes it only if the
+# check is true there (spec 01). One without a check has nothing to test and is approved now.
+
+
+class AssumeRequest(BaseModel):
+    login: str
+    statement: str = Field(min_length=3, max_length=300)
+    check: str | None = Field(
+        default=None,
+        description='same format as `dt assume --check`, e.g. "dependency:botocore<1.31"',
+    )
+
+
+@app.post("/decisions/{decision_id}/assumptions", dependencies=[Depends(require_token)])
+def add_assumption(decision_id: str, req: AssumeRequest) -> Assumption:
+    """Add an assumption to a decision from the dashboard (#127)."""
+    s = store()
+    repo = s.repo_of(decision_id)
+    if repo is None:
+        raise HTTPException(404, "no such decision")
+    statement = req.statement.strip()
+    spec = (req.check or "").strip()
+    kind = params = None
+    if spec:
+        try:
+            kind, params = pinned_check(s, repo, decision_id, spec)
+        except ValueError as e:
+            raise HTTPException(400, f"bad check: {e}") from e
+    a = s.add_assumption(
+        decision_id,
+        statement,
+        check_type=kind.value if kind else None,
+        check_params=params,
+        reads=ac.reads(kind, params) if kind and params is not None else None,
+        provenance="human",
+        status="pending" if kind else "approved",
+        actor_login=req.login,
+        commit=None,
+        value=None,
+        detail=None,
+    )
+    if not a:
+        raise HTTPException(404, "no such decision")
+    return a
 
 
 @app.post("/assumptions/{assumption_id}/approve", dependencies=[Depends(require_token)])

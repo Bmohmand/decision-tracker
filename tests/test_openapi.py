@@ -13,6 +13,9 @@ ROUTES = {
     ("get", "/decisions/{decision_id}"),
     ("post", "/decisions/{decision_id}/approve"),
     ("post", "/decisions/{decision_id}/resolve"),
+    # #127 (needs-decision): a person writes a reason or adds an assumption from the dashboard
+    ("post", "/decisions/{decision_id}/reason"),
+    ("post", "/decisions/{decision_id}/assumptions"),
     ("post", "/assumptions/{assumption_id}/approve"),
     ("get", "/flags"),
     ("post", "/flags/{flag_id}/dismiss"),
