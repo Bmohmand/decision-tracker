@@ -1,10 +1,12 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-import { Badge, buttonClass, Card, SectionTitle, StaleBanner } from "@/components/ui";
-import { getFlags, getStats, getTree } from "@/lib/api";
-import type { DecisionSummary, FlagRecord, TreeNode } from "@/lib/api";
+import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner } from "@/components/ui";
+import { getFlags, getStats, getTree, listDecisions } from "@/lib/api";
+import type { DecisionSummary, FlagRecord } from "@/lib/api";
 import { decisionHref, firstLine, kindLabel, openFlags, plural, sentence, toActOn } from "@/lib/format";
+import { placeModules } from "@/lib/tree";
+import type { PlacedNode, Row } from "@/lib/tree";
 
 type Open = ReturnType<typeof openFlags>;
 
@@ -32,11 +34,12 @@ function StatusBadge({ d, open }: { d: DecisionSummary; open: Open }) {
   );
 }
 
-function DecisionRow({ d, repo, open, depth }: {
-  d: DecisionSummary;
+function DecisionRow({ d, repo, open, depth, node }: {
+  d: Row;
   repo: string;
   open: Open;
   depth: number;
+  node: string;
 }) {
   const flagged = open.stale.has(d.id);
   const stale = d.status === "stale" || flagged;
@@ -44,6 +47,7 @@ function DecisionRow({ d, repo, open, depth }: {
     <Link
       href={decisionHref(repo, d.id)}
       data-testid="decision-row"
+      data-node={node}
       className={`block border-t border-line py-3 pr-5 text-ink ${
         stale ? "bg-stalebg" : "hover:bg-soft"
       }`}
@@ -55,6 +59,12 @@ function DecisionRow({ d, repo, open, depth }: {
           {d.symbol ? ` in ${d.symbol}()` : ""}
         </span>
         <code className="min-w-0 break-all">{d.snippet}</code>
+        {/* a module-level decision sits on its folder (spec 03); say which file holds it */}
+        {d.file && (
+          <span className="flex-none text-[14px] whitespace-nowrap text-muted">
+            whole folder, in {d.file}
+          </span>
+        )}
         <span className="ml-auto flex flex-none gap-1.5">
           <StatusBadge d={d} open={open} />
         </span>
@@ -85,22 +95,23 @@ function DecisionRow({ d, repo, open, depth }: {
   );
 }
 
-function flagCount(node: TreeNode, open: Open): number {
+function flagCount(node: PlacedNode, open: Open): number {
   const here = node.decisions.filter((d) => open.stale.has(d.id)).length;
-  return Object.values(node.children).reduce((n, c) => n + flagCount(c, open), here);
+  return node.children.reduce((n, c) => n + flagCount(c, open), here);
 }
 
 function Node({ node, repo, open, depth }: {
-  node: TreeNode;
+  node: PlacedNode;
   repo: string;
   open: Open;
   depth: number;
 }) {
-  const isDir = Object.keys(node.children).length > 0;
   const flagged = flagCount(node, open);
   return (
     <>
       <div
+        data-testid="tree-node"
+        data-path={node.path}
         className={`flex items-center gap-2 border-t border-line py-2.5 pr-5 first:border-t-0 ${
           depth === 0 ? "bg-soft font-semibold" : "font-medium"
         }`}
@@ -108,7 +119,7 @@ function Node({ node, repo, open, depth }: {
       >
         <span className="font-mono text-[14px]">
           {node.name}
-          {isDir ? "/" : ""}
+          {node.dir ? "/" : ""}
         </span>
         <span className="ml-auto flex items-center gap-3 text-[14px] font-normal text-muted">
           {node.stale > 0 && <span className="text-stale">{node.stale} stale on main</span>}
@@ -117,9 +128,9 @@ function Node({ node, repo, open, depth }: {
         </span>
       </div>
       {node.decisions.map((d) => (
-        <DecisionRow key={d.id} d={d} repo={repo} open={open} depth={depth} />
+        <DecisionRow key={d.id} d={d} repo={repo} open={open} depth={depth} node={node.path} />
       ))}
-      {Object.values(node.children).map((c) => (
+      {node.children.map((c) => (
         <Node key={c.path} node={c} repo={repo} open={open} depth={depth + 1} />
       ))}
     </>
@@ -127,18 +138,14 @@ function Node({ node, repo, open, depth }: {
 }
 
 /** The tree with only the decisions that match, counts redone, empty folders dropped. */
-function prune(node: TreeNode, keep: (d: DecisionSummary, path: string) => boolean): TreeNode | null {
+function prune(node: PlacedNode, keep: (d: Row, path: string) => boolean): PlacedNode | null {
   const decisions = node.decisions.filter((d) => keep(d, node.path));
-  const children: Record<string, TreeNode> = {};
-  for (const [k, c] of Object.entries(node.children)) {
-    const p = prune(c, keep);
-    if (p) children[k] = p;
-  }
-  const count = decisions.length + Object.values(children).reduce((n, c) => n + c.count, 0);
+  const children = node.children.map((c) => prune(c, keep)).filter((c) => c !== null);
+  const count = decisions.length + children.reduce((n, c) => n + c.count, 0);
   if (count === 0) return null;
   const stale =
     decisions.filter((d) => d.status === "stale").length +
-    Object.values(children).reduce((n, c) => n + c.stale, 0);
+    children.reduce((n, c) => n + c.stale, 0);
   return { ...node, decisions, children, count, stale };
 }
 
@@ -232,18 +239,28 @@ export default async function Overview({
   searchParams,
 }: {
   params: Promise<{ owner: string; name: string }>;
-  searchParams: Promise<{ q?: string; kind?: string; show?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { owner, name } = await params;
-  const sp = await searchParams;
+  // a repeated param (?q=a&q=b) arrives as an array: take the first, never crash on it
+  const raw = await searchParams;
+  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+  const sp = { q: one(raw.q), kind: one(raw.kind), show: one(raw.show), error: one(raw.error) };
   const repo = `${owner}/${name}`;
-  const [stats, tree, flags] = await Promise.all([getStats(repo), getTree(repo), getFlags(repo)]);
+  const [stats, apiTree, flags, decisions] = await Promise.all([
+    getStats(repo),
+    getTree(repo),
+    getFlags(repo),
+    listDecisions(repo),
+  ]);
   const open = openFlags(flags);
+  // module-level decisions sit on their folder, not on the file (spec 03)
+  const tree = placeModules(apiTree, decisions);
 
   const all: DecisionSummary[] = [];
-  const walk = (n: TreeNode) => {
+  const walk = (n: PlacedNode) => {
     all.push(...n.decisions);
-    Object.values(n.children).forEach(walk);
+    n.children.forEach(walk);
   };
   walk(tree);
   const onMain = all.filter((d) => d.status === "stale");
@@ -251,14 +268,20 @@ export default async function Overview({
   const alert = onMain.length > 0 || staleFlags.length > 0;
   const a = stats.assumptions;
   const tracked = a.holding + a.broken + a.unknown;
-  const noReason = stats.decisions - stats.with_reason;
-  const kinds = Object.entries(stats.by_kind).sort((x, y) => y[1] - x[1]);
+  // count what is still live, like the nav badge and the Missing reasons page: the stats
+  // endpoint also counts retired and superseded decisions
+  const live = decisions.filter((d) => d.status !== "retired" && d.status !== "superseded");
+  const withReason = live.filter((d) => d.reason).length;
+  const noReason = live.length - withReason;
+  const kindCounts = new Map<string, number>();
+  for (const d of live) kindCounts.set(d.kind, (kindCounts.get(d.kind) ?? 0) + 1);
+  const kinds = [...kindCounts].sort((x, y) => y[1] - x[1]);
 
   // filters: plain GET params, so a filtered view is a link you can share
   const q = (sp.q ?? "").trim().toLowerCase();
   const kind = kinds.some(([k]) => k === sp.kind) ? sp.kind : undefined;
   const show: Show = SHOW.some(([k]) => k === sp.show) ? (sp.show as Show) : "all";
-  const keep = (d: DecisionSummary, path: string) =>
+  const keep = (d: Row, path: string) =>
     (!kind || d.kind === kind) &&
     (show !== "attention" || d.status === "stale" || open.stale.has(d.id) || open.undo.has(d.id)) &&
     (show !== "noreason" || !d.reason) &&
@@ -278,6 +301,7 @@ export default async function Overview({
 
   return (
     <>
+      <ErrorNote message={sp.error} />
       {alert && <Banner repo={repo} onMain={onMain} flags={staleFlags} />}
 
       <div className="grid grid-cols-4 gap-4">
@@ -298,7 +322,7 @@ export default async function Overview({
             Open the inbox
           </Link>
         </Stat>
-        <Stat label="Decisions found" value={stats.decisions}>
+        <Stat label="Decisions found" value={live.length}>
           <Rows rows={kinds.slice(0, 4).map(([k, n]) => [sentence(kindLabel(k)), n])} />
           {kinds.length > 4 && (
             <div className="text-[14px] text-muted">and {plural(kinds.length - 4, "other kind")}</div>
@@ -308,12 +332,12 @@ export default async function Overview({
           label="Have a reason"
           value={
             <>
-              {stats.with_reason}
-              <span className="text-[17px] font-normal text-muted"> of {stats.decisions}</span>
+              {withReason}
+              <span className="text-[17px] font-normal text-muted"> of {live.length}</span>
             </>
           }
         >
-          <Bar parts={[[stats.with_reason, "bg-ok"], [noReason, "bg-unkbg"]]} />
+          <Bar parts={[[withReason, "bg-ok"], [noReason, "bg-unkbg"]]} />
           <div className="text-[14px] text-muted">
             {noReason === 0 ? (
               "Every decision has one."
@@ -377,7 +401,7 @@ export default async function Overview({
         </select>
         {show !== "all" && <input type="hidden" name="show" value={show} />}
         <button className={buttonClass()}>Search</button>
-        <div className="ml-auto flex gap-1.5" aria-label="Show">
+        <div className="ml-auto flex gap-1.5" role="group" aria-label="Show">
           {SHOW.map(([key, label]) => (
             <Link
               key={key}
@@ -406,10 +430,10 @@ export default async function Overview({
           </div>
         )}
         {shown?.decisions.map((d) => (
-          <DecisionRow key={d.id} d={d} repo={repo} open={open} depth={0} />
+          <DecisionRow key={d.id} d={d} repo={repo} open={open} depth={0} node={shown.path} />
         ))}
         {shown &&
-          Object.values(shown.children).map((c) => (
+          shown.children.map((c) => (
             <Node key={c.path} node={c} repo={repo} open={open} depth={0} />
           ))}
       </Card>

@@ -3,6 +3,16 @@ would have flagged with what actually happened to each version pin.
 
     python scripts/bench/replay.py path/to/clone --name owner/repo --json out.json
 
+With `--github` (spec 04, slice 04-5) the reason finder also reads the PR behind each pin and
+the issues it closes, through `github.RestClient` (token from GITHUB_TOKEN or GH_TOKEN, call
+budget from DT_GITHUB_MAX; the flag turns DT_PR_REASONS on for its own run). Each pin's reason
+is then found twice, without and with GitHub, so one run reports both. Off by default: without
+the flag nothing touches the network.
+
+    python scripts/bench/replay.py --sample 30 --seed 91 --sample-from a.json b.json c.json
+
+draws the PR- and issue-sourced reasons for the hand check from finished `--github` runs.
+
 Walks the first-parent history of HEAD, oldest first, stopping at every commit that touches a
 dependency file the pin detector reads (`requirements*.txt`, `pyproject.toml`, `setup.cfg`).
 Nothing is checked out: files are read with `git show`.
@@ -23,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import subprocess
 from collections import Counter
@@ -35,6 +46,7 @@ from packaging.utils import canonicalize_name
 
 from decision_tracker import assumption_checks as ac
 from decision_tracker import checks, reasons
+from decision_tracker import github as gh
 from decision_tracker.detectors import detect_version_pins
 from decision_tracker.models import Check, Decision
 
@@ -51,6 +63,64 @@ _ROUTINE = re.compile(r"^\W*(?:(?:bump|update|upgrade)\b|build\(deps\)|chore\(de
 
 def is_routine(reason: str | None) -> bool:
     return bool(reason) and bool(_ROUTINE.match(reason.splitlines()[0]))
+
+
+THREAD_KINDS = ("PR", "PR review", "issue")
+
+
+def source_kind(source: str | None) -> str:
+    """Where a reason came from: none, inline, commit, PR, PR review or issue."""
+    source = source or "none"
+    if source.startswith("issue #"):
+        return "issue"
+    if source.startswith("PR #"):
+        return "PR review" if source.endswith(" review") else "PR"
+    return source.split()[0]
+
+
+def _real(d: Decision) -> bool:
+    return bool(d.reason) and not is_routine(d.reason)
+
+
+class Recorder:
+    """Passes lookups through to a GitHub client and counts them, so the replay can tell which
+    pins needed GitHub at all and which of those got an answer."""
+
+    def __init__(self, inner: gh.GitHub) -> None:
+        self.inner = inner
+        self.lookups = 0
+
+    @property
+    def available(self) -> bool:
+        return self.inner.available
+
+    @property
+    def repo(self) -> str:
+        return self.inner.repo
+
+    @property
+    def stopped(self) -> str | None:
+        return self.inner.stopped
+
+    @property
+    def unanswered(self) -> int:
+        return self.inner.unanswered
+
+    def pulls_for_commit(self, sha: str) -> list[gh.Json]:
+        self.lookups += 1
+        return self.inner.pulls_for_commit(sha)
+
+    def review_comments(self, number: int) -> list[gh.Json]:
+        self.lookups += 1
+        return self.inner.review_comments(number)
+
+    def issue_comments(self, number: int) -> list[gh.Json]:
+        self.lookups += 1
+        return self.inner.issue_comments(number)
+
+    def issue(self, number: int) -> gh.Json | None:
+        self.lookups += 1
+        return self.inner.issue(number)
 
 
 def _git(repo: Path, *args: str, check: bool = False) -> str:
@@ -129,6 +199,10 @@ class Pin:
     stale_at: list[int] = field(default_factory=list)
     changed_at: list[int] = field(default_factory=list)  # history indexes where it changed
     given_up_at: list[int] = field(default_factory=list)
+    # only in a run with GitHub: the reason found without it, and whether every lookup this
+    # pin needed was answered (None: it needed none)
+    before: Decision | None = None
+    answered: bool | None = None
 
 
 def _pins(path: str, text: str | None) -> dict[str, tuple[Decision, str]]:
@@ -189,7 +263,13 @@ def baseline_assumption(pin: Pin, names: set[str], files: dict[str, str]) -> dic
 # --- replay ---------------------------------------------------------------------------
 
 
-def replay(repo: Path, window: int = 50, max_commits: int | None = None) -> dict[str, Any]:
+def replay(
+    repo: Path,
+    window: int = 50,
+    max_commits: int | None = None,
+    github: gh.GitHub | None = None,
+) -> dict[str, Any]:
+    recorder = Recorder(github) if github else None
     history = _git(repo, "rev-list", "--first-parent", "--reverse", "HEAD", check=True).split()
     index = {sha: i for i, sha in enumerate(history)}
     touching = _git(
@@ -269,11 +349,19 @@ def replay(repo: Path, window: int = 50, max_commits: int | None = None) -> dict
                     del live[(p, pkg)]
                 if pkg in new:
                     d, spec = new[pkg]
-                    reasons.find_reason(repo, d, files[p], rev=sha)
+                    before, answered = None, None
+                    if recorder:
+                        before = reasons.find_reason(repo, d.model_copy(), files[p], rev=sha)
+                        asked, missed = recorder.lookups, recorder.unanswered
+                        reasons.find_reason(repo, d, files[p], rev=sha, github=recorder)
+                        if recorder.lookups > asked:
+                            answered = recorder.unanswered == missed and recorder.available
+                    else:
+                        reasons.find_reason(repo, d, files[p], rev=sha)
                     check = checks.build_check(d)
                     if check and not checks.evaluate(check, files[p]).passed:
                         check = None  # hard rule 4: must pass where the decision was made
-                    pin = Pin(p, pkg, spec, d, i, sha, check)
+                    pin = Pin(p, pkg, spec, d, i, sha, check, before=before, answered=answered)
                     live[(p, pkg)] = pin
                     all_pins.append(pin)
                     born.append(pin)
@@ -344,7 +432,7 @@ def score(
     hits = sum(1 for f in scored if f["pin_changed_within_window"])
     strict_hits = sum(1 for f in scored if f["pin_given_up_within_window"])
     with_reason = sum(1 for p in all_pins if p.decision.reason)
-    real = sum(1 for p in all_pins if p.decision.reason and not is_routine(p.decision.reason))
+    real = sum(1 for p in all_pins if _real(p.decision))
 
     def pct(a: int, b: int) -> float | None:
         return round(100 * a / b, 1) if b else None
@@ -358,9 +446,7 @@ def score(
         "distinct_pins": len({(p.path, p.package) for p in all_pins}),
         "pins_with_reason": with_reason,
         "reason_pct": pct(with_reason, n),
-        "reason_sources": dict(
-            Counter((p.decision.reason_source or "none").split()[0] for p in all_pins)
-        ),
+        "reason_sources": dict(Counter(source_kind(p.decision.reason_source) for p in all_pins)),
         "pins_with_real_reason": real,
         "real_reason_pct": pct(real, n),
         "pins_with_check": sum(1 for p in all_pins if p.check),
@@ -386,26 +472,100 @@ def score(
         "window": window,
         "stale_flag_list": stale_flags,
         "given_up_list": given_up,
+        **github_score(all_pins),
     }
+
+
+def github_score(all_pins: list[Pin]) -> dict[str, Any]:
+    """Before and after for a run with GitHub (spec 04, "Measuring it"); empty without one.
+
+    "Before" is the reason the same code finds without GitHub, at the same commit. A pin
+    *needed a lookup* when the reason finder asked GitHub about it (no inline comment, and no
+    commit message that says more than a bump). It is *answered* when every one of its lookups
+    got an answer from GitHub; the rest hit the call budget or a rate limit and keep the reason
+    they had, so they hold the "after" numbers down.
+    """
+    pins = [(p, p.before) for p in all_pins if p.before is not None]
+    if not pins:
+        return {}
+    n = len(pins)
+    needed = [p for p, _ in pins if p.answered is not None]
+    from_thread = [p for p, _ in pins if source_kind(p.decision.reason_source) in THREAD_KINDS]
+    real_before = sum(1 for _, b in pins if _real(b))
+    return {
+        "before": {
+            "pins_with_reason": sum(1 for _, b in pins if b.reason),
+            "pins_with_real_reason": real_before,
+            "real_reason_pct": round(100 * real_before / n, 1),
+            "reason_sources": dict(Counter(source_kind(b.reason_source) for _, b in pins)),
+        },
+        "pins_needing_lookup": len(needed),
+        "pins_lookup_answered": sum(1 for p in needed if p.answered),
+        # what the thread source replaced: nothing, or a commit message that was only a bump
+        "thread_reasons_replacing": dict(
+            Counter(source_kind(p.before.reason_source if p.before else None) for p in from_thread)
+        ),
+        "thread_reasons_real": sum(1 for p in from_thread if _real(p.decision)),
+        "thread_reason_list": [
+            {
+                "path": p.path,
+                "pin": p.decision.snippet,
+                "born_commit": p.born_commit,
+                "source": p.decision.reason_source,
+                "reason": p.decision.reason,
+            }
+            for p in from_thread
+        ],
+    }
+
+
+def draw_sample(results: list[dict[str, Any]], n: int, seed: int) -> list[dict[str, Any]]:
+    """`n` PR- and issue-sourced reasons for the hand check, drawn with a fixed seed from the
+    runs' `thread_reason_list`s. The pool is put in a fixed order first, so the same runs and
+    seed give the same rows."""
+    pool = [{"repo": r["repo"], **row} for r in results for row in r.get("thread_reason_list", [])]
+    pool.sort(key=lambda row: (row["repo"], row["born_commit"], row["path"], row["pin"]))
+    return random.Random(seed).sample(pool, min(n, len(pool)))
 
 
 def main() -> None:
     os.environ.pop("ANTHROPIC_API_KEY", None)  # deterministic: no LLM pass in the reason finder
     ap = argparse.ArgumentParser(description=(__doc__ or "Replay benchmark").splitlines()[0])
-    ap.add_argument("repo", type=Path)
+    ap.add_argument("repo", type=Path, nargs="?")
     ap.add_argument("--name", default=None)
     ap.add_argument("--window", type=int, default=50, help="commits a STALE flag has to come true")
     ap.add_argument("--max-commits", type=int, default=None)
     ap.add_argument("--json", type=Path, default=None)
+    ap.add_argument("--github", action="store_true", help="also read PRs and issues")
+    ap.add_argument("--sample-from", type=Path, nargs="+", default=None, metavar="JSON")
+    ap.add_argument("--sample", type=int, default=30)
+    ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
+    if args.sample_from:
+        runs = [json.loads(path.read_text()) for path in args.sample_from]
+        print(json.dumps(draw_sample(runs, args.sample, args.seed), indent=2))
+        return
+    if args.repo is None:
+        ap.error("give the path of a clone")
+    client = None
+    if args.github:
+        env = {**os.environ, "DT_PR_REASONS": "1"}
+        if args.name:
+            env["DT_REPO_ID"] = args.name
+        client = gh.client_from_env(args.repo, env)
+        if client is None:
+            raise SystemExit("--github needs GITHUB_TOKEN or GH_TOKEN, and --name owner/repo")
     result = {
         "repo": args.name or args.repo.name,
-        **replay(args.repo, args.window, args.max_commits),
+        **replay(args.repo, args.window, args.max_commits, client),
     }
     result["head"] = _git(args.repo, "rev-parse", "--short", "HEAD").strip()
+    if client:
+        result["github_calls"] = client.calls
+        result["github_stopped"] = client.stopped
     if args.json:
         args.json.write_text(json.dumps(result, indent=2))
-    lists = ("stale_flag_list", "given_up_list")
+    lists = ("stale_flag_list", "given_up_list", "thread_reason_list")
     print(json.dumps({k: v for k, v in result.items() if k not in lists}, indent=2))
 
 

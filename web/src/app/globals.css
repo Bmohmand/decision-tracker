@@ -42,6 +42,11 @@
     letter-spacing: -0.01em;
   }
 
+  /* on the dark header band the accent ring is too faint (2:1): use the band's light ink */
+  header :focus-visible {
+    outline-color: var(--color-bandink);
+  }
+
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;

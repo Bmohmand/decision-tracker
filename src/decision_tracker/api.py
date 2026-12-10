@@ -22,6 +22,7 @@ from decision_tracker.models import (
     Assumption,
     Decision,
     DecisionStatus,
+    Dependent,
     EventRecord,
     FlagRecord,
     FlagState,
@@ -242,6 +243,9 @@ def list_decisions(
 class DecisionDetail(Decision):
     assumptions: list[Assumption]  # each with its latest evaluation
     events: list[EventRecord]  # history, oldest first
+    # who relies on this one: approved and pending `decision` assumptions pointing at it
+    # (spec 03; computed on each read, never stored)
+    dependents: list[Dependent]
 
 
 @app.get("/decisions/{decision_id}")
@@ -253,6 +257,16 @@ def get_decision(decision_id: str) -> DecisionDetail:
         **d.model_dump(),
         assumptions=store().list_assumptions(decision_id),
         events=store().decision_events(decision_id),
+        dependents=[
+            Dependent(
+                assumption_id=a.id,
+                decision_id=o.id,
+                snippet=o.snippet,
+                path=o.path,
+                status=a.status,
+            )
+            for a, o in store().dependents_of(decision_id)
+        ],
     )
 
 

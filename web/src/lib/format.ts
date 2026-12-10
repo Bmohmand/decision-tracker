@@ -31,7 +31,8 @@ export function when(iso: string): string {
  * keeps the part before the semicolon. */
 export const evidence = (text: string | null) => (text ? text.split(";")[0] : null);
 
-export const decisionHref = (repo: string, id: string) => `/${repo}/decisions/${id}`;
+export const decisionHref = (repo: string, id: string) => 
+  `/${repo}/decisions/${encodeURIComponent(id)}`;
 
 /** Open flags by decision. A decision only gets status `stale` once the change is on main,
  * so while a PR is open the STALE badge has to come from its flags. */
@@ -46,9 +47,10 @@ export function openFlags(flags: FlagRecord[]) {
   return { stale, undo };
 }
 
-/** The line on GitHub at the commit that wrote it, or at the default branch without one. */
-export const githubLine = (repo: string, path: string, line: number, commit?: string | null) =>
-  `https://github.com/${repo}/blob/${commit && /^[0-9a-f]{7,40}$/.test(commit) ? commit : "HEAD"}/${path
+/** The line on GitHub as it is now. `line` is the current line number (sync moves it as the
+ *  file changes), so the link is to the default branch, not the commit that wrote the line. */
+export const githubLine = (repo: string, path: string, line: number) =>
+  `https://github.com/${repo}/blob/HEAD/${path
     .split("/")
     .map(encodeURIComponent)
     .join("/")}#L${line}`;

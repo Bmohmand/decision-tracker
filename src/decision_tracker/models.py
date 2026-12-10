@@ -113,6 +113,17 @@ class Assumption(BaseModel):
     detail: str | None = None
 
 
+class Dependent(BaseModel):
+    """A `decision` assumption pointing at a decision (spec 03): who relies on it. Computed
+    for `GET /decisions/{id}`, never stored."""
+
+    assumption_id: int
+    decision_id: str  # the decision that relies on this one
+    snippet: str
+    path: str
+    status: AssumptionStatus  # of the assumption: approved, or pending (not counted yet)
+
+
 class StaleFlag(BaseModel):
     """An approved assumption that was true at base and is false at the PR's merge commit."""
 
@@ -120,6 +131,10 @@ class StaleFlag(BaseModel):
     assumption: Assumption
     before: str  # check detail at base
     after: str  # check detail at the merge commit
+    # spec 03, a `decision` assumption: the decision it points at, and the decisions that in
+    # turn rely on the flagged one (context for the comment, never flags)
+    depends_on: Decision | None = None
+    dependents: list[Decision] = Field(default_factory=list)
 
 
 class PRReport(BaseModel):

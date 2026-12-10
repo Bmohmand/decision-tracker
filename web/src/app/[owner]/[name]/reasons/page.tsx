@@ -6,7 +6,6 @@ import type { Decision } from "@/lib/api";
 import { commentPrefix, decisionHref, githubLine, kindLabel, sentence, shortSha } from "@/lib/format";
 
 function Missing({ d, repo }: { d: Decision; repo: string }) {
-  const indent = d.snippet.match(/^\s*/)?.[0] ?? "";
   return (
     <Card className="mb-3">
       <div data-testid="missing-reason" className="flex items-start gap-4">
@@ -28,7 +27,6 @@ function Missing({ d, repo }: { d: Decision; repo: string }) {
           {/* what the fix looks like: a comment on the line above, which the scan reads first */}
           <pre className="mt-3 overflow-x-auto rounded-md border border-line bg-soft px-3.5 py-2.5 font-mono text-[13.5px] leading-relaxed">
             <span className="text-muted italic">
-              {indent}
               {commentPrefix(d.path)} why this line is here
             </span>
             {"\n"}
@@ -36,7 +34,7 @@ function Missing({ d, repo }: { d: Decision; repo: string }) {
           </pre>
         </div>
         <div className="flex flex-none flex-col items-end gap-1.5 text-[14px]">
-          <a href={githubLine(repo, d.path, d.line, d.commit)}>View on GitHub</a>
+          <a href={githubLine(repo, d.path, d.line)}>View on GitHub</a>
           <Link href={decisionHref(repo, d.id)}>Open the decision</Link>
         </div>
       </div>
