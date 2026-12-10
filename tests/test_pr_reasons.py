@@ -322,11 +322,58 @@ def test_bots_are_exact_names_not_substrings(tmp_path: Path) -> None:
 
 def test_closing_references_are_bounded(tmp_path: Path) -> None:
     sha = make_repo(tmp_path, "Tidy requirements (#7)")
-    body = "pad " * 2000 + "Fixes #99999999999, fixes #0, closes #12\n\n## Changelog\n\nfixes #44"
+    template = "<!-- e.g. Closes #45 -->\n<!-<!-- a -->- fixes #46 -->\n"
+    body = (
+        template
+        + "pad " * 2000
+        + "Fixes #99999999999, fixes #0, closes #12\n\n## Changelog\n\nfixes #44"
+    )
+    why = {"title": "Pin", "body": WHY, "user": HUMAN}  # #45, #46: only in HTML comments
     fake = FakeGitHub(
         pulls={sha: [pr(body=body), "junk"]},
-        issues={12: {"title": "Uploads fail", "body": WHY, "user": HUMAN}, 44: "junk"},
+        issues={12: {"title": "Uploads fail", "body": WHY, "user": HUMAN}, 44: "junk", 45: why},
         comments={12: ["junk"]},
     )
+    fake.issues[46] = why
     assert find(tmp_path, fake).reason_source == "issue #12 via PR #7"  # past 4 KB of the body
     assert [n for kind, n in fake.asked if kind == "issue"] == [12]
+
+
+def test_the_llm_reads_the_passage_it_would_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#108: the LLM never claims a PR as its source without having read it. Since 04-3 (#89)
+    it reads the thread when a passage won, so its answer may replace the passage."""
+    sha = make_repo(tmp_path, "Tidy requirements (#7)")
+    seen: list[list[str]] = []
+    answer = "a guess"
+
+    def fake_llm(d: Decision, commit_msg: str, context: str, thread: Any = ()) -> reasons.LLMReason:
+        seen.append([p.text for p in thread])
+        return reasons.LLMReason(reason=answer, assumption="something")
+
+    monkeypatch.setattr(reasons, "_llm_reason", fake_llm)
+    d = find(tmp_path, FakeGitHub(pulls={sha: [pr(body=WHY)]}))
+    assert seen and any(WHY in t for t in seen[-1])  # the passage was in what it read
+    assert d.reason_source == "llm over PR #7"
+    # an "unknown" answer keeps the passage
+    answer = "unknown"
+    d = find(tmp_path, FakeGitHub(pulls={sha: [pr(body=WHY)]}))
+    assert (d.reason, d.reason_source) == (WHY, "PR #7")
+    # with no passage, the LLM pass still runs as before
+    answer = "a guess"
+    d = find(tmp_path, FakeGitHub(pulls={sha: [pr()]}))
+    assert d.reason_source == "llm over PR #7"  # it read the (unmatched) thread
+
+
+def test_a_spent_budget_falls_back_to_the_commit(tmp_path: Path) -> None:
+    sha = make_repo(tmp_path, "Bump urllib3 from 1.26.0 to 1.26.5")
+    fake = FakeGitHub(
+        pulls={sha: [pr(body="Housekeeping.\n\nCloses #12")]},
+        reviews={7: [{"path": "requirements.txt", "body": WHY, "user": HUMAN}]},
+        comments={7: [{"body": WHY, "user": HUMAN}]},
+        issues={12: {"title": "Pin", "body": WHY, "user": HUMAN}},
+        stop_after=1,
+    )
+    assert find(tmp_path, fake).reason_source == f"commit {sha[:7]}"
+    assert fake.asked == [("commit", sha)]  # stopped once `available` went False

@@ -222,15 +222,28 @@ def test_the_source_names_the_pr_when_only_an_issue_was_readable(
     assert d.reason_source == "llm over PR #987654321"
 
 
-def test_a_plain_reason_keeps_the_thread_out_of_the_prompt(
+def test_a_passage_that_won_is_in_the_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The model may only replace a PR passage it has read (#108)."""
     sha = make_repo(tmp_path)
     why = "urllib3 2.0 breaks botocore, so stay below 2."
     llm = use_llm(monkeypatch, ANSWER)
     d = find(tmp_path, thread(sha, why))
+    assert "<data-" in llm.prompts[0] and why in llm.prompts[0]
+    assert d.reason_source == "llm over PR #7"
+
+
+def test_a_plain_reason_keeps_the_thread_out_of_the_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit message won (it mentions the line and isn't a bare bump): the model reads
+    that, not the thread."""
+    sha = make_repo(tmp_path, f"Pin {PIN}: urllib3 2.0 breaks botocore")
+    llm = use_llm(monkeypatch, ANSWER)
+    d = find(tmp_path, thread(sha, "urllib3 2.0 breaks botocore, so stay below 2."))
     assert "<data-" not in llm.prompts[0] and HINT not in llm.prompts[0]
-    assert d.reason_source == "llm over PR #7"  # as before this slice: llm over the plain source
+    assert d.reason_source == f"llm over commit {sha[:7]}"
 
 
 def test_without_a_key_or_a_client_nothing_changes(

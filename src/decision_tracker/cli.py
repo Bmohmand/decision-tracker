@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -80,6 +81,16 @@ def _scan(
     return 0
 
 
+def _say_unknown(count: int, subject: str) -> None:
+    """One footer line for the checks that gave no answer and have no flag: unknown never
+    flags, but it must not read as "fine" either."""
+    if count:
+        print(
+            f"\n_{count} check(s) on the code {subject} touches could not be evaluated "
+            "(no answer right now), so nothing is flagged for them._"
+        )
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     root = Path(args.path)
     store = Store(args.db)
@@ -102,9 +113,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             return 2
         report = pipeline.check_tree(root, known, tree, changed, assumptions)
         print(pipeline.render_comment(report, subject="this commit"))
+        _say_unknown(len(report.unknown), "this commit")
     else:
         report = pipeline.check_pr(root, known, args.base, args.head, assumptions)
-        answered = 0
+        answered = kept = 0
+        silent = len(report.unknown)
         if args.pr is not None:
             saved = store.record_flags(_repo_name(root), args.pr, report, pr_title=args.pr_title)
             # a flag a human answered (still valid, dismissed) isn't shown again
@@ -117,9 +130,25 @@ def cmd_check(args: argparse.Namespace) -> int:
             report.broken = [f for f in report.broken if ("undo", f.decision.id) not in done]
             report.stale = [f for f in report.stale if ("stale", f.decision.id) not in done]
             answered = before - len(report.broken) - len(report.stale)
+            waiting = {
+                f.assumption.id
+                for f in saved
+                if f.kind == "stale"
+                and f.state == "open"
+                and f.assumption is not None
+                and f.assumption.id in report.unknown
+            }
+            kept = len(waiting)
+            silent = len(set(report.unknown) - waiting)
         print(pipeline.render_comment(report))
         if answered:
             print(f"\n_{answered} flag(s) on this PR already answered by a person._")
+        if kept:
+            print(
+                f"\n_{kept} STALE flag(s) raised earlier on this PR could not be checked again "
+                "(the check has no answer right now), so they stay open._"
+            )
+        _say_unknown(silent, "this PR")
     if args.counts:
         counts = {
             "undo": len(report.broken),
@@ -129,6 +158,26 @@ def cmd_check(args: argparse.Namespace) -> int:
         }
         Path(args.counts).write_text(json.dumps(counts))
     return 1 if (report.broken or report.stale) and args.fail_on_break else 0
+
+
+EVALUATED = ("approved", "pending")  # the assumption statuses a check is ever evaluated for
+
+
+def cmd_check_kinds(args: argparse.Namespace) -> int:
+    """The check kinds this repo's assumptions use, one per line. The Action reads it to install
+    Semgrep only for a repo that has `semgrep` checks (spec 05 §2). Only assumptions that can be
+    evaluated count: `approved` (the funnel) and `pending` (promotion on main). A rejected one,
+    or any status added later, never triggers an install."""
+    store = Store(args.db)
+    ids = {d.id for d in store.list_decisions(_repo_name(Path(args.path)))}
+    kinds = {
+        a.check_type
+        for a in store.list_assumptions()
+        if a.decision_id in ids and a.check_type and a.status in EVALUATED
+    }
+    for kind in sorted(kinds):
+        print(kind)
+    return 0
 
 
 def cmd_command(args: argparse.Namespace) -> int:
@@ -263,9 +312,32 @@ def cmd_db_status(args: argparse.Namespace) -> int:
     return 3
 
 
+# the kinds whose check is written `<type>:{json params}`; `decision` takes an id instead
+JSON_KINDS = tuple(k.value for k in ac.CheckKind if k is not ac.CheckKind.DECISION)
+
+
+class NotJSON(ValueError):
+    """The `{...}` params of a check did not parse as JSON."""
+
+
 def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
-    """`dependency:botocore<1.31` or `<type>:{json params}`, e.g.
-    `symbol:{"file": "payments/client.py", "qualname": "refund"}`."""
+    """`dependency:botocore<1.31`, `decision:<id>` or `<type>:{json params}`, e.g.
+    `symbol:{"file": "payments/client.py", "qualname": "refund"}` or
+    `semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent",
+    "pattern": "eval(...)"}` (spec 05). A dependency declared in a subfolder manifest names it
+    after an `@`: `dependency:httpx<0.28@services/api/requirements.txt` (the `file` param;
+    without it the check reads the root manifests). Raises ValueError and nothing else,
+    whatever the text.
+
+    For `decision:<id>` only the id is returned: `resolve_decision_check` fills in the rest
+    from the store before the check is evaluated or saved."""
+    try:
+        return _parse_check(spec)
+    except RecursionError:
+        raise ValueError("the params are nested too deeply") from None
+
+
+def _parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     kind_s, sep, rest = spec.partition(":")
     try:
         kind = ac.CheckKind(kind_s.strip())
@@ -275,21 +347,102 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     rest = rest.strip()
     if not sep or not rest:
         raise ValueError("--check needs <type>:<params>")
+    if kind is ac.CheckKind.DECISION:
+        if not re.fullmatch(r"[0-9a-f]+", rest):
+            # the snapshot of the other decision comes from its stored row, never typed text
+            raise ValueError("decision checks take a decision id (hex): decision:<id>")
+        return kind, {"decision_id": rest}
     if rest.startswith("{"):
-        params = json.loads(rest)
+        try:
+            params = json.loads(rest)
+        except json.JSONDecodeError as e:
+            raise NotJSON(f"the params are not valid JSON ({e})") from e
         if not isinstance(params, dict):
             raise ValueError("check params must be a JSON object")
     elif kind is ac.CheckKind.DEPENDENCY:
+        file: str | None = None
         try:
+            # the whole text first, so `pkg @ https://...` keeps its own error below
             req = Requirement(rest)
         except InvalidRequirement as e:
-            raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            req_text, at, file = rest.partition("@")
+            if "@" in file:
+                raise ValueError(
+                    "use one @: dependency:<requirement>@<manifest path>, e.g. "
+                    "dependency:httpx<0.28@services/api/requirements.txt"
+                ) from None
+            if not at:
+                raise ValueError(f"bad requirement {rest!r}: {e}") from e
+            if not ac.is_manifest(file.strip()):
+                # not `<requirement>@<manifest>` (e.g. a URL requirement): keep the parser's error
+                raise ValueError(
+                    f"bad requirement {rest!r}: {e} (after @ goes a repo-relative manifest path, "
+                    "e.g. services/api/requirements.txt)"
+                ) from e
+            try:
+                req = Requirement(req_text)
+            except InvalidRequirement as e2:
+                raise ValueError(f"bad requirement {rest!r}: {e2}") from e2
         if not str(req.specifier):
             raise ValueError(f"{rest!r} has no version specifier")
         params = {"package": req.name, "specifier": str(req.specifier)}
+        if file is not None:
+            params["file"] = file.strip()
     else:
         raise ValueError(f"{kind} checks take JSON params: {kind}:{{...}}")
     ac.validate(kind, params)
+    if kind is ac.CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        # stored as the model writes it: only the allowed keys, with their hyphens
+        params = semgrep_check.parse(params).model_dump(by_alias=True, exclude_none=True)
+    return kind, params
+
+
+def resolve_decision_check(
+    store: Store, repo_id: str, b_id: str, *, a_id: str | None = None
+) -> dict[str, Any]:
+    """Params of a `decision` check that says "decision `b_id` is still in place" (spec 03):
+    the id plus a snapshot of its anchor check, read from its stored row. `repo_id` is the repo
+    the edge is pinned in (its full name, as decisions are stored) and `a_id` the decision the
+    edge is pinned on. ValueError if the edge can't be pinned."""
+    if not repo_id:
+        # an empty name would list every repo's decisions
+        raise ValueError("no repo to look the decision up in")
+    if b_id == a_id:
+        raise ValueError("a decision can't depend on itself")
+    if a_id is not None:
+        # only an approved edge blocks: pending proposals are promoted only from branches that
+        # merge, so one on an abandoned branch must not lock the human path out for good
+        for a in store.list_assumptions(a_id):
+            same = a.check_type == "decision" and (a.check_params or {}).get("decision_id") == b_id
+            if same and a.status == "approved":
+                raise ValueError(
+                    f"decision {a_id} already relies on {b_id} (approved assumption {a.id}); "
+                    f"once {a_id} is stale, `/still-valid {a_id}` sets it aside if it went "
+                    "false, or pin the edge to another decision"
+                )
+    b = next((d for d in store.list_decisions(repo_id) if d.id == b_id), None)
+    if b is None:
+        raise ValueError(f"no decision {b_id} stored for {repo_id}")
+    if b.status in ("superseded", "retired"):
+        raise ValueError(f"decision {b_id} is {b.status}")
+    if b.check is None:
+        raise ValueError(f"decision {b_id} has no check, so nothing could tell when it changes")
+    params = {"decision_id": b.id, "anchor": b.check.model_dump(mode="json")}
+    ac.validate(ac.CheckKind.DECISION, params)
+    return params
+
+
+def pinned_check(
+    store: Store, repo_id: str, a_id: str, spec: str
+) -> tuple[ac.CheckKind, dict[str, Any]]:
+    """The check an entry point (`dt assume`, `/assume`, MCP `propose_assumption`) saves for
+    `spec` on decision `a_id`: `parse_check`, then the resolver for a `decision:<id>` edge, so
+    all three store the same params. ValueError with a one-line reason if it can't be pinned."""
+    kind, params = parse_check(spec)
+    if kind is ac.CheckKind.DECISION:
+        params = resolve_decision_check(store, repo_id, params["decision_id"], a_id=a_id)
     return kind, params
 
 
@@ -297,7 +450,8 @@ def cmd_assume(args: argparse.Namespace) -> int:
     """Human path (spec 01): saved as approved, must be true at the commit it's pinned at."""
     root = Path(args.repo)
     store = Store(args.db)
-    if args.decision not in {d.id for d in store.list_decisions(_repo_name(root))}:
+    repo_id = _repo_name(root)
+    if args.decision not in {d.id for d in store.list_decisions(repo_id)}:
         print(f"No decision {args.decision} stored for {root}. Run `dt scan`.", file=sys.stderr)
         return 2
     # approval comes from the person running this (their git identity), not from typed text
@@ -309,7 +463,7 @@ def cmd_assume(args: argparse.Namespace) -> int:
     kind = params = result = None
     if args.check:
         try:
-            kind, params = parse_check(args.check)
+            kind, params = pinned_check(store, repo_id, args.decision, args.check)
         except ValueError as e:
             print(f"Bad --check: {e}", file=sys.stderr)
             return 2
@@ -417,7 +571,16 @@ def main(argv: list[str] | None = None) -> int:
     a = sub.add_parser("assume", help="pin an assumption on a decision (human path, approved)")
     a.add_argument("decision", help="decision id")
     a.add_argument("statement", help='e.g. "botocore is below 1.31"')
-    a.add_argument("--check", help="e.g. dependency:botocore<1.31, or <type>:{json params}")
+    a.add_argument(
+        "--check",
+        help="dependency:botocore<1.31 (root manifests), "
+        "dependency:httpx<0.28@services/api/requirements.txt (that manifest), "
+        "decision:<id of a decision this one relies on>, "
+        "or <type>:{json params} with type one of "
+        + ", ".join(JSON_KINDS)
+        + '; e.g. \'semgrep:{"language": "python", "globs": ["src/**/*.py"], '
+        '"expect": "absent", "pattern": "eval(...)"}\'',
+    )
     a.add_argument("--repo", default=".", help="checkout to evaluate at HEAD (default: .)")
     a.add_argument("--force", action="store_true", help="pin even if the check isn't true")
     a.set_defaults(func=cmd_assume)
@@ -469,6 +632,10 @@ def main(argv: list[str] | None = None) -> int:
         "earlier run has not looked up yet",
     )
     rs.set_defaults(func=cmd_reasons)
+
+    ck = sub.add_parser("check-kinds", help="print the check kinds this repo's assumptions use")
+    ck.add_argument("path", nargs="?", default=".")
+    ck.set_defaults(func=cmd_check_kinds)
 
     st = sub.add_parser("db-status", help="is the database at this code's migration head?")
     st.set_defaults(func=cmd_db_status)

@@ -209,3 +209,76 @@ def test_scan_skips_what_git_ignores(tmp_path):
     (plain / "a.py").write_text("x = 1  # HACK: here\n")
     (plain / "build" / "b.py").write_text("x = 1  # HACK: skipped dir\n")
     assert [d.path for d in detect_repo(plain)] == ["a.py"]
+
+
+def test_folder_manifests_and_conftest_are_module_level():
+    # spec 03 section 5: these configure their folder; at the repo root they are repo level
+    [pin] = detect_text("services/api/requirements.txt", "urllib3<2\n")
+    assert pin.level is Level.MODULE
+    [toml] = detect_text("services/api/pyproject.toml", '  "starlette>=0.40.0,<0.47.0",\n')
+    assert toml.level is Level.MODULE
+
+    conftest = "import pytest\n\npytestmark = pytest.mark.skip(reason='needs the sandbox')\n"
+    [skip] = detect_text("tests/integration/conftest.py", conftest)
+    assert (skip.kind, skip.level) == (DecisionKind.SKIPPED_TEST, Level.MODULE)
+    [root] = detect_text("conftest.py", conftest)
+    assert root.level is Level.REPO
+
+    # only module scope configures the folder: a function keeps function level, and a class
+    # body is not module scope either
+    init = (
+        "# HACK: patch the client at import time\nX = 1\n\ndef f():\n    y = 1  # noqa: F841\n"
+        "\nclass C:\n    z = 1  # noqa: E501\n"
+    )
+    for path, top in (
+        ("payments/__init__.py", Level.MODULE),
+        ("tests/conftest.py", Level.MODULE),
+        ("conftest.py", Level.REPO),
+        ("__init__.py", Level.FILE),
+    ):
+        hack, in_function, in_class = detect_text(path, init)
+        assert (hack.level, in_function.level, in_function.symbol, in_class.level) == (
+            top,
+            Level.FUNCTION,
+            "f",
+            Level.FILE,
+        ), path
+
+    # a leading `./` is not a folder
+    [dotted] = detect_text("./requirements.txt", "urllib3<2\n")
+    assert (dotted.path, dotted.level) == ("requirements.txt", Level.REPO)
+
+
+def test_pytestmark_skips_alone_or_in_a_list():
+    text = (
+        "import sys\nimport pytest\n\n"
+        "pytestmark = [\n"
+        "    pytest.mark.slow,\n"
+        "    pytest.mark.skipif(sys.platform == 'win32', reason='posix only'),\n"
+        "]\n\n"
+        "marks = [pytest.mark.skip(reason='not a module-wide skip')]\n"
+    )
+    [d] = detect_text("tests/test_x.py", text)
+    assert (d.kind, d.line, d.level) == (DecisionKind.SKIPPED_TEST, 6, Level.FILE)
+    one_line = "import pytest\npytestmark = [pytest.mark.slow, pytest.mark.skip(reason='x')]\n"
+    assert [d.line for d in detect_text("tests/test_y.py", one_line)] == [2]
+    assert detect_text("tests/test_z.py", "import pytest\npytestmark = pytest.mark.slow\n") == []
+
+
+def test_pytestmark_tracker_is_bounded():
+    from decision_tracker.detectors import detect_skipped_tests
+
+    later = "marks = [pytest.mark.skip(reason='not module-wide')]\n"
+    # a bracket in a trailing comment is not counted (raw text: what a file that doesn't
+    # tokenize falls back to)
+    commented = "pytestmark = pytest.mark.slow  # see [EP-2231\n" + later
+    assert list(detect_skipped_tests("tests/test_a.py", commented)) == []
+    # a list that never closes ends at the next statement at column 0
+    unclosed = "pytestmark = [\n    pytest.mark.skip(reason='x'),\nimport os\n" + later
+    assert [d.line for d in detect_skipped_tests("tests/test_b.py", unclosed)] == [2]
+    # ... or after 50 lines
+    long = "pytestmark = [\n" + "    pytest.mark.slow,\n" * 60 + "    pytest.mark.skip(),\n"
+    assert list(detect_skipped_tests("tests/test_c.py", long)) == []
+    # inside a triple-quoted string it is text, not a skip
+    doc = '"""Example:\n\npytestmark = pytest.mark.skip(reason="x")\n"""\nimport pytest\n'
+    assert detect_text("tests/test_d.py", doc) == []

@@ -691,7 +691,9 @@
                   "dependency",
                   "pattern",
                   "config_value",
-                  "symbol"
+                  "symbol",
+                  "decision",
+                  "semgrep"
                 ]
               },
               {
