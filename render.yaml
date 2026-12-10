@@ -1,0 +1,28 @@
+# Render Blueprint for the decision-tracker API (#43). Setup steps: docs/deploy.md.
+# The dashboard (web/) deploys on Vercel and reads this service through NEXT_PUBLIC_API_URL.
+services:
+  - type: web
+    name: decision-tracker-api
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Render runs dockerCommand without a shell, so no quotes and no ${PORT}: the first deploy's
+    # `sh -c '...'` failed with "not found". PORT is pinned to 8000 below, so name it here.
+    # (The Dockerfile's own CMD also reads $PORT, for running the image anywhere else.)
+    dockerCommand: uvicorn decision_tracker.api:app --host 0.0.0.0 --port 8000
+    # No migrations here: the free plan has no pre-deploy step, and the `dt` schema is migrated
+    # by hand (docs/deploy.md). A web process shouldn't change a shared schema on boot.
+    healthCheckPath: /repos
+    # Redeploy on every merge to main, but only once CI is green
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DATABASE_URL # Supabase pooler URL (the same one as the Action's secret)
+        sync: false
+      - key: DT_SCHEMA # the demo and dogfooding schema; never `public`
+        value: dt
+      - key: DT_API_TOKEN # write routes need `Authorization: Bearer <this>`; reads stay open
+        sync: false
+      - key: PORT
+        value: "8000"
