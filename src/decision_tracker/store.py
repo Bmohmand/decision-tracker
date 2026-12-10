@@ -428,7 +428,9 @@ class Store:
             row.status = "pending"
             return True
 
-    def move_decision(self, old_id: str, new_id: str, commit: str) -> bool:
+    def move_decision(
+        self, old_id: str, new_id: str, commit: str, carried: Check | None = None
+    ) -> bool:
         """The file was renamed on main, so the same line has a new id (ids include the path).
         The new decision takes over the old one's status, approval, assumptions and open flags,
         and the old one is closed as superseded by it. Event first."""
@@ -437,11 +439,11 @@ class Store:
             if old is None or new is None or old_id == new_id:
                 return False
             # the new id's check was validated at the line's origin commit, where the new path
-            # didn't exist yet, so it was dropped (#105). Same line, same content: the old check
-            # holds with the path rewritten
+            # didn't exist yet, so it was dropped (#105). `carried` is the old check with the
+            # path rewritten, which the caller has found true at `commit` (hard rule 4)
             check = new.anchor.get("check")
-            if check is None and old.anchor.get("check") is not None:
-                check = {**old.anchor["check"], "path": new.scope_path}
+            if check is None and carried is not None:
+                check = carried.model_dump(mode="json")
             s.add(
                 db.Event(
                     repo_id=old.repo_id,
@@ -459,7 +461,8 @@ class Store:
                 )
             )
             new.status, new.approved_by = old.status, old.approved_by
-            new.anchor = {**new.anchor, "check": check}
+            if check is not None and new.anchor.get("check") is None:
+                new.anchor = {**new.anchor, "check": check}
             for a in s.scalars(select(db.Assumption).where(db.Assumption.decision_id == old_id)):
                 a.decision_id = new_id
             for f in s.scalars(
