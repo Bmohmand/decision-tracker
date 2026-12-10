@@ -28,7 +28,8 @@ export function when(iso: string): string {
  * keeps the part before the semicolon. */
 export const evidence = (text: string | null) => (text ? text.split(";")[0] : null);
 
-export const decisionHref = (repo: string, id: string) => `/${repo}/decisions/${id}`;
+export const decisionHref = (repo: string, id: string) => 
+  `/${repo}/decisions/${encodeURIComponent(id)}`;
 
 /** Open flags by decision. A decision only gets status `stale` once the change is on main,
  * so while a PR is open the STALE badge has to come from its flags. */
