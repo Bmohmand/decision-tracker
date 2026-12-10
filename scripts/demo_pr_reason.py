@@ -21,7 +21,7 @@ PR_BODY = (
 
 def bump_reason(repo: Path, branch: str = "deps/bump-botocore") -> tuple[str, str]:
     """(reason, source) for the bumped botocore pin on `branch`."""
-    text = git.show_file(repo, branch, "requirements.txt")
+    text = git.show_file(repo, branch, "requirements.txt") or ""
     [d] = [d for d in detect_text("requirements.txt", text) if d.snippet == "botocore==1.31.0"]
     sha = git.resolve(repo, branch)
     pr = {
