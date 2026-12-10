@@ -429,14 +429,13 @@ def find_reason(
     elif blame and from_commit:
         d.reason, d.reason_source = commit_msg.strip(), f"commit {blame.commit[:7]}"
 
-    if passage:
-        # the LLM reads the thread only when no plain source matched (below), so here it would
-        # see the commit message and the code alone: it must not overwrite (and claim as its
-        # source) a PR or issue passage it never read
-        return d
     context = "\n".join(lines[max(0, d.line - 4) : d.line + 3])
-    if d.reason:
-        thread = []  # the model reads the thread only when the plain sources found nothing
+    # the model reads the thread when it is where the reason came from (a passage won) or when
+    # the plain sources found nothing. When an inline comment or the commit won, it reads that,
+    # not the thread. So an answer labelled `llm over PR #N` always comes from a prompt that
+    # held PR #N's text (#108's guard, now that 04-3 gives it the thread)
+    if d.reason and not passage:
+        thread = []
     llm = _llm_reason(d, commit_msg, context, thread)
     if llm and thread:
         found = _llm_thread_reason(llm, thread)
