@@ -79,10 +79,10 @@ function AssumptionCard({ a, flag, back }: {
             : (["unk", "UNKNOWN"] as const);
   const who =
     a.provenance === "human"
-      ? `pinned by ${a.approved_by ?? "a person"}`
+      ? `added by ${a.approved_by ?? "a person"}`
       : a.provenance === "agent"
-        ? `proposed by an agent${a.branch ? ` on ${a.branch}` : ""}`
-        : "proposed from the recorded reason";
+        ? `suggested by an agent${a.branch ? ` on ${a.branch}` : ""}`
+        : "suggested from the reason";
   const after = flag ? evidence(flag.detail?.after ?? null) : null;
   return (
     <div
@@ -94,9 +94,9 @@ function AssumptionCard({ a, flag, back }: {
       <div className="flex items-center gap-2.5 font-semibold">
         <Badge tone={tone}>{label}</Badge>
         {a.statement}
-        <span className="ml-auto text-[13px] font-normal text-muted">{who}</span>
+        <span className="ml-auto text-[14px] font-normal text-muted">{who}</span>
       </div>
-      <div className="mt-2 text-[13px] text-muted">
+      <div className="mt-2 text-[14px] text-muted">
         {a.check_type ? (
           <>
             check{" "}
@@ -128,11 +128,11 @@ function AssumptionCard({ a, flag, back }: {
             )}
           </>
         ) : (
-          <>check none. Prose only, so it is never flagged.</>
+          <>No check, so this is a note and never raises a flag.</>
         )}
       </div>
       {(a.value || flag) && (
-        <dl className="mt-2 grid grid-cols-[72px_1fr] gap-x-2.5 gap-y-0.5 text-[13px]">
+        <dl className="mt-2 grid grid-cols-[72px_1fr] gap-x-2.5 gap-y-0.5 text-[14px]">
           {a.value && (
             <>
               <dt className="text-muted">{a.commit ? shortSha(a.commit) : "main"}</dt>
@@ -155,9 +155,9 @@ function AssumptionCard({ a, flag, back }: {
         </dl>
       )}
       {pending && (
-        <div className="mt-2.5 flex items-center gap-2 text-[13px] text-muted">
+        <div className="mt-2.5 flex items-center gap-2 text-[14px] text-muted">
           {a.approved_by ? (
-            <>Approved by {a.approved_by}. It counts once a push to main finds it true.</>
+            <>Approved by {a.approved_by}. It starts counting once it&apos;s true on main.</>
           ) : (
             <>
               <form action={reviewAssumption} className="flex gap-2">
@@ -170,7 +170,7 @@ function AssumptionCard({ a, flag, back }: {
                   Reject
                 </button>
               </form>
-              Counts only once a person approves it and it is true on main after the merge.
+              It starts counting once someone approves it and it&apos;s true on main.
             </>
           )}
         </div>
@@ -269,7 +269,7 @@ function History({ d, name }: { d: DecisionDetail; name: (id: unknown) => string
             className={`absolute top-1 -left-1.5 size-2.5 rounded-full border-2 border-card ${dot[line!.tone ?? "none"]}`}
           />
           {line!.text}
-          <span className="block text-[12.5px] text-muted">
+          <span className="block text-[13.5px] text-muted">
             {when(e.received_at)}
             {e.actor_login && ` · ${e.actor_login}`}
           </span>
@@ -278,7 +278,7 @@ function History({ d, name }: { d: DecisionDetail; name: (id: unknown) => string
       <li className="relative border-l-2 border-transparent pl-5">
         <span className="absolute top-1 -left-1.5 size-2.5 rounded-full border-2 border-card bg-[#b6bdc9]" />
         Line written
-        <span className="block text-[12.5px] text-muted">
+        <span className="block text-[13.5px] text-muted">
           {d.commit && `commit ${shortSha(d.commit)}`}
           {d.commit && d.origin && " · "}
           {d.origin}
@@ -329,12 +329,13 @@ export default async function DecisionPage({
 
   return (
     <>
-      <p className="mb-4 text-muted">
-        <Link href={`/${repo}`}>{repo}</Link> / {d.path} / line {d.line}
+      <p className="mb-3 text-[14px] text-muted">
+        <Link href={`/${repo}`}>{repo}</Link> / <span className="font-mono">{d.path}</span> / line{" "}
+        {d.line}
       </p>
-      <h1 className="mb-1 flex items-center gap-2 text-xl font-semibold">
+      <h1 className="mb-1.5 flex flex-wrap items-center gap-2.5 text-[26px] leading-tight font-semibold">
         <span className="first-letter:uppercase">{kind}</span>
-        <code className="text-[17px]!">{d.snippet}</code>
+        <code className="text-[19px]!">{d.snippet}</code>
         {onMain ? (
           <Badge tone="stale">STALE</Badge>
         ) : (
@@ -347,10 +348,12 @@ export default async function DecisionPage({
             </Badge>
           ))}
       </h1>
-      <p className="mb-4 text-muted">
-        {kind} · {d.level} level
-        {d.level === "repo" && " · applies to every file"}
-        {d.symbol && ` · in ${d.symbol}()`}
+      <p className="mb-5 text-muted">
+        {d.level === "repo"
+          ? "Applies to the whole repo."
+          : d.symbol
+            ? `Applies inside ${d.symbol}().`
+            : `Applies to ${d.level === "file" ? "this file" : `this ${d.level}`}.`}
       </p>
       <ErrorNote message={error} />
 
@@ -363,7 +366,7 @@ export default async function DecisionPage({
           <input type="hidden" name="id" value={id} />
           <input type="hidden" name="back" value={back} />
           <span className="flex-1">
-            Found by the scan and not confirmed by a person yet. It is checked either way.
+            The scan found this and nobody has confirmed it yet. It&apos;s checked either way.
           </span>
           <button name="approve" value="true" className={buttonClass("primary", true)}>
             Approve decision
@@ -429,7 +432,8 @@ export default async function DecisionPage({
                 <>Something it relied on is no longer true on main</>
               )}
               {cause?.commit && <> at commit {shortSha(cause.commit)}</>}
-              {cause?.after && <>: {evidence(cause.after)}</>}. Record what you decide here.
+              {cause?.after && <>: {evidence(cause.after)}</>}. Decide whether it stays, then
+              record it here.
             </span>
           ) : (
             <>
@@ -438,11 +442,10 @@ export default async function DecisionPage({
               ) : (
                 <>Something it relies on changes. </>
               )}
-              <Link href={`/${repo}/inbox`}>PR #{first.pr_number}</Link> (open) makes that false,
-              so the reason may be gone. The decision&apos;s own line is untouched, which is why
-              no one would have noticed. Removing it belongs in that PR; once it merges you can
-              supersede or retire the decision here. &quot;Still valid&quot; records that it is
-              still needed and closes the flag.
+              <Link href={`/${repo}/inbox`}>PR #{first.pr_number}</Link> makes that false. The
+              PR doesn&apos;t touch this line, so nobody would have noticed. If it&apos;s still
+              needed, mark it still valid. If not, remove it in that PR, and retire it here once
+              the PR merges.
             </>
           )}
         </StaleBanner>
@@ -450,7 +453,7 @@ export default async function DecisionPage({
 
       <div className="grid grid-cols-[1.6fr_1fr] items-start gap-4">
         <div>
-          <SectionTitle>Why it was made</SectionTitle>
+          <SectionTitle>Why it&apos;s here</SectionTitle>
           <Card>
             {d.reason ? (
               <blockquote className="border-l-[3px] border-line bg-soft px-3.5 py-2.5 text-[15px] whitespace-pre-line">
@@ -458,20 +461,27 @@ export default async function DecisionPage({
               </blockquote>
             ) : (
               <p className="text-undo">
-                No reason recorded.{d.origin && ` Ask ${d.origin}, who wrote the line.`}
+                No reason recorded.{d.origin && ` ${d.origin} wrote this line and probably knows.`}{" "}
+                <Link href={`/${repo}/reasons`}>How to add one</Link>
               </p>
             )}
-            <div className="mt-2 text-[13px] text-muted">
-              {d.reason_source && `From ${d.reason_source}`}
-              {d.origin && ` · decided by ${d.origin}`}
-              {d.approved_by && ` · approved by ${d.approved_by}`}
+            <div className="mt-2.5 text-[14px] text-muted">
+              {[
+                d.reason_source && `From ${d.reason_source}`,
+                d.origin && `written by ${d.origin}`,
+                d.approved_by && `approved by ${d.approved_by}`,
+              ]
+                .filter(Boolean)
+                .join(", ")}
             </div>
           </Card>
 
-          <SectionTitle>What has to stay true</SectionTitle>
+          <SectionTitle>What it depends on</SectionTitle>
           {d.assumptions.length === 0 && (
             <Card className="text-muted">
-              No assumptions yet. Pin one with <code>dt assume {d.id} &quot;...&quot;</code>.
+              Nothing to check yet. Comment{" "}
+              <code>/assume {d.id} &quot;what has to stay true&quot;</code> on a PR, or run{" "}
+              <code>dt assume</code>.
             </Card>
           )}
           {d.assumptions.map((a) => (
@@ -485,7 +495,7 @@ export default async function DecisionPage({
         </div>
 
         <div>
-          <SectionTitle>Where</SectionTitle>
+          <SectionTitle>Details</SectionTitle>
           <Card>
             <dl className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-1.5">
               <dt className="text-muted">File</dt>
@@ -498,7 +508,7 @@ export default async function DecisionPage({
               </dd>
               {d.check && (
                 <>
-                  <dt className="text-muted">Undo check</dt>
+                  <dt className="text-muted">Watches for</dt>
                   <dd>{d.check.description}</dd>
                 </>
               )}

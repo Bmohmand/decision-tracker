@@ -5,10 +5,13 @@ const KINDS: Record<string, string> = {
   tuning_constant: "tuning constant",
   skipped_test: "skipped test",
   lint_suppression: "lint suppression",
-  marker_comment: "hack / note",
+  marker_comment: "HACK or NOTE comment",
 };
 
 export const kindLabel = (kind: string) => KINDS[kind] ?? kind.replaceAll("_", " ");
+
+/** First letter up, for a label that starts a line. */
+export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 export const plural = (n: number, one: string, many = one + "s") =>
   `${n} ${n === 1 ? one : many}`;
@@ -41,4 +44,21 @@ export function openFlags(flags: FlagRecord[]) {
     if (!by.has(f.decision.id)) by.set(f.decision.id, f);
   }
   return { stale, undo };
+}
+
+/** The line on GitHub at the commit that wrote it, or at the default branch without one. */
+export const githubLine = (repo: string, path: string, line: number, commit?: string | null) =>
+  `https://github.com/${repo}/blob/${commit && /^[0-9a-f]{7,40}$/.test(commit) ? commit : "HEAD"}/${path
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/")}#L${line}`;
+
+/** How a comment is written in this file, for the "add a reason" hint. */
+export const commentPrefix = (path: string) =>
+  /\.(js|jsx|ts|tsx|go|java|kt|rs|c|cc|cpp|h|cs|swift|scala)$/.test(path) ? "//" : "#";
+
+/** Things to act on: decisions stale on main plus every open flag. The nav and the inbox's
+ *  "All open" tab use the same number. */
+export function toActOn(flags: FlagRecord[], staleOnMain: number) {
+  return flags.filter((f) => f.state === "open").length + staleOnMain;
 }

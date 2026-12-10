@@ -17,7 +17,8 @@ test("a STALE from an open PR is answered with still valid, not retire", async (
   await page.getByRole("button", { name: "Still valid", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("approved");
   await expect(page.getByTestId("stale-banner")).toHaveCount(0);
-  await expect(page.getByTestId("inbox-count")).toHaveCount(0);
+  // the two UNDO flags left over from the first test are all that's open now
+  await expect(page.getByTestId("inbox-count")).toHaveText("2");
   // only PR #2's flag is answered: the decision on main is not touched (decision 0008)
   await expect(page.getByTestId("history")).toContainText("Reviewed: still valid despite PR #2");
 });
