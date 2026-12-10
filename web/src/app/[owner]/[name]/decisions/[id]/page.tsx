@@ -25,11 +25,44 @@ function checkText(a: Assumption): string {
   return `${a.check_type}: ${JSON.stringify(p)}`;
 }
 
+const SEMGREP_CLAUSES = ["pattern", "pattern-not", "pattern-inside", "pattern-not-inside"];
+
+/** A semgrep check as lines of text: language, globs, expect, then one pattern clause per line
+ *  (spec 05). Rendered as text in a code block, so React escapes whatever a pattern holds.
+ *  Null for params that are not the shape the API stores: those get the generic rendering. */
+function semgrepLines(p: Record<string, unknown>): string[] | null {
+  const strings = (v: unknown): v is string[] =>
+    Array.isArray(v) && v.every((x) => typeof x === "string");
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  if (typeof p.language !== "string" || typeof p.expect !== "string") return null;
+  if (!strings(p.globs) || p.globs.length === 0) return null;
+  const clauses: string[] = [];
+  if (typeof p.pattern === "string") clauses.push(`pattern: ${p.pattern}`);
+  for (const clause of list(p.patterns)) {
+    const c: Record<string, unknown> =
+      typeof clause === "object" && clause !== null ? { ...clause } : {};
+    for (const key of SEMGREP_CLAUSES) {
+      if (typeof c[key] === "string") clauses.push(`${key}: ${c[key]}`);
+    }
+  }
+  for (const alt of list(p["pattern-either"])) {
+    if (typeof alt === "string") clauses.push(`pattern-either: ${alt}`);
+  }
+  if (clauses.length === 0) return null;
+  return [
+    `language: ${p.language}`,
+    `globs: ${p.globs.join(", ")}`,
+    `expect: ${p.expect}`,
+    ...clauses,
+  ];
+}
+
 function AssumptionCard({ a, flag, back }: {
   a: Assumption;
   flag: FlagRecord | undefined;
   back: string;
 }) {
+  const semgrep = a.check_type === "semgrep" ? semgrepLines(a.check_params ?? {}) : null;
   const pending = a.status === "pending";
   const broken = !pending && (flag !== undefined || a.value === "false");
   // false on main is BROKEN; false only in an open PR says which PR
@@ -66,7 +99,22 @@ function AssumptionCard({ a, flag, back }: {
       <div className="mt-2 text-[13px] text-muted">
         {a.check_type ? (
           <>
-            check <code>{checkText(a)}</code>
+            check{" "}
+            {semgrep ? (
+              <>
+                <code>semgrep</code>
+                <pre
+                  data-testid="semgrep-check"
+                  className="my-1.5 overflow-x-auto rounded-md border border-line bg-soft px-3 py-2 text-ink"
+                >
+                  <code className="bg-transparent! p-0!">
+                    {semgrep.join("\n")}
+                  </code>
+                </pre>
+              </>
+            ) : (
+              <code>{checkText(a)}</code>
+            )}
             {a.reads && a.reads.length > 0 && (
               <>
                 , reads{" "}

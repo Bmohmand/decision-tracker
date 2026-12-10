@@ -227,14 +227,32 @@ def cmd_db_status(args: argparse.Namespace) -> int:
     return 3
 
 
+# the kinds whose check is written `<type>:{json params}`; `decision` takes an id instead
+JSON_KINDS = tuple(k.value for k in ac.CheckKind if k is not ac.CheckKind.DECISION)
+
+
+class NotJSON(ValueError):
+    """The `{...}` params of a check did not parse as JSON."""
+
+
 def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     """`dependency:botocore<1.31`, `decision:<id>` or `<type>:{json params}`, e.g.
-    `symbol:{"file": "payments/client.py", "qualname": "refund"}`. A dependency declared in a
-    subfolder manifest names it after an `@`: `dependency:httpx<0.28@services/api/requirements.txt`
-    (the `file` param; without it the check reads the root manifests).
+    `symbol:{"file": "payments/client.py", "qualname": "refund"}` or
+    `semgrep:{"language": "python", "globs": ["payments/**/*.py"], "expect": "absent",
+    "pattern": "eval(...)"}` (spec 05). A dependency declared in a subfolder manifest names it
+    after an `@`: `dependency:httpx<0.28@services/api/requirements.txt` (the `file` param;
+    without it the check reads the root manifests). Raises ValueError and nothing else,
+    whatever the text.
 
     For `decision:<id>` only the id is returned: `resolve_decision_check` fills in the rest
     from the store before the check is evaluated or saved."""
+    try:
+        return _parse_check(spec)
+    except RecursionError:
+        raise ValueError("the params are nested too deeply") from None
+
+
+def _parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     kind_s, sep, rest = spec.partition(":")
     try:
         kind = ac.CheckKind(kind_s.strip())
@@ -250,7 +268,10 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
             raise ValueError("decision checks take a decision id (hex): decision:<id>")
         return kind, {"decision_id": rest}
     if rest.startswith("{"):
-        params = json.loads(rest)
+        try:
+            params = json.loads(rest)
+        except json.JSONDecodeError as e:
+            raise NotJSON(f"the params are not valid JSON ({e})") from e
         if not isinstance(params, dict):
             raise ValueError("check params must be a JSON object")
     elif kind is ac.CheckKind.DEPENDENCY:
@@ -285,6 +306,11 @@ def parse_check(spec: str) -> tuple[ac.CheckKind, dict[str, Any]]:
     else:
         raise ValueError(f"{kind} checks take JSON params: {kind}:{{...}}")
     ac.validate(kind, params)
+    if kind is ac.CheckKind.SEMGREP:
+        from decision_tracker import semgrep_check
+
+        # stored as the model writes it: only the allowed keys, with their hyphens
+        params = semgrep_check.parse(params).model_dump(by_alias=True, exclude_none=True)
     return kind, params
 
 
@@ -462,10 +488,13 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("statement", help='e.g. "botocore is below 1.31"')
     a.add_argument(
         "--check",
-        help="e.g. dependency:botocore<1.31 (root manifests), "
+        help="dependency:botocore<1.31 (root manifests), "
         "dependency:httpx<0.28@services/api/requirements.txt (that manifest), "
         "decision:<id of a decision this one relies on>, "
-        "or <type>:{json params}",
+        "or <type>:{json params} with type one of "
+        + ", ".join(JSON_KINDS)
+        + '; e.g. \'semgrep:{"language": "python", "globs": ["src/**/*.py"], '
+        '"expect": "absent", "pattern": "eval(...)"}\'',
     )
     a.add_argument("--repo", default=".", help="checkout to evaluate at HEAD (default: .)")
     a.add_argument("--force", action="store_true", help="pin even if the check isn't true")

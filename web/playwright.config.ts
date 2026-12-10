@@ -17,7 +17,8 @@ export default defineConfig({
   webServer: [
     {
       command:
-        "python ../scripts/seed_dashboard.py --db ../.dt-run/e2e.db --demo ../.dt-run/e2e-repo" +
+        "python ../scripts/seed_dashboard.py --e2e" +
+        " --db ../.dt-run/e2e.db --demo ../.dt-run/e2e-repo" +
         " && dt --db sqlite:///../.dt-run/e2e.db serve --port 8123",
       url: `${API}/repos`,
       env,
