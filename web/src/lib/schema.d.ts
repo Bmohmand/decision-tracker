@@ -432,6 +432,8 @@ export interface components {
             assumptions: components["schemas"]["Assumption"][];
             /** Events */
             events: components["schemas"]["EventRecord"][];
+            /** Dependents */
+            dependents: components["schemas"]["Dependent"][];
         };
         /**
          * DecisionKind
@@ -462,6 +464,26 @@ export interface components {
              * @enum {string}
              */
             status: "pending" | "approved" | "stale" | "superseded" | "retired";
+        };
+        /**
+         * Dependent
+         * @description A `decision` assumption pointing at a decision (spec 03): who relies on it. Computed
+         *     for `GET /decisions/{id}`, never stored.
+         */
+        Dependent: {
+            /** Assumption Id */
+            assumption_id: number;
+            /** Decision Id */
+            decision_id: string;
+            /** Snippet */
+            snippet: string;
+            /** Path */
+            path: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "approved" | "rejected";
         };
         /** EventRecord */
         EventRecord: {

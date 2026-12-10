@@ -424,3 +424,60 @@ def test_lines_added_above_the_pins_move_their_line_numbers(world) -> None:
     # nothing moved since: no second event
     assert main_sync.sync(store, work, REPO, "main", sender="NoahSabb").relined == []
     assert len([e for e in store.events(REPO) if e.type == "main.lines"]) == 1
+
+
+def test_a_moved_decision_keeps_its_anchor_check(world) -> None:
+    """#105: the check of a renamed file's decision was validated at an origin commit where
+    the new path didn't exist yet, so it was dropped. It now moves with the decision."""
+    work, store, pin = world
+    _git(work, "checkout", "-q", "main")
+    _git(work, "mv", "requirements.txt", "requirements-prod.txt")
+    _git(work, "commit", "-q", "-m", "Rename the requirements file")
+    main_sync.sync(store, work, REPO, git.resolve(work, "main"))
+    moved = _live_pin(store)
+    assert moved.path == "requirements-prod.txt"
+    assert moved.check is not None and moved.check.path == "requirements-prod.txt"
+    assert pin.check is not None and moved.check.params == pin.check.params
+    [ev] = [e for e in store.decision_events(moved.id) if e.type == "decision.moved"]
+    assert ev.payload["check"]["path"] == "requirements-prod.txt"
+
+    # a PR that loosens the pin on the new path is told it undoes the decision
+    _git(work, "checkout", "-q", "-b", "loosen", "main")
+    p = work / "requirements-prod.txt"
+    p.write_text(p.read_text().replace("urllib3<2", "urllib3<3"))
+    _git(work, "commit", "-qam", "Loosen urllib3")
+    report = pipeline.check_pr(work, store.list_decisions(REPO), "main", "loosen")
+    assert moved.id in {f.decision.id for f in report.broken}
+
+    # and a new edge to the moved decision is accepted
+    params = cli.resolve_decision_check(store, REPO, moved.id)
+    assert params["decision_id"] == moved.id
+
+
+def test_a_moved_check_that_fails_on_the_renamed_file_is_not_kept(world) -> None:
+    """#114 review: the carried check is validated at the move commit (hard rule 4). Here the
+    same commit adds `urllib3>=1.26` above the pin, so the moved check (which reads the first
+    urllib3 line) fails there and must not be carried, or a later unrelated PR gets a false
+    UNDO."""
+    work, store, pin = world
+    _git(work, "checkout", "-q", "main")
+    _git(work, "mv", "requirements.txt", "requirements-prod.txt")
+    p = work / "requirements-prod.txt"
+    p.write_text("urllib3>=1.26\n" + p.read_text())
+    _git(work, "commit", "-qam", "Rename and add a floor")
+    r = main_sync.sync(store, work, REPO, git.resolve(work, "main"), sender="Bmohmand")
+    [moved] = [
+        d
+        for d in store.list_decisions(REPO)
+        if d.snippet == "urllib3<2" and d.status not in ("superseded", "retired")
+    ]
+    assert (pin.id, moved.id) in r.moved and moved.check is None
+    [ev] = [e for e in store.decision_events(moved.id) if e.type == "decision.moved"]
+    assert ev.payload["check"] is None
+
+    # an unrelated PR on the renamed file is not told it undoes the pin
+    _git(work, "checkout", "-q", "-b", "unrelated", "main")
+    p.write_text(p.read_text() + "requests==2.31.0\n")
+    _git(work, "commit", "-qam", "Add requests")
+    report = pipeline.check_pr(work, store.list_decisions(REPO), "main", "unrelated")
+    assert moved.id not in {f.decision.id for f in report.broken}

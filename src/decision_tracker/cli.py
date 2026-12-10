@@ -13,7 +13,7 @@ from typing import Any
 from packaging.requirements import InvalidRequirement, Requirement
 
 from decision_tracker import assumption_checks as ac
-from decision_tracker import git, pipeline
+from decision_tracker import git, github, pipeline
 from decision_tracker.store import Store
 
 
@@ -34,14 +34,24 @@ def cmd_scan(args: argparse.Namespace) -> int:
     ):
         print(f"{repo} was already scanned; not rescanning (--if-empty).")
         return 0
+    # reasons from PR threads (spec 04) with DT_PR_REASONS=1 and a token. Never with
+    # --if-empty: that is the Action's first-run scan, and a PR comment must not wait on GitHub
+    client = None if args.if_empty else github.client_from_env(root, quiet=True)
     if args.at:
         with git.worktree_at(root, args.at) as tree:
-            return _scan(store, repo, tree, args, f"{root} at {args.at}")
-    return _scan(store, repo, root, args, str(root))
+            return _scan(store, repo, tree, args, f"{root} at {args.at}", client)
+    return _scan(store, repo, root, args, str(root), client)
 
 
-def _scan(store: Store, repo: str, root: Path, args: argparse.Namespace, label: str) -> int:
-    decisions = pipeline.scan(root)
+def _scan(
+    store: Store,
+    repo: str,
+    root: Path,
+    args: argparse.Namespace,
+    label: str,
+    client: github.GitHub | None = None,
+) -> int:
+    decisions = pipeline.scan(root, client)
     store.append_event(repo, "scan", {"path": label, "found": len(decisions)})
     store.upsert_decisions(repo, decisions)
     # LLM path (#40): propose an assumption from each recorded reason; only with
@@ -209,7 +219,9 @@ def cmd_main_sync(args: argparse.Namespace) -> int:
         # where the next sync starts: the Action looks up the PRs merged in from..to
         print(store.last_synced(repo) or args.start or "")
         return 0
-    result = main_sync.sync(store, root, repo, args.to, args.start, merged, args.sender)
+    # decisions this push adds get their reason from the PR behind them (DT_PR_REASONS=1, token)
+    client = github.client_from_env(root, quiet=True)
+    result = main_sync.sync(store, root, repo, args.to, args.start, merged, args.sender, client)
     summary = result.summary()
     print(json.dumps(summary, indent=2))
     if args.out:
@@ -240,6 +252,31 @@ def cmd_main_sync(args: argparse.Namespace) -> int:
                 }
             )
         )
+    return 0
+
+
+def cmd_reasons(args: argparse.Namespace) -> int:
+    """`dt reasons --refresh`: look for reasons again, now with the PR and issue threads
+    (spec 04). Without a GitHub client there is nothing new to read, so nothing changes.
+
+    `--only-unknown` skips a decision an earlier run already looked up: the `reasons.looked_up`
+    event is keyed by decision id, not by what the thread said. So a PR comment added later is
+    only picked up by a full `--refresh` without `--only-unknown`."""
+    from decision_tracker import reasons
+
+    if not args.refresh:
+        print("Nothing to do: pass --refresh.", file=sys.stderr)
+        return 2
+    root = Path(args.path)
+    client = github.client_from_env(root)
+    if client is None:
+        print("No GitHub lookups (needs DT_PR_REASONS=1 and a token): reasons left as they are.")
+        return 0
+    r = reasons.refresh(Store(args.db), root, _repo_name(root), client, args.only_unknown)
+    for decision_id, before, source in r.updated:
+        print(f"  {decision_id}: {before or 'unknown'} -> {source}")
+    left = f", {r.not_reached} not reached ({client.stopped})" if r.not_reached else ""
+    print(f"Reasons: looked up {len(r.looked_up)} decisions, updated {len(r.updated)}{left}")
     return 0
 
 
@@ -576,6 +613,25 @@ def main(argv: list[str] | None = None) -> int:
         "--print-from", action="store_true", help="print the commit the next sync starts from"
     )
     ms.set_defaults(func=cmd_main_sync)
+
+    rs = sub.add_parser(
+        "reasons",
+        help="find reasons again for stored decisions (spec 04)",
+        description="Find reasons again for stored decisions, now with the PR and issue threads "
+        "(spec 04). Off unless DT_PR_REASONS=1 is set and a token is in the environment. "
+        "--only-unknown remembers which decisions it looked up (the "
+        "reasons.looked_up event, keyed by decision id) and does not ask about them again, so "
+        "a PR comment added later is only picked up by a full --refresh without --only-unknown.",
+    )
+    rs.add_argument("path", nargs="?", default=".")
+    rs.add_argument("--refresh", action="store_true", help="re-run the reason finder")
+    rs.add_argument(
+        "--only-unknown",
+        action="store_true",
+        help="only decisions whose reason is unknown or a bare version bump, and that an "
+        "earlier run has not looked up yet",
+    )
+    rs.set_defaults(func=cmd_reasons)
 
     ck = sub.add_parser("check-kinds", help="print the check kinds this repo's assumptions use")
     ck.add_argument("path", nargs="?", default=".")

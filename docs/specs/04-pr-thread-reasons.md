@@ -133,3 +133,6 @@ The 30-sample hand check is what stops this from "improving" the metric with noi
    token may not reach it), or follow when readable?
 2. **`DT_PR_REASONS` default:** on, unless the hand check fails (recommended), or off until a
    human turns it on?
+   *Update 2026-12-09:* the check failed (`docs/bench/results.md`, "Reasons from PR threads"),
+   so the lookups are opt-in: they run only with `DT_PR_REASONS=1`. Turning them on by default
+   is a human decision, after a person repeats the sample check.

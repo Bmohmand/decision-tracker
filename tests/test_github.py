@@ -242,10 +242,11 @@ def test_no_token_or_no_repo_means_no_client(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = _repo(tmp_path, None)
-    assert gh.client_from_env(repo, {"DT_REPO_ID": "o/r"}) is None
+    assert gh.client_from_env(repo, {"DT_REPO_ID": "o/r", "DT_PR_REASONS": "1"}) is None
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "no GITHUB_TOKEN or GH_TOKEN" in err
-    assert gh.client_from_env(repo, {"GH_TOKEN": TOKEN}) is None  # no origin remote
+    on = {"GH_TOKEN": TOKEN, "DT_PR_REASONS": "1"}
+    assert gh.client_from_env(repo, on) is None  # no origin remote
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "DT_REPO_ID" in err and TOKEN not in err
 
@@ -253,6 +254,15 @@ def test_no_token_or_no_repo_means_no_client(
 def test_client_from_env(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     opener = FakeOpener(default=[])
     env = {"GITHUB_TOKEN": " ", "GH_TOKEN": TOKEN, "DT_REPO_ID": "o/r", "DT_GITHUB_MAX": "1"}
+    # opt-in: with a token and a repo, still no client unless DT_PR_REASONS is exactly 1
+    for value in (None, "", "0", "true", "yes", "2", " 1 "):
+        off = env if value is None else {**env, "DT_PR_REASONS": value}
+        assert gh.client_from_env(tmp_path, off, opener) is None
+        assert gh.client_from_env(tmp_path, off, opener, quiet=True) is None
+    err = capsys.readouterr().err
+    assert err.count("\n") == 7 and "DT_PR_REASONS is not 1" in err and TOKEN not in err
+    assert opener.requests == []
+    env["DT_PR_REASONS"] = "1"
     c = gh.client_from_env(tmp_path, env, opener)
     assert c is not None and c.repo == "o/r" and c.max_calls == 1
     assert gh.token({"GITHUB_TOKEN": "a", "GH_TOKEN": "b"}) == "a"
@@ -332,3 +342,40 @@ def test_a_non_number_makes_no_call(number: Any) -> None:
     assert c.issue(number) is None
     assert c.review_comments(number) == [] and c.issue_comments(number) == []
     assert not opener.requests
+
+
+def test_unanswered_tells_no_answer_from_nothing_there() -> None:
+    big = b'"' + b"a" * gh.MAX_BODY + b'"'
+    opener = FakeOpener({"issues/1": 500, "issues/2": 404, "issues/3": big}, default=[])
+    c = client(opener)
+    assert c.issue(2) is None and c.issue_comments(2) == [] and c.unanswered == 0  # answered
+    assert c.issue(1) is None and c.unanswered == 1  # a 5xx is not an answer
+    assert c.issue(3) is None and c.unanswered == 2  # nor is a body too large to read
+    assert c.issue(2) is None and c.unanswered == 2  # a cache hit was answered before
+    assert c.available and c.stopped is None
+    refused = client(FakeOpener(default=[]), max_calls=1)
+    assert refused.issue_comments(1) == [] and refused.unanswered == 0
+    assert refused.issue_comments(2) == [] and refused.unanswered == 1  # over budget: not reached
+
+
+def test_three_failed_answers_in_a_row_stop_the_run(capsys: pytest.CaptureFixture[str]) -> None:
+    opener = FakeOpener({"issues/9": {"title": "fine"}}, default=502)
+    c = client(opener)
+    # two failures, an answer, two more: never three in a row
+    assert [c.issue(n) for n in (1, 2, 9, 3, 4)] == [None, None, {"title": "fine"}, None, None]
+    assert c.available and len(opener.requests) == 5
+    opener.answers["issues/6"] = b'"' + b"a" * gh.MAX_BODY + b'"'  # oversized counts too
+    assert c.issue(6) is None and c.stopped and "keeps failing" in c.stopped
+    assert [c.issue(n) for n in range(10, 20)] == [None] * 10
+    assert len(opener.requests) == 6 and c.unanswered == 15
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "keeps failing" in err and TOKEN not in err
+
+
+def test_the_fake_counts_unanswered_lookups_like_the_client() -> None:
+    fake: gh.GitHub = gh.FakeGitHub(issues={1: {"title": "why"}}, failing={("issue", 2)})
+    assert fake.issue(1) == {"title": "why"} and fake.issue(3) is None and fake.unanswered == 0
+    assert fake.issue(2) is None and fake.unanswered == 1 and fake.stopped is None
+    down = gh.FakeGitHub(issues={1: {"title": "why"}}, down=True)
+    assert [down.issue(1) for _ in range(5)] == [None] * 5
+    assert down.stopped and len(down.asked) == gh.MAX_TROUBLE and down.unanswered == 5

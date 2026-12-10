@@ -19,6 +19,7 @@ from typing import Any, cast
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from decision_tracker import assumption_checks as ac
 from decision_tracker import db
 from decision_tracker.models import (
     Approval,
@@ -263,6 +264,30 @@ class Store:
             row.reason, row.reason_source = reason, source
             return _from_row(row)
 
+    def update_reason(self, decision_id: str, reason: str, source: str | None) -> bool:
+        """A refreshed reason for a stored decision (spec 04). False, and nothing written, if
+        it is the reason already stored. Only the reason and its source change."""
+        with self.session() as s, s.begin():
+            row = s.get(db.Decision, decision_id)
+            if row is None or (row.reason, row.reason_source) == (reason, source):
+                return False
+            # event first (hard rule 3), then the projection
+            s.add(
+                db.Event(
+                    repo_id=row.repo_id,
+                    type="decision.reason_updated",
+                    payload={
+                        "id": decision_id,
+                        "before_source": row.reason_source,
+                        "source": source,
+                        "reason_chars": len(reason),
+                    },
+                )
+            )
+            s.flush()
+            row.reason, row.reason_source = reason, source
+            return True
+
     def set_approval(self, decision_id: str, login: str, approval: Approval) -> Decision | None:
         with self.session() as s, s.begin():
             row = s.get(db.Decision, decision_id)
@@ -478,14 +503,24 @@ class Store:
             row.status = "pending"
             return True
 
-    def move_decision(self, old_id: str, new_id: str, commit: str) -> bool:
+    def move_decision(
+        self, old_id: str, new_id: str, commit: str, carried: Check | None = None
+    ) -> bool:
         """The file was renamed on main, so the same line has a new id (ids include the path).
         The new decision takes over the old one's status, approval, assumptions and open flags,
-        and the old one is closed as superseded by it. Event first."""
+        and the old one is closed as superseded by it. `decision` assumptions that point at
+        the old id (spec 03 section 3) are re-pointed at the new one, path and `reads`
+        included, or a later change on the new path would never flag them. Events first."""
         with self.session() as s, s.begin():
             old, new = s.get(db.Decision, old_id), s.get(db.Decision, new_id)
             if old is None or new is None or old_id == new_id:
                 return False
+            # the new id's check was validated at the line's origin commit, where the new path
+            # didn't exist yet, so it was dropped (#105). `carried` is the old check with the
+            # path rewritten, which the caller has found true at `commit` (hard rule 4)
+            check = new.anchor.get("check")
+            if check is None and carried is not None:
+                check = carried.model_dump(mode="json")
             s.add(
                 db.Event(
                     repo_id=old.repo_id,
@@ -498,12 +533,41 @@ class Store:
                         "to": new.scope_path,
                         "status": old.status,
                         "approved_by": old.approved_by,
+                        "check": check,
                     },
                 )
             )
+            edges = [
+                a
+                for a in s.scalars(
+                    select(db.Assumption)
+                    .where(db.Assumption.check_type == ac.CheckKind.DECISION.value)
+                    .order_by(db.Assumption.id)
+                )
+                if (a.check_params or {}).get("decision_id") == old_id
+            ]
+            for a in edges:
+                # bookkeeping like the move itself, so no login
+                s.add(
+                    db.Event(
+                        repo_id=old.repo_id,
+                        type="assumption.retargeted",
+                        payload={"assumption_id": a.id, "from": old_id, "to": new_id},
+                    )
+                )
             new.status, new.approved_by = old.status, old.approved_by
+            if check is not None and new.anchor.get("check") is None:
+                new.anchor = {**new.anchor, "check": check}
             for a in s.scalars(select(db.Assumption).where(db.Assumption.decision_id == old_id)):
                 a.decision_id = new_id
+            for a in edges:
+                params = {**(a.check_params or {}), "decision_id": new_id}
+                anchor = params.get("anchor")
+                if isinstance(anchor, dict):
+                    params["anchor"] = {**anchor, "path": new.scope_path}
+                # new objects, not edits in place: a JSON column only saves a reassignment
+                a.check_params = params
+                a.reads = ac.reads(ac.CheckKind.DECISION, params)
             for f in s.scalars(
                 select(db.Flag).where(db.Flag.decision_id == old_id, db.Flag.state == "open")
             ):
@@ -631,6 +695,34 @@ class Store:
             for row in s.scalars(q):
                 out.append(_assumption(row, _latest_eval(s, row.id)))
             return out
+
+    def dependents_of(self, decision_id: str) -> list[tuple[Assumption, Decision]]:
+        """Who relies on this decision (spec 03): approved and pending `decision` assumptions
+        pointing at it, each with the live decision it is pinned on. Only that decision's own
+        repo is looked at. One query, and no evaluations are loaded: the assumptions come
+        back without their latest value."""
+        with self.session() as s:
+            own_repo = (
+                select(db.Decision.repo_id).where(db.Decision.id == decision_id).scalar_subquery()
+            )
+            q = (
+                select(db.Assumption, db.Decision)
+                .join(db.Decision, db.Assumption.decision_id == db.Decision.id)
+                .where(
+                    db.Decision.repo_id == own_repo,
+                    db.Decision.id != decision_id,
+                    db.Decision.status.not_in(("superseded", "retired")),
+                    db.Assumption.check_type == "decision",
+                    db.Assumption.status.in_(("pending", "approved")),
+                )
+                .order_by(db.Assumption.id)
+            )
+            # the target id sits in a JSON column: matched here, so SQLite and Postgres agree
+            return [
+                (_assumption(a, None), _from_row(d))
+                for a, d in s.execute(q)
+                if (a.check_params or {}).get("decision_id") == decision_id
+            ]
 
     def list_repos(self) -> list[str]:
         with self.session() as s:
