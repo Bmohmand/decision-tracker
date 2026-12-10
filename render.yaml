@@ -8,8 +8,10 @@ services:
     region: oregon
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    # The Dockerfile's own CMD binds to $PORT. No dockerCommand: Render passes it without shell
-    # quoting, so `sh -c '...'` failed with "not found" on the first deploy.
+    # Render runs dockerCommand without a shell, so no quotes and no ${PORT}: the first deploy's
+    # `sh -c '...'` failed with "not found". PORT is pinned to 8000 below, so name it here.
+    # (The Dockerfile's own CMD also reads $PORT, for running the image anywhere else.)
+    dockerCommand: uvicorn decision_tracker.api:app --host 0.0.0.0 --port 8000
     # No migrations here: the free plan has no pre-deploy step, and the `dt` schema is migrated
     # by hand (docs/deploy.md). A web process shouldn't change a shared schema on boot.
     healthCheckPath: /repos
