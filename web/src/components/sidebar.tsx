@@ -45,6 +45,7 @@ export async function Sidebar({ repo, counts }: {
           <SideLink href={`/${repo}/reasons`} count={counts.noReason}>
             Missing reasons
           </SideLink>
+          <SideLink href={`/${repo}/rules`}>Team rules (preview)</SideLink>
         </nav>
       )}
 
