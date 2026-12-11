@@ -380,16 +380,13 @@ function describe(
 
 function History({ d, name }: { d: DecisionDetail; name: (id: unknown) => string }) {
   const dot = { bad: "bg-stale", good: "bg-ok", none: "bg-[#b6bdc9]" };
-  // each push to a PR records its flags again: show a PR's line when what it flags here
-  // changes (a new kind or assumption, or flagged again after a push that cleared it), and
-  // again after an answer or a dismissal
+  // each push to a PR records its flags again: show a PR's line only when what it flags here
+  // changes (a new kind or assumption, or one dropped). An answered or dismissed flag never
+  // reopens, so a later push with the same flags adds nothing
   const lastByPr = new Map<unknown, string>();
   const items = d.events
     .filter((e) => {
       const p = e.payload as { pr_number?: unknown; flags?: unknown };
-      // a dismissal records no PR number: forget every PR's last line
-      if (e.type === "flag.dismissed") lastByPr.clear();
-      if (e.type === "flag.answered") lastByPr.delete(p.pr_number);
       if (e.type !== "pr.flags") return true;
       const mine = (Array.isArray(p.flags) ? p.flags : [])
         .filter((f): f is unknown[] => Array.isArray(f) && f[1] === d.id)
