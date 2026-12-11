@@ -1,30 +1,35 @@
 @import "tailwindcss";
 
-/* The look: a decision ledger for code. Mineral paper, deep green ink, one signal red that
-   means STALE and nothing else. Type: Schibsted Grotesk for everything people read, IBM Plex
-   Mono only for code (self-hosted with next/font, src/app/layout.tsx and src/app/fonts). */
+/* The look: a dark workspace for code decisions, in the way current developer tools (Linear,
+   Stripe's dashboard) do it: near-black, thin hairlines, quiet greys, dense lists, tight type.
+   Colour is meaning, not decoration: red is STALE and nothing else, amber is UNDO, green is
+   holding, and one soft blue marks links. Inter for text, Geist Mono for code (self-hosted with
+   next/font, src/app/layout.tsx and src/app/fonts). */
 @theme {
-  --color-bg: #eceeea;
-  --color-card: #fbfbf9;
-  --color-ink: #17251f;
-  --color-muted: #5b6761;
-  --color-line: #d5dad4;
-  --color-soft: #f3f4f0;
-  --color-ok: #2e6b3f;
-  --color-okbg: #e2ecdf;
-  --color-stale: #c4321c;
-  --color-stalebg: #f8e6e0;
-  --color-staleline: #eab3a6;
-  --color-undo: #8f5a00;
-  --color-undobg: #f4ead6;
-  --color-unk: #4c5853;
-  --color-unkbg: #e5e8e3;
-  --color-accent: #1d5c4a;
-  --color-band: #17251f;
-  --color-bandink: #e9ede8;
-  --color-bandmuted: #9fb0a8;
-  --font-sans: var(--font-schibsted), -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --font-mono: var(--font-plex-mono), ui-monospace, Menlo, monospace;
+  --color-bg: #08090a;
+  --color-card: #0f1012;
+  --color-raised: #141518;
+  --color-ink: #eeeff1;
+  --color-muted: #8a8f98;
+  --color-faint: #62666d;
+  --color-line: #1f2125;
+  --color-line2: #2a2d33;
+  --color-soft: #17181b;
+  --color-ok: #4cc38a;
+  --color-okbg: #0f2219;
+  --color-stale: #f0565a;
+  --color-stalebg: #230f11;
+  --color-staleline: #4d1d21;
+  --color-undo: #e5a83b;
+  --color-undobg: #251c0c;
+  --color-unk: #9aa0a8;
+  --color-unkbg: #1a1c20;
+  --color-accent: #8fb0ff;
+  --color-band: #0b0c0e;
+  --color-bandink: #eeeff1;
+  --color-bandmuted: #8a8f98;
+  --font-sans: var(--font-inter), -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, Menlo, monospace;
 }
 
 /* in the base layer so utility classes (text-white on a button link) still win */
@@ -33,13 +38,20 @@
     min-width: 1024px;
     background: var(--color-bg);
     color: var(--color-ink);
-    font-size: 15.5px;
+    font-size: 15px;
     line-height: 1.55;
+    font-feature-settings: "cv11", "ss03";
+    -webkit-font-smoothing: antialiased;
   }
 
   h1,
-  h2 {
-    letter-spacing: -0.01em;
+  h2,
+  h3 {
+    letter-spacing: -0.022em;
+  }
+
+  ::selection {
+    background: #2a3a66;
   }
 
   /* on the dark header band the accent ring is too faint (2:1): use the band's light ink */
@@ -54,6 +66,11 @@
 
   a {
     color: var(--color-accent);
+    text-underline-offset: 3px;
+  }
+
+  a:hover {
+    text-decoration: underline;
   }
 
   input,
@@ -66,7 +83,7 @@
     font-family: var(--font-mono);
     font-size: 0.86em;
     background: var(--color-soft);
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--color-line2);
     padding: 1px 5px;
     border-radius: 4px;
   }

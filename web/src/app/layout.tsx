@@ -12,17 +12,15 @@ export const metadata: Metadata = {
 // Self-hosted with next/font: preloaded, no layout shift, no request to a font service.
 // Both are OFL; the licences are next to the files in ./fonts.
 const sans = localFont({
-  src: "./fonts/schibsted-grotesk-latin-wght.woff2",
-  weight: "400 900",
-  variable: "--font-schibsted",
+  src: "./fonts/inter-latin-wght.woff2",
+  weight: "100 900",
+  variable: "--font-inter",
   display: "swap",
 });
 const mono = localFont({
-  src: [
-    { path: "./fonts/ibm-plex-mono-latin-400.woff2", weight: "400" },
-    { path: "./fonts/ibm-plex-mono-latin-500.woff2", weight: "500" },
-  ],
-  variable: "--font-plex-mono",
+  src: "./fonts/geist-mono-wght.woff2",
+  weight: "100 900",
+  variable: "--font-geist-mono",
   display: "swap",
 });
 

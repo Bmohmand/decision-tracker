@@ -58,7 +58,7 @@ function DecisionRow({ d, repo, open, depth, node }: {
           {sentence(kindLabel(d.kind))}
           {d.symbol ? ` in ${d.symbol}()` : ""}
         </span>
-        <code className="min-w-0 break-all">{d.snippet}</code>
+        <code className="min-w-0 truncate border-0! bg-transparent! p-0! text-[13px] text-ink" title={d.snippet}>{d.snippet}</code>
         {/* a module-level decision sits on its folder (spec 03); say which file holds it */}
         {d.file && (
           <span className="flex-none text-[14px] whitespace-nowrap text-muted">
@@ -408,7 +408,7 @@ export default async function Overview({
               href={href(key)}
               aria-current={key === show ? "true" : undefined}
               className={`rounded-full border px-3 py-1 text-[14px] whitespace-nowrap ${
-                key === show ? "border-ink bg-ink text-white" : "border-line bg-card text-muted"
+                key === show ? "border-ink bg-ink text-bg" : "border-line bg-card text-muted"
               }`}
             >
               {label}

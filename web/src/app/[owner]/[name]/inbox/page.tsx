@@ -138,7 +138,7 @@ export default async function Inbox({
             key={key}
             href={key === "open" ? back : `${back}?show=${key}`}
             className={`rounded-full border px-3 py-0.5 ${
-              key === tab[0] ? "border-ink bg-ink text-white" : "border-line bg-card text-muted"
+              key === tab[0] ? "border-ink bg-ink text-bg" : "border-line bg-card text-muted"
             }`}
           >
             {/* a decision stale on main has no flag, but it is the first thing to answer */}

@@ -1,11 +1,21 @@
 import { expect, test } from "@playwright/test";
 
-test("the landing page shows a sample comment and links to each repo", async ({ page }) => {
+test("the product page shows the PR and links to the live example", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(page.getByText("1 past decision(s) this PR makes stale")).toBeVisible();
-  await page.getByRole("link", { name: "Open acme/payments" }).click();
+  await page.getByRole("link", { name: "See the live example" }).click();
   await expect(page).toHaveURL(/\/acme\/payments$/);
+});
+
+test("the app lists the repositories you can see, and hides the rest", async ({ page }) => {
+  await page.goto("/app");
+  await expect(page.getByTestId("repo-row")).toHaveCount(1);
+  await expect(page.getByTestId("repo-row")).toContainText("acme/payments");
+  await expect(page.getByTestId("repo-row")).toContainText("public example");
+  // not public and nobody signed in: a production build says it doesn't exist
+  const res = await page.goto("/someone/private-repo");
+  expect(res?.status()).toBe(404);
 });
 
 test("overview: the STALE flag is the first thing on the page", async ({ page }) => {

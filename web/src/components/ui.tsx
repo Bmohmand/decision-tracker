@@ -20,7 +20,7 @@ export function Badge({ tone, children }: { tone: keyof typeof TONES; children: 
 
 export function Card({ className = "", children }: { className?: string; children: ReactNode }) {
   return (
-    <div className={`rounded-lg border border-line bg-card px-5 py-4 ${className}`}>
+    <div className={`rounded-xl border border-line bg-card px-5 py-4 ${className}`}>
       {children}
     </div>
   );
@@ -39,15 +39,15 @@ export function SectionTitle({ children, aside }: { children: ReactNode; aside?:
 export function PageTitle({ children, lead }: { children: ReactNode; lead?: ReactNode }) {
   return (
     <div className="mb-6">
-      <h1 className="text-[26px] leading-tight font-semibold">{children}</h1>
+      <h1 className="text-[28px] leading-tight font-semibold">{children}</h1>
       {lead && <p className="mt-1.5 max-w-[760px] text-muted">{lead}</p>}
     </div>
   );
 }
 
 const BUTTONS = {
-  plain: "border-line bg-card text-ink",
-  primary: "border-accent bg-accent text-white",
+  plain: "border-line2 bg-raised text-ink hover:no-underline",
+  primary: "border-ink bg-ink text-bg hover:no-underline",
   danger: "border-stale bg-stale text-white",
 } as const;
 
