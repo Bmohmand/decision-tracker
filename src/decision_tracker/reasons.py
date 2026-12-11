@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from decision_tracker import git
+from decision_tracker.detectors import pinned_names
 from decision_tracker.github import THREAD_COMMENTS, GitHub
 from decision_tracker.models import Decision
 from decision_tracker.untrusted import data_tag, sealed
@@ -67,11 +68,44 @@ def _tokens(snippet: str) -> set[str]:
     return {t.lower() for t in _IDENT.findall(code)} - _STOP
 
 
+# a word that is only lowercase letters (`find`, `status`, `tasks`) is as likely to be ordinary
+# English in a commit message as a name from the line; an identifier with an underscore, a
+# digit or capitals (`parse_tasks`, `urllib3`, `MAX_TRIES`) is not
+_PLAIN_WORD = re.compile(r"[a-z]+")
+
+
+_CODE_SPAN = re.compile(r"`([^`\n]*)`|\"([^\"\n]*)\"")
+
+
+def _written_as_code(token: str, message: str) -> bool:
+    """`token` in backticks or double quotes, or as `.token` or `token(`. Spans are taken in
+    pairs from the start, so the prose between two spans is not read as a third one."""
+    word = re.compile(rf"(?<!\w){re.escape(token)}(?!\w)")
+    for m in _CODE_SPAN.finditer(message):
+        if word.search(m.group(1) if m.group(1) is not None else m.group(2)):
+            return True
+    return bool(re.search(rf"\.{re.escape(token)}(?!\w)|(?<!\w){re.escape(token)}\(", message))
+
+
 def _mentions_snippet(snippet: str, message: str) -> bool:
     """Only trust a commit message as the reason if it names something on the line.
-    A commit that touched 40 files and says 'Initial commit' explains nothing."""
+    A commit that touched 40 files and says 'Initial commit' explains nothing. A plain
+    lowercase word from the line counts only where the message writes it as code (#134): a
+    long squash-merge body that says "find" in prose doesn't name `doc.find(...)`."""
+    code = snippet.split("#", 1)[0]
     msg = message.lower()
-    return any(t in msg for t in _tokens(snippet))
+    # a pin's package name counts as written, each part of it too (`pre-commit`). What a pin
+    # is comes from the pin detector, so `assert x.status == 2` names no package
+    pinned = {part for name in pinned_names(snippet) for part in re.split(r"[-_.\[\]]", name)}
+    for raw in _IDENT.findall(code):
+        token = raw.lower()
+        if token in _STOP or token not in msg:
+            continue
+        if not _PLAIN_WORD.fullmatch(raw) or token in pinned:
+            return True
+        if _written_as_code(token, msg):
+            return True
+    return False
 
 
 def _inline_reason(snippet: str, prev_line: str | None) -> str | None:

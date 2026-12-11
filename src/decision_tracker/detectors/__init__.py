@@ -70,6 +70,15 @@ def _mk(kind: DecisionKind, path: str, lineno: int, line: str) -> Decision:
     )
 
 
+def pinned_names(line: str) -> set[str]:
+    """The package names a line pins, by the same grammar as `detect_version_pins`: the whole
+    line is a requirement (`name>=1,<2`) or it holds quoted ones (`"name<2",`). Lowercase."""
+    m = _REQ_LINE.match(line)
+    if m:
+        return {m.group(1).lower()}
+    return {q.group(1).lower() for q in _QUOTED_REQ.finditer(line)}
+
+
 def detect_version_pins(path: str, text: str) -> Iterator[Decision]:
     name = Path(path).name
     if name.startswith("requirements") and name.endswith(".txt"):
