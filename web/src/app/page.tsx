@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Bmohmand/decision-tracker@main
+      - uses: Bmohmand/decision-tracker@v1
         with:
           database-url: \${{ secrets.DATABASE_URL }}`;
 

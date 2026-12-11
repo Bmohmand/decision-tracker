@@ -31,7 +31,7 @@ from decision_tracker.models import (
 )
 from decision_tracker.store import NOTE_PREFIX, Store
 
-app = FastAPI(title="decision-tracker", version="0.1.0a1")
+app = FastAPI(title="decision-tracker", version="1.0.0")
 # the dashboard's origin(s), comma-separated, e.g. https://dt.vercel.app,http://localhost:3000
 _origins = [o.strip() for o in os.environ.get("DT_CORS_ORIGINS", "").split(",") if o.strip()]
 if _origins:
