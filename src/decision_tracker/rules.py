@@ -55,7 +55,9 @@ class Rule(BaseModel):
     decided_at: str
     enforced_by: Enforcement
     check: RuleCheck | None = None
-    status: Literal["active", "superseded"] = "active"
+    # pending: proposed by an agent, does nothing until a person approves it
+    status: Literal["pending", "active", "superseded", "rejected"] = "active"
+    proposed_by: str | None = None  # the agent that proposed it; decided_by is the approver
     supersedes: str | None = None
     superseded_by: str | None = None
     reviews: list[Review] = Field(default_factory=list)
@@ -72,15 +74,29 @@ def list_rules(store: Store, repo: str) -> list[Rule]:
         if event.type == "rule.added":
             rule = Rule.model_validate(p)
             rules[rule.id] = rule
-            old = rules.get(rule.supersedes or "")
-            if old:
-                old.status = "superseded"
-                old.superseded_by = rule.id
+            if rule.status == "active":
+                _supersede(rules, rule)
+        elif event.type in ("rule.approved", "rule.rejected") and p["rule_id"] in rules:
+            rule = rules[p["rule_id"]]
+            if event.type == "rule.rejected":
+                rule.status = "rejected"
+                continue
+            rule.status = "active"
+            rule.decided_by = p["login"]
+            rule.decided_at = p["at"]
+            _supersede(rules, rule)
         elif event.type == "rule.reviewed" and p["rule_id"] in rules:
             reviews = rules[p["rule_id"]].reviews
             reviews[:] = [r for r in reviews if r.pr != p["pr"]]  # latest verdict per PR wins
             reviews.append(Review.model_validate(p))
     return list(rules.values())
+
+
+def _supersede(rules: dict[str, Rule], rule: Rule) -> None:
+    old = rules.get(rule.supersedes or "")
+    if old and old.status == "active":
+        old.status = "superseded"
+        old.superseded_by = rule.id
 
 
 def add_rule(
@@ -93,7 +109,10 @@ def add_rule(
     enforced_by: Enforcement,
     check: RuleCheck | None = None,
     supersedes: str | None = None,
+    proposed: bool = False,
 ) -> Rule:
+    """A person's rule is active at once. A proposed one (an agent's) is pending: never checked
+    or reviewed, and supersedes nothing, until a person approves it."""
     existing = list_rules(store, repo)
     if enforced_by == "check" and check is None:
         raise ValueError("a check rule needs a check")
@@ -103,14 +122,27 @@ def add_rule(
         id=f"R-{len(existing) + 1}",
         title=title,
         why=why,
-        decided_by=login,
+        decided_by="" if proposed else login,
         decided_at=_now(),
         enforced_by=enforced_by,
         check=check,
         supersedes=supersedes,
+        status="pending" if proposed else "active",
+        proposed_by=login if proposed else None,
     )
     store.append_event(repo, "rule.added", rule.model_dump(mode="json", exclude={"reviews"}))
     return rule
+
+
+def answer_proposal(store: Store, repo: str, rule_id: str, login: str, approve: bool) -> Rule:
+    """A person approves or rejects an agent's proposed rule. The login comes from the caller
+    (the API token holder or the GitHub comment author), never from the proposal."""
+    rule = next((r for r in list_rules(store, repo) if r.id == rule_id), None)
+    if rule is None or rule.status != "pending":
+        raise ValueError(f"no pending rule {rule_id}")
+    kind = "rule.approved" if approve else "rule.rejected"
+    store.append_event(repo, kind, {"rule_id": rule_id, "login": login, "at": _now()})
+    return next(r for r in list_rules(store, repo) if r.id == rule_id)
 
 
 def record_review(

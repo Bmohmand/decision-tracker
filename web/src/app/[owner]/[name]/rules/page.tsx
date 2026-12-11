@@ -116,6 +116,20 @@ const SAMPLE: Rule[] = [
     ],
   },
   {
+    id: "R-5",
+    title: "Webhook handlers must be safe to run twice",
+    why: "Noticed while fixing a duplicate refund: the payment provider retries webhooks, and two handlers already skip repeats by event id by hand.",
+    decided_by: "",
+    decided_at: SAMPLE_WHEN,
+    enforced_by: "review",
+    check: null,
+    status: "pending",
+    proposed_by: "coding-agent",
+    supersedes: null,
+    superseded_by: null,
+    reviews: [],
+  },
+  {
     id: "R-1",
     title: "All persistent data lives in Postgres",
     why: "One database to back up, restore and reason about. ADR 0003.",
@@ -159,7 +173,11 @@ function RuleCard({ r, repo }: { r: Rule; repo: string }) {
       <div className="flex flex-wrap items-center gap-2.5">
         <span className="font-mono text-[13px] text-muted">{r.id}</span>
         <span className="text-[17px] font-semibold">{r.title}</span>
-        {superseded ? (
+        {r.status === "pending" ? (
+          <Badge tone="unk">
+            proposed by {r.proposed_by}, waiting for a person
+          </Badge>
+        ) : superseded ? (
           <Badge tone="unk">superseded by {r.superseded_by}</Badge>
         ) : (
           <Badge tone={r.enforced_by === "check" ? "ok" : "undo"}>
@@ -173,7 +191,17 @@ function RuleCard({ r, repo }: { r: Rule; repo: string }) {
         {r.why}
       </blockquote>
       <div className="mt-2 text-[14px] text-muted">
-        Decided by {r.decided_by}, {day(r.decided_at)}
+        {r.status === "pending" ? (
+          <>
+            Proposed by {r.proposed_by}, {day(r.decided_at)}. Never checked
+            until a person approves it.
+          </>
+        ) : (
+          <>
+            Decided by {r.decided_by}, {day(r.decided_at)}
+            {r.proposed_by && <> · proposed by {r.proposed_by}</>}
+          </>
+        )}
         {r.supersedes && <> · supersedes {r.supersedes}</>}
       </div>
       <div className="mt-3 text-[14px]">
@@ -211,7 +239,7 @@ function RuleCard({ r, repo }: { r: Rule; repo: string }) {
           ))}
         </dl>
       )}
-      {!superseded && (r.reviews ?? []).length === 0 && (
+      {r.status === "active" && (r.reviews ?? []).length === 0 && (
         <p className="mt-3 text-[14px] text-muted">
           No PR reviewed against it yet. Without an API key the LLM pass
           doesn&apos;t run, and the coding agent can record a verdict over MCP
@@ -233,7 +261,8 @@ export default async function TeamRules({
   const live = await getRules(repo);
   const all = live ?? SAMPLE;
   const active = all.filter((r) => r.status === "active");
-  const old = all.filter((r) => r.status !== "active");
+  const proposed = all.filter((r) => r.status === "pending");
+  const old = all.filter((r) => r.status === "superseded");
   return (
     <>
       <PageTitle
@@ -263,6 +292,18 @@ export default async function TeamRules({
         Active
       </SectionTitle>
       {active.map((r) => (
+        <RuleCard key={r.id} r={r} repo={repo} />
+      ))}
+      {proposed.length > 0 && (
+        <SectionTitle
+          aside={
+            <span className="text-[14px] text-muted">proposed by agents</span>
+          }
+        >
+          Waiting for a person
+        </SectionTitle>
+      )}
+      {proposed.map((r) => (
         <RuleCard key={r.id} r={r} repo={repo} />
       ))}
       {old.length > 0 && <SectionTitle>Superseded</SectionTitle>}

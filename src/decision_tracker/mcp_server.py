@@ -234,6 +234,41 @@ def review_rule(rule_id: str, pr: int, verdict: str, note: str) -> dict[str, Any
 
 
 @mcp.tool
+def propose_rule(
+    title: str,
+    why: str,
+    enforced_by: str = "review",
+    forbid: str | None = None,
+    files: str = "*",
+    supersedes: str | None = None,
+) -> dict[str, Any]:
+    """Propose a team rule you noticed while working: a decision that isn't one line of code
+    (where data lives, how migrations ship, which service owns what). `why` is the reason, in
+    the team's terms. Use enforced_by="check" with a `forbid` regex when an added line can
+    decide it; otherwise "review" and an LLM reads each PR against it. Name the rule it replaces
+    in `supersedes`. The rule stays pending, is never checked, and replaces nothing until a
+    person approves it."""
+    if enforced_by not in ("check", "review"):
+        return {"error": "enforced_by must be check or review"}
+    check = rules.RuleCheck(forbid=forbid, files=files) if forbid else None
+    try:
+        rule = rules.add_rule(
+            store(),
+            cli._repo_name(_root()),
+            title=title,
+            why=why,
+            login=os.environ.get("DT_AGENT_LOGIN", "coding-agent"),
+            enforced_by=enforced_by,  # type: ignore[arg-type]
+            check=check,
+            supersedes=supersedes,
+            proposed=True,
+        )
+    except ValueError as e:
+        return {"error": str(e)}
+    return {"id": rule.id, "status": rule.status, "next": "a person approves it"}
+
+
+@mcp.tool
 def propose_decision(path: str, reason: str, assumption: str) -> dict[str, Any]:
     """(stub) Record a decision you are making. Not built yet: use `propose_assumption` to
     attach an assumption to a decision the scan already found."""

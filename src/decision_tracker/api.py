@@ -477,6 +477,23 @@ class RuleRequest(BaseModel):
     enforced_by: rules.Enforcement
     check: rules.RuleCheck | None = None
     supersedes: str | None = None
+    proposed: bool = Field(
+        default=False, description="an agent's proposal: pending until a person answers it"
+    )
+
+
+class RuleAnswer(BaseModel):
+    login: str
+    approve: bool
+
+
+@app.post("/repos/{owner}/{name}/rules/{rule_id}/answer", dependencies=[Depends(require_token)])
+def answer_rule(owner: str, name: str, rule_id: str, req: RuleAnswer) -> rules.Rule:
+    """A person approves or rejects a rule an agent proposed."""
+    try:
+        return rules.answer_proposal(store(), f"{owner}/{name}", rule_id, req.login, req.approve)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @app.post("/repos/{owner}/{name}/rules", dependencies=[Depends(require_token)])
@@ -491,6 +508,7 @@ def add_rule(owner: str, name: str, req: RuleRequest) -> rules.Rule:
             enforced_by=req.enforced_by,
             check=req.check,
             supersedes=req.supersedes,
+            proposed=req.proposed,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e

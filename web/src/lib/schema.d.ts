@@ -279,6 +279,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/repos/{owner}/{name}/rules/{rule_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Rule
+         * @description A person approves or rejects a rule an agent proposed.
+         */
+        post: operations["answer_rule_repos__owner___name__rules__rule_id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/repos/{owner}/{name}/rules/{rule_id}/reviews": {
         parameters: {
             query?: never;
@@ -741,13 +761,22 @@ export interface components {
              * @default active
              * @enum {string}
              */
-            status: "active" | "superseded";
+            status: "pending" | "active" | "superseded" | "rejected";
+            /** Proposed By */
+            proposed_by?: string | null;
             /** Supersedes */
             supersedes?: string | null;
             /** Superseded By */
             superseded_by?: string | null;
             /** Reviews */
             reviews?: components["schemas"]["Review"][];
+        };
+        /** RuleAnswer */
+        RuleAnswer: {
+            /** Login */
+            login: string;
+            /** Approve */
+            approve: boolean;
         };
         /** RuleCheck */
         RuleCheck: {
@@ -791,6 +820,12 @@ export interface components {
             check?: components["schemas"]["RuleCheck"] | null;
             /** Supersedes */
             supersedes?: string | null;
+            /**
+             * Proposed
+             * @description an agent's proposal: pending until a person answers it
+             * @default false
+             */
+            proposed: boolean;
         };
         /** RuleReviewRequest */
         RuleReviewRequest: {
@@ -1334,6 +1369,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_rule_repos__owner___name__rules__rule_id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleAnswer"];
             };
         };
         responses: {

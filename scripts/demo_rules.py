@@ -109,6 +109,20 @@ def main() -> None:
             "enforced_by": "review",
         },
     )
+    # what a coding agent's propose_rule over MCP writes: pending until a person answers it
+    call(
+        "POST",
+        base,
+        {
+            "login": "coding-agent",
+            "title": "Webhook handlers must be safe to run twice",
+            "why": "Noticed while fixing a duplicate refund: the payment provider retries "
+            "webhooks, "
+            "and two handlers already skip repeats by event id by hand.",
+            "enforced_by": "review",
+            "proposed": True,
+        },
+    )
     for pr, diff in ((3, PR3), (4, PR4)):
         print(
             f"PR #{pr}:",

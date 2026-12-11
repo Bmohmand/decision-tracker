@@ -8,6 +8,7 @@ ROUTES = {
     ("get", "/repos"),
     ("get", "/repos/{owner}/{name}/tree"),
     ("get", "/repos/{owner}/{name}/stats"),
+    ("post", "/repos/{owner}/{name}/rules/{rule_id}/answer"),
     ("get", "/repos/{owner}/{name}/rules"),
     ("post", "/repos/{owner}/{name}/rules"),
     ("post", "/repos/{owner}/{name}/rules/check"),

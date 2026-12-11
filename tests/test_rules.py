@@ -154,3 +154,69 @@ def test_rules_over_the_api(tmp_path) -> None:
     assert listed[r2["id"]]["reviews"][0]["reviewer"] == "claude-noah"
     bad = c.post(base, json={"login": "x", "title": "abc", "why": "abc", "enforced_by": "check"})
     assert bad.status_code == 400
+
+
+def test_an_agent_proposal_does_nothing_until_a_person_approves(tmp_path) -> None:
+    store = Store(f"sqlite:///{tmp_path / 'r.db'}")
+    old, _, cache = _seed(store)
+    proposed = rules.add_rule(
+        store,
+        REPO,
+        title="No US regions",
+        why="contract",
+        login="coding-agent",
+        enforced_by="check",
+        check=rules.RuleCheck(**EU),
+        proposed=True,
+    )
+    assert (proposed.status, proposed.proposed_by, proposed.decided_by) == (
+        "pending",
+        "coding-agent",
+        "",
+    )
+    out = rules.check_pr(store, REPO, 5, DIFF)
+    assert proposed.id not in {o["rule"] for o in out}  # pending rules are never checked
+
+    c = TestClient(api.app)
+    api.set_store(store)
+    base = f"/repos/{REPO}/rules/{proposed.id}/answer"
+    approved = c.post(base, json={"login": "dana", "approve": True}).json()
+    assert (approved["status"], approved["decided_by"]) == ("active", "dana")
+    assert c.post(base, json={"login": "dana", "approve": True}).status_code == 409
+    assert proposed.id in {o["rule"] for o in rules.check_pr(store, REPO, 5, DIFF)}
+
+
+def test_a_proposed_supersede_waits_and_a_rejection_keeps_the_old_rule(tmp_path) -> None:
+    store = Store(f"sqlite:///{tmp_path / 'r.db'}")
+    _, _, cache = _seed(store)
+    p = rules.add_rule(
+        store,
+        REPO,
+        title="Redis may hold sessions",
+        why="speed",
+        login="coding-agent",
+        enforced_by="review",
+        supersedes=cache.id,
+        proposed=True,
+    )
+    by_id = {r.id: r for r in rules.list_rules(store, REPO)}
+    assert by_id[cache.id].status == "active"
+    rules.answer_proposal(store, REPO, p.id, "alice", approve=False)
+    by_id = {r.id: r for r in rules.list_rules(store, REPO)}
+    assert (by_id[p.id].status, by_id[cache.id].status) == ("rejected", "active")
+
+
+def test_an_agent_can_propose_over_the_api(tmp_path) -> None:
+    api.set_store(Store(f"sqlite:///{tmp_path / 'api.db'}"))
+    c = TestClient(api.app)
+    r = c.post(
+        f"/repos/{REPO}/rules",
+        json={
+            "login": "coding-agent",
+            "title": "Idempotent hooks",
+            "why": "retries",
+            "enforced_by": "review",
+            "proposed": True,
+        },
+    ).json()
+    assert (r["status"], r["proposed_by"]) == ("pending", "coding-agent")

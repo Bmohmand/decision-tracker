@@ -863,6 +863,79 @@
         }
       }
     },
+    "/repos/{owner}/{name}/rules/{rule_id}/answer": {
+      "post": {
+        "summary": "Answer Rule",
+        "description": "A person approves or rejects a rule an agent proposed.",
+        "operationId": "answer_rule_repos__owner___name__rules__rule_id__answer_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Owner"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleAnswer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rule"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/repos/{owner}/{name}/rules/{rule_id}/reviews": {
       "post": {
         "summary": "Review Rule",
@@ -2164,11 +2237,24 @@
           "status": {
             "type": "string",
             "enum": [
+              "pending",
               "active",
-              "superseded"
+              "superseded",
+              "rejected"
             ],
             "title": "Status",
             "default": "active"
+          },
+          "proposed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed By"
           },
           "supersedes": {
             "anyOf": [
@@ -2210,6 +2296,24 @@
           "enforced_by"
         ],
         "title": "Rule"
+      },
+      "RuleAnswer": {
+        "properties": {
+          "login": {
+            "type": "string",
+            "title": "Login"
+          },
+          "approve": {
+            "type": "boolean",
+            "title": "Approve"
+          }
+        },
+        "type": "object",
+        "required": [
+          "login",
+          "approve"
+        ],
+        "title": "RuleAnswer"
       },
       "RuleCheck": {
         "properties": {
@@ -2303,6 +2407,12 @@
               }
             ],
             "title": "Supersedes"
+          },
+          "proposed": {
+            "type": "boolean",
+            "title": "Proposed",
+            "description": "an agent's proposal: pending until a person answers it",
+            "default": false
           }
         },
         "type": "object",
