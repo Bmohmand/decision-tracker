@@ -15,6 +15,7 @@ export type RepoStats = S["RepoStats"];
 export type RepoSummary = S["RepoSummary"];
 export type TreeNode = S["TreeNode"];
 export type ResolveAction = S["ResolveRequest"]["action"];
+export type Rule = S["Rule"];
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000").replace(
   /\/$/,
@@ -71,6 +72,16 @@ export const getFlags = cache((repo: string) => get<FlagRecord[]>(`/flags?repo=$
 export async function getDecision(id: string): Promise<DecisionDetail | null> {
   try {
     return await get<DecisionDetail>(`/decisions/${q(id)}`);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+/** Team rules (demo branch). null when the API predates them (404). */
+export async function getRules(repo: string): Promise<Rule[] | null> {
+  try {
+    return await get<Rule[]>(`/repos/${repo}/rules`);
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return null;
     throw e;

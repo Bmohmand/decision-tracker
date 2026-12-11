@@ -748,6 +748,335 @@
           }
         }
       }
+    },
+    "/repos/{owner}/{name}/rules": {
+      "get": {
+        "summary": "List Rules",
+        "description": "Team rules: decisions that are not one line of code (demo branch).",
+        "operationId": "list_rules_repos__owner___name__rules_get",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Owner"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Rule"
+                  },
+                  "title": "Response List Rules Repos  Owner   Name  Rules Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Add Rule",
+        "operationId": "add_rule_repos__owner___name__rules_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Owner"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rule"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/rules/{rule_id}/answer": {
+      "post": {
+        "summary": "Answer Rule",
+        "description": "A person approves or rejects a rule an agent proposed.",
+        "operationId": "answer_rule_repos__owner___name__rules__rule_id__answer_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Owner"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleAnswer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rule"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/rules/{rule_id}/reviews": {
+      "post": {
+        "summary": "Review Rule",
+        "description": "An agent's verdict on a PR against an agent-enforced rule.",
+        "operationId": "review_rule_repos__owner___name__rules__rule_id__reviews_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Owner"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Review"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/rules/check": {
+      "post": {
+        "summary": "Check Rules",
+        "description": "Check rules run as plain code. Review rules go to one LLM pass when the API has\nANTHROPIC_API_KEY; otherwise they come back `to_review` for the coding agent.",
+        "operationId": "check_rules_repos__owner___name__rules_check_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Owner"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleCheckRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Check Rules Repos  Owner   Name  Rules Check Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1812,6 +2141,322 @@
           "action"
         ],
         "title": "ResolveRequest"
+      },
+      "Review": {
+        "properties": {
+          "pr": {
+            "type": "integer",
+            "title": "Pr"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "holds",
+              "breaks"
+            ],
+            "title": "Verdict"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "reviewer": {
+            "type": "string",
+            "title": "Reviewer"
+          },
+          "by": {
+            "type": "string",
+            "enum": [
+              "check",
+              "llm",
+              "agent"
+            ],
+            "title": "By"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "evidence": {
+            "type": "string",
+            "title": "Evidence",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "pr",
+          "verdict",
+          "note",
+          "reviewer",
+          "by",
+          "at"
+        ],
+        "title": "Review"
+      },
+      "Rule": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why"
+          },
+          "decided_by": {
+            "type": "string",
+            "title": "Decided By"
+          },
+          "decided_at": {
+            "type": "string",
+            "title": "Decided At"
+          },
+          "enforced_by": {
+            "type": "string",
+            "enum": [
+              "check",
+              "review"
+            ],
+            "title": "Enforced By"
+          },
+          "check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "active",
+              "superseded",
+              "rejected"
+            ],
+            "title": "Status",
+            "default": "active"
+          },
+          "proposed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed By"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes"
+          },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By"
+          },
+          "reviews": {
+            "items": {
+              "$ref": "#/components/schemas/Review"
+            },
+            "type": "array",
+            "title": "Reviews"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "why",
+          "decided_by",
+          "decided_at",
+          "enforced_by"
+        ],
+        "title": "Rule"
+      },
+      "RuleAnswer": {
+        "properties": {
+          "login": {
+            "type": "string",
+            "title": "Login"
+          },
+          "approve": {
+            "type": "boolean",
+            "title": "Approve"
+          }
+        },
+        "type": "object",
+        "required": [
+          "login",
+          "approve"
+        ],
+        "title": "RuleAnswer"
+      },
+      "RuleCheck": {
+        "properties": {
+          "forbid": {
+            "type": "string",
+            "title": "Forbid",
+            "description": "regex that no added line may match"
+          },
+          "files": {
+            "type": "string",
+            "title": "Files",
+            "description": "glob of files the rule covers",
+            "default": "*"
+          },
+          "allowed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed",
+            "description": "globs exempt from the rule"
+          }
+        },
+        "type": "object",
+        "required": [
+          "forbid"
+        ],
+        "title": "RuleCheck"
+      },
+      "RuleCheckRequest": {
+        "properties": {
+          "pr": {
+            "type": "integer",
+            "title": "Pr"
+          },
+          "diff": {
+            "type": "string",
+            "title": "Diff"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pr",
+          "diff"
+        ],
+        "title": "RuleCheckRequest"
+      },
+      "RuleRequest": {
+        "properties": {
+          "login": {
+            "type": "string",
+            "title": "Login"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 3,
+            "title": "Title"
+          },
+          "why": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 3,
+            "title": "Why"
+          },
+          "enforced_by": {
+            "type": "string",
+            "enum": [
+              "check",
+              "review"
+            ],
+            "title": "Enforced By"
+          },
+          "check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes"
+          },
+          "proposed": {
+            "type": "boolean",
+            "title": "Proposed",
+            "description": "an agent's proposal: pending until a person answers it",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "login",
+          "title",
+          "why",
+          "enforced_by"
+        ],
+        "title": "RuleRequest"
+      },
+      "RuleReviewRequest": {
+        "properties": {
+          "login": {
+            "type": "string",
+            "title": "Login"
+          },
+          "pr": {
+            "type": "integer",
+            "title": "Pr"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "holds",
+              "breaks"
+            ],
+            "title": "Verdict"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 3,
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "login",
+          "pr",
+          "verdict",
+          "note"
+        ],
+        "title": "RuleReviewRequest"
       },
       "ScanRequest": {
         "properties": {

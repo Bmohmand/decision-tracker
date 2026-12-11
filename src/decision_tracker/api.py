@@ -17,7 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from decision_tracker import assumption_checks as ac
-from decision_tracker import pipeline, view
+from decision_tracker import pipeline, rules, view
 from decision_tracker.cli import pinned_check
 from decision_tracker.models import (
     Approval,
@@ -459,6 +459,98 @@ def dismiss_flag(flag_id: int, req: LoginRequest) -> FlagRecord:
     if not f:
         raise HTTPException(404, "no such flag")
     return f
+
+
+# --- team rules (demo branch) ---------------------------------------------
+
+
+@app.get("/repos/{owner}/{name}/rules")
+def list_rules(owner: str, name: str) -> list[rules.Rule]:
+    """Team rules: decisions that are not one line of code (demo branch)."""
+    return rules.list_rules(store(), f"{owner}/{name}")
+
+
+class RuleRequest(BaseModel):
+    login: str
+    title: str = Field(min_length=3, max_length=200)
+    why: str = Field(min_length=3, max_length=2000)
+    enforced_by: rules.Enforcement
+    check: rules.RuleCheck | None = None
+    supersedes: str | None = None
+    proposed: bool = Field(
+        default=False, description="an agent's proposal: pending until a person answers it"
+    )
+
+
+class RuleAnswer(BaseModel):
+    login: str
+    approve: bool
+
+
+@app.post("/repos/{owner}/{name}/rules/{rule_id}/answer", dependencies=[Depends(require_token)])
+def answer_rule(owner: str, name: str, rule_id: str, req: RuleAnswer) -> rules.Rule:
+    """A person approves or rejects a rule an agent proposed."""
+    try:
+        return rules.answer_proposal(store(), f"{owner}/{name}", rule_id, req.login, req.approve)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@app.post("/repos/{owner}/{name}/rules", dependencies=[Depends(require_token)])
+def add_rule(owner: str, name: str, req: RuleRequest) -> rules.Rule:
+    try:
+        return rules.add_rule(
+            store(),
+            f"{owner}/{name}",
+            title=req.title,
+            why=req.why,
+            login=req.login,
+            enforced_by=req.enforced_by,
+            check=req.check,
+            supersedes=req.supersedes,
+            proposed=req.proposed,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+class RuleReviewRequest(BaseModel):
+    login: str
+    pr: int
+    verdict: rules.Verdict
+    note: str = Field(min_length=3, max_length=2000)
+
+
+@app.post("/repos/{owner}/{name}/rules/{rule_id}/reviews", dependencies=[Depends(require_token)])
+def review_rule(owner: str, name: str, rule_id: str, req: RuleReviewRequest) -> rules.Review:
+    """An agent's verdict on a PR against an agent-enforced rule."""
+    try:
+        return rules.record_review(
+            store(),
+            f"{owner}/{name}",
+            rule_id,
+            pr=req.pr,
+            verdict=req.verdict,
+            note=req.note,
+            reviewer=req.login,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+class RuleCheckRequest(BaseModel):
+    pr: int
+    diff: str
+
+
+@app.post("/repos/{owner}/{name}/rules/check", dependencies=[Depends(require_token)])
+def check_rules(owner: str, name: str, req: RuleCheckRequest) -> list[dict[str, Any]]:
+    """Check rules run as plain code. Review rules go to one LLM pass when the API has
+    ANTHROPIC_API_KEY; otherwise they come back `to_review` for the coding agent."""
+    from decision_tracker import rules_review
+
+    client = rules_review.default_client()
+    return rules.check_pr(store(), f"{owner}/{name}", req.pr, req.diff, client)
 
 
 # --- alpha web view ---------------------------------------------------------
