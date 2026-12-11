@@ -697,7 +697,7 @@ def test_unknown_keeps_an_open_stale_flag_open_and_a_later_true_closes_it(
     assert cli.main(argv) == 0
     out = capsys.readouterr().out
     assert state() == [("stale", "open")]
-    assert "**STALE" not in out and "1 STALE flag(s) raised earlier" in out and "stay open" in out
+    assert "**STALE" not in out and "1 STALE flag raised earlier" in out and "stay open" in out
     last = [e for e in store.events(REPO) if e.type == "pr.flags"][-1]
     assert last.payload["unknown"] == [a.id] and last.payload["flags"] == []
     # the PR is fixed and Semgrep is back: true again, and only now the flag closes
@@ -829,7 +829,7 @@ def test_a_check_with_no_answer_and_no_flag_is_counted_in_the_footer(
     fake = Scripted()
     monkeypatch.setattr(sg, "runner", fake)
     argv = ["--db", url, "check", str(work), "--base", "main", "--head", "pr/status", "--pr", "5"]
-    line = "check(s) on the code this PR touches could not be evaluated"
+    line = "on the code this PR touches could not be evaluated"
     capsys.readouterr()
     assert cli.main(argv) == 0
     out = capsys.readouterr().out
@@ -839,18 +839,18 @@ def test_a_check_with_no_answer_and_no_flag_is_counted_in_the_footer(
     fake.down = True
     assert cli.main(argv) == 0
     out = capsys.readouterr().out
-    assert "1 STALE flag(s) raised earlier" in out and f"_1 {line}" in out
+    assert "1 STALE flag raised earlier" in out and f"_1 check {line}" in out
     assert out.count(line) == 1 and "**STALE" not in out
     assert [(f.kind, f.state) for f in store.list_flags(REPO, pr_number=5)] == [("stale", "open")]
     # the same on a PR with no flag at all, and for a staged change
     assert cli.main([*argv[:-1], "6"]) == 0
     out = capsys.readouterr().out
-    assert f"_2 {line}" in out and "raised earlier" not in out
+    assert f"_2 checks {line}" in out and "raised earlier" not in out
     assert store.list_flags(REPO, pr_number=6) == []
     (work / CLIENT).write_text((work / CLIENT).read_text(encoding="utf-8") + "# x\n", "utf-8")
     _git(work, "add", "-A")
     assert cli.main(["--db", url, "check", str(work), "--staged"]) == 0
-    assert "_2 check(s) on the code this commit touches could not be" in capsys.readouterr().out
+    assert "_2 checks on the code this commit touches could not be" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- dt check-kinds + the Action

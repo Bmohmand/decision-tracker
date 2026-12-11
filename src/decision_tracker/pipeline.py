@@ -26,6 +26,11 @@ from decision_tracker.models import (
 # --- install scan -----------------------------------------------------------
 
 
+def plural(n: int, noun: str) -> str:
+    """`1 past decision`, `2 past decisions`: for the counts in the comment and the CLI."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def scan(repo: Path, github: GitHub | None = None) -> list[Decision]:
     """Detect decisions in the working tree, find reasons, build validated checks. With
     `github`, reasons can also come from the PR behind a line (spec 04)."""
@@ -340,13 +345,13 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
         and not report.to_approve
     ):
         lines.append(
-            f"Checked {len(report.in_scope)} past decisions on the code {subject} touches. "
-            "Nothing undone, nothing stale, nothing new to approve."
+            f"Checked {plural(len(report.in_scope), 'past decision')} on the code {subject} "
+            "touches. Nothing undone, nothing stale, nothing new to approve."
         )
         return "\n".join(lines)
 
     if report.broken:
-        lines.append(f"**{len(report.broken)} past decision(s) {subject} may undo (UNDO)**")
+        lines.append(f"**{plural(len(report.broken), 'past decision')} {subject} may undo (UNDO)**")
         lines.append("")
         for f in report.broken:
             d = f.decision
@@ -361,7 +366,7 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
         lines.append("")
 
     if report.stale:
-        lines.append(f"**{len(report.stale)} past decision(s) {subject} makes stale**")
+        lines.append(f"**{plural(len(report.stale), 'past decision')} {subject} makes stale**")
         lines.append("")
         for sf in report.stale:
             d, a = sf.decision, sf.assumption
@@ -387,7 +392,7 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
         by_kind: dict[str, list[Decision]] = defaultdict(list)
         for d in report.new_decisions:
             by_kind[_KIND_LABEL[d.kind]].append(d)
-        lines.append(f"**{len(report.new_decisions)} new decision(s) to approve**")
+        lines.append(f"**{plural(len(report.new_decisions), 'new decision')} to approve**")
         lines.append("")
         for kind, ds in by_kind.items():
             for d in ds:
@@ -400,7 +405,7 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
 
     if report.to_approve:
         by_id = {d.id: d for d in report.in_scope}
-        lines.append(f"**{len(report.to_approve)} proposed assumption(s) to approve**")
+        lines.append(f"**{plural(len(report.to_approve), 'proposed assumption')} to approve**")
         lines.append("")
         for a in report.to_approve:
             d = by_id.get(a.decision_id)

@@ -23,7 +23,12 @@ type Show = (typeof SHOW)[number][0];
 // decision keeps its status on main until that PR merges (spec 01).
 function StatusBadge({ d, open }: { d: DecisionSummary; open: Open }) {
   if (d.status === "stale") return <Badge tone="stale">STALE</Badge>;
-  const status = <Badge tone={d.status === "approved" ? "ok" : "unk"}>{d.status}</Badge>;
+  // most decisions in a new repo are pending, so a badge on every row says nothing; the
+  // "Pending approval" filter finds them, and the decision page says what pending means
+  const status =
+    d.status === "pending" ? null : (
+      <Badge tone={d.status === "approved" ? "ok" : "unk"}>{d.status}</Badge>
+    );
   const stale = open.stale.get(d.id);
   const undo = open.undo.get(d.id);
   return (
@@ -278,6 +283,13 @@ export default async function Overview({
   const kindCounts = new Map<string, number>();
   for (const d of live) kindCounts.set(d.kind, (kindCounts.get(d.kind) ?? 0) + 1);
   const kinds = [...kindCounts].sort((x, y) => y[1] - x[1]);
+  // up to five kinds by name; past that, four and the rest summed, so no count hides
+  const kindRows: [string, number][] = kinds
+    .slice(0, kinds.length > 5 ? 4 : 5)
+    .map(([k, n]) => [sentence(kindLabel(k)), n]);
+  if (kinds.length > 5) {
+    kindRows.push(["Other kinds", kinds.slice(4).reduce((sum, [, n]) => sum + n, 0)]);
+  }
 
   // filters: plain GET params, so a filtered view is a link you can share
   const q = (sp.q ?? "").trim().toLowerCase();
@@ -325,10 +337,7 @@ export default async function Overview({
           </Link>
         </Stat>
         <Stat label="Decisions found" value={live.length}>
-          <Rows rows={kinds.slice(0, 4).map(([k, n]) => [sentence(kindLabel(k)), n])} />
-          {kinds.length > 4 && (
-            <div className="text-[14px] text-muted">and {plural(kinds.length - 4, "other kind")}</div>
-          )}
+          <Rows rows={kindRows} />
         </Stat>
         <Stat
           label="Have a reason"

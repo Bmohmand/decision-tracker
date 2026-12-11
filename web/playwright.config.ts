@@ -4,6 +4,8 @@ import { defineConfig } from "@playwright/test";
 // with a write token, and the dashboard is built and started against that API.
 const API = "http://127.0.0.1:8123";
 const WEB = "http://127.0.0.1:3123";
+// the same build, started without any way to write: the deployed dashboard with sign-in off
+export const READ_ONLY = "http://127.0.0.1:3124";
 const env = { ...process.env, DT_API_TOKEN: "e2e-token" } as Record<string, string>;
 
 export default defineConfig({
@@ -39,6 +41,14 @@ export default defineConfig({
       },
       reuseExistingServer: false,
       timeout: 180_000,
+    },
+    {
+      // started after the build above, from the same .next output
+      command: "npm run start -- -p 3124",
+      url: `${READ_ONLY}/acme/payments`,
+      env: { ...env, NEXT_PUBLIC_API_URL: API, DT_PUBLIC_REPOS: "acme/payments" },
+      reuseExistingServer: false,
+      timeout: 60_000,
     },
   ],
 });

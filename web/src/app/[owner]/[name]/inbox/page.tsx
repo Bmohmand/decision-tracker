@@ -5,6 +5,7 @@ import { dismissFlag } from "@/app/actions";
 import { Badge, buttonClass, ErrorNote, PageTitle, Ticks } from "@/components/ui";
 import { getFlags, listDecisions } from "@/lib/api";
 import type { FlagRecord } from "@/lib/api";
+import { writesEnabled } from "@/lib/auth";
 import { decisionHref, evidence, firstLine, kindLabel, when } from "@/lib/format";
 
 const TABS = [
@@ -26,7 +27,17 @@ function Why({ flag }: { flag: FlagRecord }) {
   );
 }
 
-function Flag({ flag, repo, back }: { flag: FlagRecord; repo: string; back: string }) {
+function Flag({
+  flag,
+  repo,
+  back,
+  canWrite,
+}: {
+  flag: FlagRecord;
+  repo: string;
+  back: string;
+  canWrite: boolean;
+}) {
   const d = flag.decision;
   const stale = flag.kind === "stale";
   const where = `${d.path}:${d.line}`;
@@ -84,12 +95,12 @@ function Flag({ flag, repo, back }: { flag: FlagRecord; repo: string; back: stri
         <Link href={decisionHref(repo, d.id)} className={buttonClass("plain", true)}>
           View decision
         </Link>
-        {flag.state === "open" && stale && (
+        {canWrite && flag.state === "open" && stale && (
           <Link href={decisionHref(repo, d.id)} className={buttonClass("primary", true)}>
             Resolve
           </Link>
         )}
-        {flag.state === "open" && !stale && (
+        {canWrite && flag.state === "open" && !stale && (
           <form action={dismissFlag}>
             <input type="hidden" name="id" value={flag.id} />
             <input type="hidden" name="back" value={back} />
@@ -113,6 +124,7 @@ export default async function Inbox({
   const repo = `${owner}/${name}`;
   await assertView(repo);
   const back = `/${repo}/inbox`;
+  const canWrite = writesEnabled();
   const [flags, onMain] = await Promise.all([getFlags(repo), listDecisions(repo, "stale")]);
   const tab = TABS.find((t) => t[0] === show) ?? TABS[0];
   const shown = flags.filter(tab[2]);
@@ -176,7 +188,7 @@ export default async function Inbox({
                   </span>
                 </div>
                 <Link href={decisionHref(repo, d.id)} className={buttonClass("primary", true)}>
-                  Resolve
+                  {canWrite ? "Resolve" : "View decision"}
                 </Link>
               </div>
             ))
@@ -205,7 +217,7 @@ export default async function Inbox({
             {[...group]
               .sort((x, y) => Number(y.kind === "stale") - Number(x.kind === "stale"))
               .map((f) => (
-                <Flag key={f.id} flag={f} repo={repo} back={back} />
+                <Flag key={f.id} flag={f} repo={repo} back={back} canWrite={canWrite} />
               ))}
           </section>
         );

@@ -218,7 +218,7 @@ def test_pr_comment_lists_proposed_assumptions_to_approve(world) -> None:
         repo, store.list_decisions(REPO), "main", "deps/bump-botocore", store.list_assumptions()
     )
     out = pipeline.render_comment(report)
-    assert "proposed assumption(s) to approve" in out
+    assert "1 proposed assumption to approve" in out
     assert f"assumption {a.id} on `urllib3<2`: S3 uploads still go through botocore" in out
     assert "/approve-assumption" in out
     # once a human approved it, it waits for main and isn't listed again
