@@ -6,9 +6,9 @@ projection below folds those events, so there is no new table.
 
 Each rule is enforced one of two ways:
 - `check`: plain code. A regex that added lines must not match, in files outside `allowed`.
-- `agent`: a coding agent reads the PR against the rule and its why (via MCP) and records a
-  verdict. Our code never calls an LLM here; the reviewer is the agent already working on the
-  PR, and the verdict is recorded with the login that the API/MCP caller is, not text it wrote.
+- `review`: the rule is plain words that need judgment. An LLM pass (rules_review.py) reads the
+  PR diff against these rules and their why; without an API key, the coding agent working on
+  the PR can record a verdict over MCP instead. Either way the verdict is advisory.
 
 A rule is superseded by writing a new rule that names it.
 """
@@ -24,7 +24,10 @@ from pydantic import BaseModel, Field
 
 from decision_tracker.store import Store
 
-Enforcement = Literal["check", "agent"]
+# check: plain code decides. review: an LLM reads the PR against the rule's words (rules_review),
+# or the coding agent records a verdict over MCP when no LLM pass runs.
+Enforcement = Literal["check", "review"]
+ReviewedBy = Literal["check", "llm", "agent"]
 Verdict = Literal["holds", "breaks"]
 
 
@@ -39,8 +42,9 @@ class Review(BaseModel):
     verdict: Verdict
     note: str
     reviewer: str
-    by: Enforcement
+    by: ReviewedBy
     at: str
+    evidence: str = ""
 
 
 class Rule(BaseModel):
@@ -118,11 +122,14 @@ def record_review(
     verdict: Verdict,
     note: str,
     reviewer: str,
-    by: Enforcement = "agent",
+    by: ReviewedBy = "agent",
+    evidence: str = "",
 ) -> Review:
     if not any(r.id == rule_id and r.status == "active" for r in list_rules(store, repo)):
         raise ValueError(f"no active rule {rule_id}")
-    review = Review(pr=pr, verdict=verdict, note=note, reviewer=reviewer, by=by, at=_now())
+    review = Review(
+        pr=pr, verdict=verdict, note=note, reviewer=reviewer, by=by, at=_now(), evidence=evidence
+    )
     store.append_event(repo, "rule.reviewed", {"rule_id": rule_id, **review.model_dump()})
     return review
 
@@ -151,10 +158,16 @@ def run_check(check: RuleCheck, diff: str) -> tuple[Verdict, str]:
     return "holds", "no added line breaks it"
 
 
-def check_pr(store: Store, repo: str, pr: int, diff: str) -> list[dict[str, Any]]:
-    """Run every active check rule on a PR diff and record the verdicts. Agent rules are
-    returned as `to_review` so the reviewing agent reads the PR against them."""
+def check_pr(
+    store: Store, repo: str, pr: int, diff: str, client: Any | None = None
+) -> list[dict[str, Any]]:
+    """Deterministic first: every active check rule runs as plain code. Rules enforced by
+    review go to one LLM pass when `client` is given; otherwise they come back `to_review`
+    for the coding agent. Every verdict is recorded on its rule."""
+    from decision_tracker import rules_review  # local: the LLM module stays optional
+
     out: list[dict[str, Any]] = []
+    to_review: list[Rule] = []
     for rule in list_rules(store, repo):
         if rule.status != "active":
             continue
@@ -170,9 +183,38 @@ def check_pr(store: Store, repo: str, pr: int, diff: str) -> list[dict[str, Any]
                 reviewer="decision-tracker",
                 by="check",
             )
-            out.append({"rule": rule.id, "verdict": verdict, "note": note})
+            out.append({"rule": rule.id, "by": "check", "verdict": verdict, "note": note})
         else:
+            to_review.append(rule)
+    verdicts = rules_review.review(client, to_review, diff) if client and to_review else None
+    decided = {v.rule: v for v in verdicts or []}
+    for rule in to_review:
+        v = decided.get(rule.id)
+        if v is None:
             out.append(
-                {"rule": rule.id, "verdict": "to_review", "title": rule.title, "why": rule.why}
+                {
+                    "rule": rule.id,
+                    "by": "agent",
+                    "verdict": "to_review",
+                    "title": rule.title,
+                    "why": rule.why,
+                }
             )
+            continue
+        verdict: Verdict = "breaks" if v.verdict == "breaks" else "holds"
+        note = v.note if v.verdict != "not_relevant" else f"Doesn't touch this rule. {v.note}"
+        record_review(
+            store,
+            repo,
+            rule.id,
+            pr=pr,
+            verdict=verdict,
+            note=note,
+            reviewer="llm-review",
+            by="llm",
+            evidence=v.evidence,
+        )
+        out.append(
+            {"rule": rule.id, "by": "llm", "verdict": verdict, "note": note, "evidence": v.evidence}
+        )
     return out

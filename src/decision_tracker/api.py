@@ -527,8 +527,12 @@ class RuleCheckRequest(BaseModel):
 
 @app.post("/repos/{owner}/{name}/rules/check", dependencies=[Depends(require_token)])
 def check_rules(owner: str, name: str, req: RuleCheckRequest) -> list[dict[str, Any]]:
-    """Run check rules on a PR diff; agent rules come back as `to_review`."""
-    return rules.check_pr(store(), f"{owner}/{name}", req.pr, req.diff)
+    """Check rules run as plain code. Review rules go to one LLM pass when the API has
+    ANTHROPIC_API_KEY; otherwise they come back `to_review` for the coding agent."""
+    from decision_tracker import rules_review
+
+    client = rules_review.default_client()
+    return rules.check_pr(store(), f"{owner}/{name}", req.pr, req.diff, client)
 
 
 # --- alpha web view ---------------------------------------------------------

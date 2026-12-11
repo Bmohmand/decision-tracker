@@ -939,7 +939,7 @@
     "/repos/{owner}/{name}/rules/check": {
       "post": {
         "summary": "Check Rules",
-        "description": "Run check rules on a PR diff; agent rules come back as `to_review`.",
+        "description": "Check rules run as plain code. Review rules go to one LLM pass when the API has\nANTHROPIC_API_KEY; otherwise they come back `to_review` for the coding agent.",
         "operationId": "check_rules_repos__owner___name__rules_check_post",
         "security": [
           {
@@ -2095,6 +2095,7 @@
             "type": "string",
             "enum": [
               "check",
+              "llm",
               "agent"
             ],
             "title": "By"
@@ -2102,6 +2103,11 @@
           "at": {
             "type": "string",
             "title": "At"
+          },
+          "evidence": {
+            "type": "string",
+            "title": "Evidence",
+            "default": ""
           }
         },
         "type": "object",
@@ -2141,7 +2147,7 @@
             "type": "string",
             "enum": [
               "check",
-              "agent"
+              "review"
             ],
             "title": "Enforced By"
           },
@@ -2273,7 +2279,7 @@
             "type": "string",
             "enum": [
               "check",
-              "agent"
+              "review"
             ],
             "title": "Enforced By"
           },

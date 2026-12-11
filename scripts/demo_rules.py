@@ -2,8 +2,10 @@
 
     python scripts/demo_rules.py [API_URL] [owner/name]
 
-Adds three rules (one superseded), runs the check rules on two PR diffs, and records an
-agent's verdict on the agent-enforced rule, the way a coding agent would over MCP.
+Four non-code decisions about where data lives: one superseded, one enforced by a check, two by
+review. Two PR diffs go through POST .../rules/check: the check rule is decided by plain code;
+the review rules go to the LLM pass when the API has ANTHROPIC_API_KEY, otherwise they come
+back `to_review` for the coding agent.
 """
 
 from __future__ import annotations
@@ -16,21 +18,33 @@ import urllib.request
 API = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
 REPO = sys.argv[2] if len(sys.argv) > 2 else "Bmohmand/decision-tracker-demo"
 
-PR1 = """\
-diff --git a/requirements.txt b/requirements.txt
-+++ b/requirements.txt
-+urllib3==2.2.1
-diff --git a/payments/config.py b/payments/config.py
-+++ b/payments/config.py
-+RETRY_TIMEOUT_S = 10
-diff --git a/payments/refunds.py b/payments/refunds.py
-+++ b/payments/refunds.py
-+    resp = requests.post(f"{EXAMPLE_PAY}/refunds", json=body)
+REGION = r"\b(us|ca|sa|ap)-(east|west|south|north|central|southeast|northeast)-\d\b"
+
+# PR #3: carts move to Redis, and a merged migration is edited in place.
+PR3 = """\
+diff --git a/shop/carts.py b/shop/carts.py
++++ b/shop/carts.py
++def save_cart(cart: Cart) -> None:
++    redis.set(f"cart:{cart.id}", cart.json())  # faster than the carts table
+diff --git a/migrations/versions/0007_orders.py b/migrations/versions/0007_orders.py
++++ b/migrations/versions/0007_orders.py
++    op.add_column("orders", sa.Column("coupon_code", sa.String(32)))
 """
-PR2 = """\
-diff --git a/requirements.txt b/requirements.txt
-+++ b/requirements.txt
-+botocore==1.31.0
+# PR #4: a nightly export to a US bucket, with a new migration and a read-through cache.
+PR4 = """\
+diff --git a/infra/exports.tf b/infra/exports.tf
++++ b/infra/exports.tf
++resource "aws_s3_bucket" "nightly_export" {
++  bucket = "acme-orders-export"
++  region = "us-east-1"
++}
+diff --git a/migrations/versions/0009_export_log.py b/migrations/versions/0009_export_log.py
++++ b/migrations/versions/0009_export_log.py
++    op.create_table("export_log", sa.Column("id", sa.Integer, primary_key=True))
+diff --git a/shop/catalog.py b/shop/catalog.py
++++ b/shop/catalog.py
++    cached = redis.get(f"product:{pid}")
++    return cached or db.fetch_product(pid)
 """
 
 
@@ -46,39 +60,60 @@ def call(method: str, path: str, body: dict | None = None) -> object:
 
 def main() -> None:
     base = f"/repos/{REPO}/rules"
-    old = call("POST", base, {
-        "login": "alice-chen", "title": "Pin every dependency exactly (==)",
-        "why": "Reproducible builds, before we had a lockfile.", "enforced_by": "agent",
-    })
-    call("POST", base, {
-        "login": "bob-okafor",
-        "title": "Every call to example-pay goes through payments/client.py",
-        "why": "Retries and the 37 s timeout for example-pay's settlement windows live in the "
-        "client. A direct call skips both, and a refund can be sent twice.",
-        "enforced_by": "check",
-        "check": {"forbid": r"requests\.(get|post|put|patch|delete)\(", "files": "*.py",
-                  "allowed": ["payments/client.py"]},
-    })
-    new = call("POST", base, {
-        "login": "alice-chen",
-        "title": "Dependency upgrades go in their own PR, one package at a time",
-        "why": "The urllib3 2.0 upgrade that broke botocore shipped with four other bumps and "
-        "took a day to bisect (incident #41). Supersedes exact pins now that we have a lockfile.",
-        "enforced_by": "agent", "supersedes": old["id"],  # type: ignore[index]
-    })
-    for pr, diff in ((1, PR1), (2, PR2)):
-        print(f"PR #{pr}:", json.dumps(call("POST", base + "/check", {"pr": pr, "diff": diff})))
-    rid = new["id"]  # type: ignore[index]
-    call("POST", f"{base}/{rid}/reviews", {
-        "login": "claude-agent", "pr": 1, "verdict": "breaks",
-        "note": "Bumps urllib3 and changes RETRY_TIMEOUT_S and refund code in the same PR. "
-        "Split the upgrade out, or answer why it has to ship together.",
-    })
-    call("POST", f"{base}/{rid}/reviews", {
-        "login": "claude-agent", "pr": 2, "verdict": "holds",
-        "note": "One package (botocore), nothing else changes.",
-    })
-    print(json.dumps(call("GET", base), indent=1)[:600])
+    old = call(
+        "POST",
+        base,
+        {
+            "login": "alice-chen",
+            "title": "All persistent data lives in Postgres",
+            "why": "One database to back up, restore and reason about. ADR 0003.",
+            "enforced_by": "review",
+        },
+    )
+    call(
+        "POST",
+        base,
+        {
+            "login": "dana-ruiz",
+            "title": "Customer data stays in EU regions",
+            "why": "Our data processing agreement with EU customers (signed October) requires it. "
+            "A US region is a contract breach, not a style issue.",
+            "enforced_by": "check",
+            "check": {
+                "forbid": REGION,
+                "files": "*",
+            },
+        },
+    )
+    call(
+        "POST",
+        base,
+        {
+            "login": "alice-chen",
+            "title": "Postgres is the system of record; Redis is only a cache we can lose",
+            "why": "We lost a day of carts when Redis restarted without persistence "
+            "(incident #52). Anything only in Redis must be fine to lose. Supersedes "
+            "Postgres-only now that we cache.",
+            "enforced_by": "review",
+            "supersedes": old["id"],  # type: ignore[index]
+        },
+    )
+    call(
+        "POST",
+        base,
+        {
+            "login": "bob-okafor",
+            "title": "Schema changes ship as a new migration; never edit a merged one",
+            "why": "Staging and production drifted apart for a week after someone edited 0004 in "
+            "place: databases that already ran it never saw the change.",
+            "enforced_by": "review",
+        },
+    )
+    for pr, diff in ((3, PR3), (4, PR4)):
+        print(
+            f"PR #{pr}:",
+            json.dumps(call("POST", base + "/check", {"pr": pr, "diff": diff}), indent=1),
+        )
 
 
 if __name__ == "__main__":

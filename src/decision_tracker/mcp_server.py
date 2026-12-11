@@ -201,7 +201,7 @@ def propose_assumption(
 @mcp.tool
 def team_rules() -> list[dict[str, Any]]:
     """The team's active rules (ADR / CLAUDE.md-style decisions) with why each exists. Read
-    your change against every rule enforced by `agent`, then call `review_rule`."""
+    your change against every rule enforced by `review`, then call `review_rule`."""
     repo = cli._repo_name(_root())
     return [
         r.model_dump(mode="json", exclude={"reviews"})

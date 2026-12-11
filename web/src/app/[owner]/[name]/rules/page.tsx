@@ -9,82 +9,119 @@ import { Badge, Card, PageTitle, SectionTitle } from "@/components/ui";
 // PR by a check or by an agent reviewing the PR against it, and is superseded or retired like
 // any other decision. The data below is fixed for the demo; nothing here is stored yet.
 
-const SAMPLE_WHEN = "2026-11-22T00:00:00+00:00";
+const SAMPLE_WHEN = "2026-12-10T00:00:00+00:00";
+const REGION =
+  "\\b(us|ca|sa|ap)-(east|west|south|north|central|southeast|northeast)-\\d\\b";
 
-// Shown only when the API has no rules endpoint (the production API runs main). Same rules
-// that scripts/demo_rules.py writes through the real API.
+// Shown only when the API has no rules endpoint (the production API runs main). The same rules
+// scripts/demo_rules.py writes through the real API; the review verdicts here are written by
+// hand to show what the LLM pass records.
 const SAMPLE: Rule[] = [
   {
     id: "R-2",
-    title: "Every call to example-pay goes through payments/client.py",
-    why: "Retries and the 37 s timeout for example-pay's settlement windows live in the client. A direct call skips both, and a refund can be sent twice.",
-    decided_by: "bob-okafor",
+    title: "Customer data stays in EU regions",
+    why: "Our data processing agreement with EU customers (signed October) requires it. A US region is a contract breach, not a style issue.",
+    decided_by: "dana-ruiz",
     decided_at: SAMPLE_WHEN,
     enforced_by: "check",
-    check: {
-      forbid: "requests\\.(get|post|put|patch|delete)\\(",
-      files: "*.py",
-      allowed: ["payments/client.py"],
-    },
+    check: { forbid: REGION, files: "*", allowed: [] },
     status: "active",
     supersedes: null,
     superseded_by: null,
     reviews: [
       {
-        pr: 1,
-        verdict: "breaks",
-        note: 'payments/refunds.py: resp = requests.post(f"{EXAMPLE_PAY}/refunds", json=body)',
-        reviewer: "decision-tracker",
-        by: "check",
-        at: SAMPLE_WHEN,
-      },
-      {
-        pr: 2,
+        pr: 3,
         verdict: "holds",
         note: "no added line breaks it",
         reviewer: "decision-tracker",
         by: "check",
         at: SAMPLE_WHEN,
+        evidence: "",
+      },
+      {
+        pr: 4,
+        verdict: "breaks",
+        note: 'infra/exports.tf: region = "us-east-1"',
+        reviewer: "decision-tracker",
+        by: "check",
+        at: SAMPLE_WHEN,
+        evidence: "",
       },
     ],
   },
   {
     id: "R-3",
-    title: "Dependency upgrades go in their own PR, one package at a time",
-    why: "The urllib3 2.0 upgrade that broke botocore shipped with four other bumps and took a day to bisect (incident #41). Supersedes exact pins now that we have a lockfile.",
+    title:
+      "Postgres is the system of record; Redis is only a cache we can lose",
+    why: "We lost a day of carts when Redis restarted without persistence (incident #52). Anything only in Redis must be fine to lose. Supersedes Postgres-only now that we cache.",
     decided_by: "alice-chen",
     decided_at: SAMPLE_WHEN,
-    enforced_by: "agent",
+    enforced_by: "review",
     check: null,
     status: "active",
     supersedes: "R-1",
     superseded_by: null,
     reviews: [
       {
-        pr: 1,
+        pr: 3,
         verdict: "breaks",
-        note: "Bumps urllib3 and changes RETRY_TIMEOUT_S and refund code in the same PR. Split the upgrade out, or answer why it has to ship together.",
-        reviewer: "claude-agent",
-        by: "agent",
+        note: "Carts are now written only to Redis, so a Redis restart loses them; write to Postgres and cache in Redis.",
+        reviewer: "llm-review",
+        by: "llm",
         at: SAMPLE_WHEN,
+        evidence: 'redis.set(f"cart:{cart.id}", cart.json())',
       },
       {
-        pr: 2,
+        pr: 4,
         verdict: "holds",
-        note: "One package (botocore), nothing else changes.",
-        reviewer: "claude-agent",
-        by: "agent",
+        note: "Redis is read-through in front of the database, so losing it loses nothing.",
+        reviewer: "llm-review",
+        by: "llm",
         at: SAMPLE_WHEN,
+        evidence: "",
+      },
+    ],
+  },
+  {
+    id: "R-4",
+    title: "Schema changes ship as a new migration; never edit a merged one",
+    why: "Staging and production drifted apart for a week after someone edited 0004 in place: databases that already ran it never saw the change.",
+    decided_by: "bob-okafor",
+    decided_at: SAMPLE_WHEN,
+    enforced_by: "review",
+    check: null,
+    status: "active",
+    supersedes: null,
+    superseded_by: null,
+    reviews: [
+      {
+        pr: 3,
+        verdict: "breaks",
+        note: "Adds a column by editing 0007, which is already merged; put it in a new migration.",
+        reviewer: "llm-review",
+        by: "llm",
+        at: SAMPLE_WHEN,
+        evidence:
+          'op.add_column("orders", sa.Column("coupon_code", sa.String(32)))',
+      },
+      {
+        pr: 4,
+        verdict: "holds",
+        note: "The new table comes in a new migration, 0009.",
+        reviewer: "llm-review",
+        by: "llm",
+        at: SAMPLE_WHEN,
+        evidence: "",
       },
     ],
   },
   {
     id: "R-1",
-    title: "Pin every dependency exactly (==)",
-    why: "Reproducible builds, before we had a lockfile.",
+    title: "All persistent data lives in Postgres",
+    why: "One database to back up, restore and reason about. ADR 0003.",
     decided_by: "alice-chen",
     decided_at: "2026-09-03T00:00:00+00:00",
-    enforced_by: "agent",
+    enforced_by: "review",
     check: null,
     status: "superseded",
     supersedes: null,
@@ -116,7 +153,7 @@ function RuleCard({ r, repo }: { r: Rule; repo: string }) {
         (r.check.allowed?.length
           ? ` (except ${r.check.allowed.join(", ")})`
           : "")
-      : "Agent review: the coding agent reads each PR against this rule and its why, and records a verdict over MCP. It can't approve; a person answers.";
+      : "LLM review: no exact check can decide this, so an LLM reads each PR against the rule and its why, and quotes the line it breaks. Its verdict is a flag a person answers, never a block.";
   return (
     <Card className={`mb-4 ${superseded ? "opacity-60" : ""}`}>
       <div className="flex flex-wrap items-center gap-2.5">
@@ -127,8 +164,8 @@ function RuleCard({ r, repo }: { r: Rule; repo: string }) {
         ) : (
           <Badge tone={r.enforced_by === "check" ? "ok" : "undo"}>
             {r.enforced_by === "check"
-              ? "enforced by a check"
-              : "enforced by agent review"}
+              ? "checked by code"
+              : "reviewed by an LLM"}
           </Badge>
         )}
       </div>
@@ -154,14 +191,32 @@ function RuleCard({ r, repo }: { r: Rule; repo: string }) {
                 <Verdict v={p.verdict} />
               </dd>
               <dd className="text-muted">
-                {p.note}{" "}
+                {p.note}
+                {p.evidence ? (
+                  <code className="mt-1 block font-mono text-[13px] text-ink">
+                    {p.evidence}
+                  </code>
+                ) : null}{" "}
                 <span className="text-[13px]">
-                  ({p.by === "check" ? "check" : p.reviewer})
+                  (
+                  {p.by === "check"
+                    ? "check"
+                    : p.by === "llm"
+                      ? "LLM review"
+                      : p.reviewer}
+                  )
                 </span>
               </dd>
             </div>
           ))}
         </dl>
+      )}
+      {!superseded && (r.reviews ?? []).length === 0 && (
+        <p className="mt-3 text-[14px] text-muted">
+          No PR reviewed against it yet. Without an API key the LLM pass
+          doesn&apos;t run, and the coding agent can record a verdict over MCP
+          instead.
+        </p>
       )}
     </Card>
   );
@@ -185,9 +240,10 @@ export default async function TeamRules({
         lead={
           <>
             Decisions that aren&apos;t one line of code: the rules in an ADR or
-            a CLAUDE.md. Each keeps its reason and who decided it, is enforced
-            on every PR by a check or by an agent reading the PR against it, and
-            is superseded or retired like any other decision.
+            a CLAUDE.md. Each keeps its reason and who decided it. On every PR,
+            rules with an exact check run as plain code; the rest go to one LLM
+            review that reads the PR against their words. A changed decision is
+            a new rule that supersedes the old one.
           </>
         }
       >

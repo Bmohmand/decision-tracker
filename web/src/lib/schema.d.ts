@@ -310,7 +310,8 @@ export interface paths {
         put?: never;
         /**
          * Check Rules
-         * @description Run check rules on a PR diff; agent rules come back as `to_review`.
+         * @description Check rules run as plain code. Review rules go to one LLM pass when the API has
+         *     ANTHROPIC_API_KEY; otherwise they come back `to_review` for the coding agent.
          */
         post: operations["check_rules_repos__owner___name__rules_check_post"];
         delete?: never;
@@ -708,9 +709,14 @@ export interface components {
              * By
              * @enum {string}
              */
-            by: "check" | "agent";
+            by: "check" | "llm" | "agent";
             /** At */
             at: string;
+            /**
+             * Evidence
+             * @default
+             */
+            evidence: string;
         };
         /** Rule */
         Rule: {
@@ -728,7 +734,7 @@ export interface components {
              * Enforced By
              * @enum {string}
              */
-            enforced_by: "check" | "agent";
+            enforced_by: "check" | "review";
             check?: components["schemas"]["RuleCheck"] | null;
             /**
              * Status
@@ -781,7 +787,7 @@ export interface components {
              * Enforced By
              * @enum {string}
              */
-            enforced_by: "check" | "agent";
+            enforced_by: "check" | "review";
             check?: components["schemas"]["RuleCheck"] | null;
             /** Supersedes */
             supersedes?: string | null;
