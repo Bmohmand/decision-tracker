@@ -12,7 +12,7 @@ test("the app lists the repositories you can see, and hides the rest", async ({ 
   await page.goto("/app");
   await expect(page.getByTestId("repo-row")).toHaveCount(1);
   await expect(page.getByTestId("repo-row")).toContainText("acme/payments");
-  await expect(page.getByTestId("repo-row")).toContainText("public example");
+  await expect(page.getByTestId("repo-row")).toContainText("public");
   // not public and nobody signed in: a production build says it doesn't exist
   const res = await page.goto("/someone/private-repo");
   expect(res?.status()).toBe(404);

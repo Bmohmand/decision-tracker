@@ -58,7 +58,7 @@ export async function Sidebar({ repo, counts }: {
         {repos.map((r) => (
           <SideLink key={r.name} href={`/${r.name}`}>
             <span className="font-mono text-[13px]">{r.name.split("/")[1]}</span>
-            {r.public && <span className="ml-1.5 text-[11.5px] text-faint">example</span>}
+            {r.public && <span className="ml-1.5 text-[11.5px] text-faint">public</span>}
           </SideLink>
         ))}
         {repos.length === 0 && (

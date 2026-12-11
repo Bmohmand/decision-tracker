@@ -22,7 +22,7 @@ async function RepoRow({ name, isPublic }: { name: string; isPublic: boolean }) 
       <span className="flex items-center gap-2.5">
         <span className="font-mono text-[14px]">{name}</span>
         {isPublic && (
-          <span className="rounded border border-line2 px-1.5 text-[11.5px] text-muted">public example</span>
+          <span className="rounded border border-line2 px-1.5 text-[11.5px] text-muted">public</span>
         )}
       </span>
       <span className="text-[13.5px] text-muted tabular-nums">{plural(live.length, "decision")}</span>
