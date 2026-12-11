@@ -46,14 +46,14 @@ PreToolUse:Bash hook error: ["$CLAUDE_PROJECT_DIR"/.claude/hooks/dt-precommit.sh
 
 ### decision-tracker
 
-**1 past decision(s) this commit may undo (UNDO)**
+**1 past decision this commit may undo (UNDO)**
 
 - **version pin** at `requirements.txt:4`: botocore changed from `==1.29.0` to `==1.31.0`
     - was: `botocore==1.29.0`
     - why it was made: Add botocore==1.29.0 for receipt uploads to S3 _(commit 9fceb7e)_
     - decided by: Alice Chen
 
-**1 past decision(s) this commit makes stale**
+**1 past decision this commit makes stale**
 
 - **STALE version pin** at `requirements.txt:3`: `urllib3<2`
     - assumed: botocore is below 1.31
@@ -63,7 +63,7 @@ PreToolUse:Bash hook error: ["$CLAUDE_PROJECT_DIR"/.claude/hooks/dt-precommit.sh
     - decided by: Alice Chen
     - the decision may no longer be needed: keep, supersede or retire it
 
-**1 new decision(s) to approve**
+**1 new decision to approve**
 
 - version pin at `requirements.txt:4`: `botocore==1.31.0`
 

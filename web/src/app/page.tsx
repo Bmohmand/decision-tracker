@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Bmohmand/decision-tracker@v1
+      - uses: Bmohmand/decision-tracker@main
         with:
           database-url: \${{ secrets.DATABASE_URL }}`;
 
@@ -91,7 +91,7 @@ function PullRequestShot() {
               </span>
               <b className="font-medium text-ink">decision-tracker</b> commented · checked in 7s
             </div>
-            <div className="font-semibold text-ink">1 past decision(s) this PR makes stale</div>
+            <div className="font-semibold text-ink">1 past decision this PR makes stale</div>
             <div className="mt-1.5">
               <span className="rounded bg-stale px-1.5 py-px text-[11.5px] font-bold text-white">STALE</span>{" "}
               version pin at <code>requirements.txt:3</code> <code>urllib3&lt;2</code>
@@ -266,10 +266,9 @@ export default async function Home() {
               body="One comment per PR, before review. Answer it in a reply: /still-valid, /retire, /supersede or /assume. Your GitHub login is what gets recorded."
             >
               <div className="text-[12.5px]">
-                <div className="mb-2 font-semibold text-ink">2 past decision(s) this PR may undo</div>
+                <div className="mb-2 font-semibold text-ink">2 past decisions this PR may undo</div>
                 <Row tone="bg-undo text-black" label="UNDO" code="RETRY_TIMEOUT_S" why="p99 is 30s in settlement windows" />
                 <Row tone="bg-undo text-black" label="UNDO" code="urllib3<2" why="botocore 1.29 breaks on urllib3 2" />
-                <Row tone="bg-stale text-white" label="STALE" code="urllib3<2" why="botocore is now 1.31" />
               </div>
             </Surface>
             <Surface

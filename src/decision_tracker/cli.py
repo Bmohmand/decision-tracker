@@ -86,8 +86,8 @@ def _say_unknown(count: int, subject: str) -> None:
     flags, but it must not read as "fine" either."""
     if count:
         print(
-            f"\n_{count} check(s) on the code {subject} touches could not be evaluated "
-            "(no answer right now), so nothing is flagged for them._"
+            f"\n_{pipeline.plural(count, 'check')} on the code {subject} touches could not be "
+            "evaluated (no answer right now), so nothing is flagged for them._"
         )
 
 
@@ -142,11 +142,13 @@ def cmd_check(args: argparse.Namespace) -> int:
             silent = len(set(report.unknown) - waiting)
         print(pipeline.render_comment(report))
         if answered:
-            print(f"\n_{answered} flag(s) on this PR already answered by a person._")
+            print(
+                f"\n_{pipeline.plural(answered, 'flag')} on this PR already answered by a person._"
+            )
         if kept:
             print(
-                f"\n_{kept} STALE flag(s) raised earlier on this PR could not be checked again "
-                "(the check has no answer right now), so they stay open._"
+                f"\n_{pipeline.plural(kept, 'STALE flag')} raised earlier on this PR could not be "
+                "checked again (the check has no answer right now), so they stay open._"
             )
         _say_unknown(silent, "this PR")
     if args.counts:

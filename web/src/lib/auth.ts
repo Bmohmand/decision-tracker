@@ -17,6 +17,13 @@ function sharedLogin(): string | null {
   return login && allowed ? login : null;
 }
 
+/** Whether this dashboard takes changes at all: GitHub sign-in is set up, or the dev-only shared
+ *  login is. When it doesn't, pages show no write controls (they could only answer "read-only")
+ *  and point to the PR comment commands instead. */
+export function writesEnabled(): boolean {
+  return authConfigured() || sharedLogin() !== null;
+}
+
 export async function viewer(): Promise<Viewer> {
   if (authConfigured()) {
     const session = await auth();

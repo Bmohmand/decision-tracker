@@ -2,12 +2,23 @@ import { assertView } from "@/lib/access";
 import Link from "next/link";
 
 import { writeReason } from "@/app/actions";
-import { Badge, buttonClass, Card, ErrorNote, PageTitle } from "@/components/ui";
+import { buttonClass, Card, ErrorNote, PageTitle } from "@/components/ui";
 import { listDecisions } from "@/lib/api";
+import { writesEnabled } from "@/lib/auth";
 import type { Decision } from "@/lib/api";
 import { commentPrefix, decisionHref, githubLine, kindLabel, sentence, shortSha } from "@/lib/format";
 
-function Missing({ d, repo, back }: { d: Decision; repo: string; back: string }) {
+function Missing({
+  d,
+  repo,
+  back,
+  canWrite,
+}: {
+  d: Decision;
+  repo: string;
+  back: string;
+  canWrite: boolean;
+}) {
   return (
     <Card className="mb-3">
       <div data-testid="missing-reason" className="flex items-start gap-4">
@@ -17,7 +28,6 @@ function Missing({ d, repo, back }: { d: Decision; repo: string; back: string })
               {sentence(kindLabel(d.kind))}
               {d.symbol ? ` in ${d.symbol}()` : ""}
             </span>
-            {d.status === "pending" && <Badge tone="unk">pending</Badge>}
           </div>
           <div className="mt-1 text-[14px] text-muted">
             <span className="font-mono text-ink">
@@ -34,20 +44,22 @@ function Missing({ d, repo, back }: { d: Decision; repo: string; back: string })
             {"\n"}
             {d.snippet}
           </pre>
-          <form action={writeReason} className="mt-3 flex items-start gap-2.5">
-            <input type="hidden" name="id" value={d.id} />
-            <input type="hidden" name="back" value={back} />
-            <input
-              name="reason"
-              required
-              minLength={3}
-              maxLength={2000}
-              aria-label={`Reason for ${d.snippet}`}
-              placeholder="Or write the reason here if you know it"
-              className="min-w-0 flex-1 rounded-md border border-line bg-card px-3 py-1.5"
-            />
-            <button className={buttonClass("primary")}>Save</button>
-          </form>
+          {canWrite && (
+            <form action={writeReason} className="mt-3 flex items-start gap-2.5">
+              <input type="hidden" name="id" value={d.id} />
+              <input type="hidden" name="back" value={back} />
+              <input
+                name="reason"
+                required
+                minLength={3}
+                maxLength={2000}
+                aria-label={`Reason for ${d.snippet}`}
+                placeholder="Or write the reason here if you know it"
+                className="min-w-0 flex-1 rounded-md border border-line bg-card px-3 py-1.5"
+              />
+              <button className={buttonClass("primary")}>Save</button>
+            </form>
+          )}
         </div>
         <div className="flex flex-none flex-col items-end gap-1.5 text-[14px]">
           <a href={githubLine(repo, d.path, d.line)}>View on GitHub</a>
@@ -69,6 +81,7 @@ export default async function MissingReasons({
   const { error } = await searchParams;
   const repo = `${owner}/${name}`;
   await assertView(repo);
+  const canWrite = writesEnabled();
   const all = await listDecisions(repo);
   const live = all.filter((d) => d.status !== "retired" && d.status !== "superseded");
   const missing = live
@@ -87,8 +100,9 @@ export default async function MissingReasons({
           <>
             These lines look deliberate, but we couldn&apos;t find out why they were written. The
             scan reads a comment on the line or the line above it, then the commit message that
-            added it. If you know why, write it here. Otherwise ask whoever wrote the line and add
-            a short comment above it, and the next <code>dt scan</code> picks it up.
+            added it. {canWrite ? "If you know why, write it here. Otherwise ask" : "Ask"} whoever
+            wrote the line and add a short comment above it, and the next <code>dt scan</code>{" "}
+            picks it up.
           </>
         }
       >
@@ -104,7 +118,7 @@ export default async function MissingReasons({
         <div className="grid grid-cols-[1fr_260px] items-start gap-6">
           <div>
             {missing.map((d) => (
-              <Missing key={d.id} d={d} repo={repo} back={`/${repo}/reasons`} />
+              <Missing key={d.id} d={d} repo={repo} back={`/${repo}/reasons`} canWrite={canWrite} />
             ))}
           </div>
           <Card>
@@ -120,10 +134,12 @@ export default async function MissingReasons({
                 </div>
               ))}
             </dl>
-            <p className="mt-4 text-[14px] text-muted">
-              Not a real decision? Open it and mark it as not a decision, and it stops being
-              checked.
-            </p>
+            {canWrite && (
+              <p className="mt-4 text-[14px] text-muted">
+                Not a real decision? Open it and mark it as not a decision, and it stops being
+                checked.
+              </p>
+            )}
           </Card>
         </div>
       )}

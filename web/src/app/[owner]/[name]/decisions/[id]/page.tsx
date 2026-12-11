@@ -12,6 +12,7 @@ import {
 import { Badge, buttonClass, Card, ErrorNote, SectionTitle, StaleBanner, Ticks } from "@/components/ui";
 import { getDecision, getFlags, listDecisions } from "@/lib/api";
 import type { Assumption, Decision, DecisionDetail, EventRecord, FlagRecord } from "@/lib/api";
+import { writesEnabled } from "@/lib/auth";
 import { decisionHref, evidence, kindLabel, shortSha, when } from "@/lib/format";
 
 import { RejectButton } from "./reject-button";
@@ -64,10 +65,11 @@ function semgrepLines(p: Record<string, unknown>): string[] | null {
   ];
 }
 
-function AssumptionCard({ a, flag, back }: {
+function AssumptionCard({ a, flag, back, canWrite }: {
   a: Assumption;
   flag: FlagRecord | undefined;
   back: string;
+  canWrite: boolean;
 }) {
   const semgrep = a.check_type === "semgrep" ? semgrepLines(a.check_params ?? {}) : null;
   const pending = a.status === "pending";
@@ -170,14 +172,16 @@ function AssumptionCard({ a, flag, back }: {
           {a.approved_by ? (
             deadOnMain ? (
               <>
-                <form action={reviewAssumption}>
-                  <input type="hidden" name="id" value={a.id} />
-                  <input type="hidden" name="decision" value={a.decision_id} />
-                  <input type="hidden" name="back" value={back} />
-                  <button name="approve" value="false" className={buttonClass("plain", true)}>
-                    Withdraw
-                  </button>
-                </form>
+                {canWrite && (
+                  <form action={reviewAssumption}>
+                    <input type="hidden" name="id" value={a.id} />
+                    <input type="hidden" name="decision" value={a.decision_id} />
+                    <input type="hidden" name="back" value={back} />
+                    <button name="approve" value="false" className={buttonClass("plain", true)}>
+                      Withdraw
+                    </button>
+                  </form>
+                )}
                 Approved by {a.approved_by}, but the check is false on main, so it doesn&apos;t
                 count. Withdraw it and add one with a corrected check.
               </>
@@ -186,17 +190,19 @@ function AssumptionCard({ a, flag, back }: {
             )
           ) : (
             <>
-              <form action={reviewAssumption} className="flex gap-2">
-                <input type="hidden" name="id" value={a.id} />
-                <input type="hidden" name="decision" value={a.decision_id} />
-                <input type="hidden" name="back" value={back} />
-                <button name="approve" value="true" className={buttonClass("primary", true)}>
-                  Approve
-                </button>
-                <button name="approve" value="false" className={buttonClass("plain", true)}>
-                  Reject
-                </button>
-              </form>
+              {canWrite && (
+                <form action={reviewAssumption} className="flex gap-2">
+                  <input type="hidden" name="id" value={a.id} />
+                  <input type="hidden" name="decision" value={a.decision_id} />
+                  <input type="hidden" name="back" value={back} />
+                  <button name="approve" value="true" className={buttonClass("primary", true)}>
+                    Approve
+                  </button>
+                  <button name="approve" value="false" className={buttonClass("plain", true)}>
+                    Reject
+                  </button>
+                </form>
+              )}
               It starts counting once someone approves it and it&apos;s true on main.
             </>
           )}
@@ -364,10 +370,20 @@ function describe(
 
 function History({ d, name }: { d: DecisionDetail; name: (id: unknown) => string }) {
   const dot = { bad: "bg-stale", good: "bg-ok", none: "bg-[#b6bdc9]" };
-  const items = [...d.events]
-    .reverse()
+  // each push to a PR records its flags again; show a PR's line once, and again only when
+  // what it flags here changes
+  const lastByPr = new Map<unknown, string>();
+  const items = d.events
     .map((e) => ({ e, line: describe(e, d.id, name) }))
-    .filter((x) => x.line !== null);
+    .filter(({ e, line }) => {
+      if (line === null) return false;
+      if (e.type !== "pr.flags") return true;
+      const pr = (e.payload as { pr_number?: unknown }).pr_number;
+      if (lastByPr.get(pr) === line.text) return false;
+      lastByPr.set(pr, line.text);
+      return true;
+    })
+    .reverse();
   return (
     <ol className="pl-1.5" data-testid="history">
       {items.map(({ e, line }) => (
@@ -478,6 +494,7 @@ export default async function DecisionPage({
   const repo = `${owner}/${name}`;
   await assertView(repo);
   const back = `/${repo}/decisions/${id}`;
+  const canWrite = writesEnabled();
   const [d, flags, others] = await Promise.all([
     getDecision(id),
     getFlags(repo),
@@ -559,10 +576,14 @@ export default async function DecisionPage({
           <span className="flex-1">
             The scan found this and nobody has confirmed it yet. It&apos;s checked either way.
           </span>
-          <button name="approve" value="true" className={buttonClass("primary", true)}>
-            Approve decision
-          </button>
-          <RejectButton />
+          {canWrite && (
+            <>
+              <button name="approve" value="true" className={buttonClass("primary", true)}>
+                Approve decision
+              </button>
+              <RejectButton />
+            </>
+          )}
         </form>
       )}
 
@@ -574,45 +595,56 @@ export default async function DecisionPage({
               : `If PR #${first.pr_number} merges, this ${kind} may no longer be needed`
           }
           actions={
-            <form action={resolveDecision} className="flex flex-none items-center gap-2">
-              <input type="hidden" name="id" value={id} />
-              <input type="hidden" name="back" value={back} />
-              {!onMain && first.pr_number != null && (
-                <input type="hidden" name="pr" value={first.pr_number} />
-              )}
-              <button name="action" value="still_valid" className={buttonClass()}>
-                Still valid
-              </button>
-              {/* Supersede and retire change the decision on main right away, so they wait
-                  until the change that breaks it has merged. While only an open PR raises the
-                  STALE flag, "still valid" answers it and main stays as it is (spec 01). */}
-              {onMain && replacements.length > 0 && (
-                <details className="relative">
-                  <summary className={`${buttonClass()} list-none`}>Supersede</summary>
-                  <div className="absolute right-0 z-10 mt-1 flex w-80 gap-2 rounded-lg border border-line bg-card p-2 shadow">
-                    <select
-                      name="superseded_by"
-                      aria-label="Replaced by"
-                      className="min-w-0 flex-1 rounded-md border border-line px-1"
-                    >
-                      {replacements.map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {o.path}:{o.line} · {o.snippet}
-                        </option>
-                      ))}
-                    </select>
-                    <button name="action" value="supersede" className={buttonClass("primary")}>
-                      Confirm
-                    </button>
-                  </div>
-                </details>
-              )}
-              {onMain && (
-                <button name="action" value="retire" className={buttonClass()}>
-                  Retire
+            !canWrite ? (
+              <span className="flex-none text-[14px] text-muted">
+                Answer on the PR: <code>/still-valid</code>
+                {onMain && (
+                  <>
+                    , <code>/retire</code> or <code>/supersede</code>
+                  </>
+                )}
+              </span>
+            ) : (
+              <form action={resolveDecision} className="flex flex-none items-center gap-2">
+                <input type="hidden" name="id" value={id} />
+                <input type="hidden" name="back" value={back} />
+                {!onMain && first.pr_number != null && (
+                  <input type="hidden" name="pr" value={first.pr_number} />
+                )}
+                <button name="action" value="still_valid" className={buttonClass()}>
+                  Still valid
                 </button>
-              )}
-            </form>
+                {/* Supersede and retire change the decision on main right away, so they wait
+                    until the change that breaks it has merged. While only an open PR raises the
+                    STALE flag, "still valid" answers it and main stays as it is (spec 01). */}
+                {onMain && replacements.length > 0 && (
+                  <details className="relative">
+                    <summary className={`${buttonClass()} list-none`}>Supersede</summary>
+                    <div className="absolute right-0 z-10 mt-1 flex w-80 gap-2 rounded-lg border border-line bg-card p-2 shadow">
+                      <select
+                        name="superseded_by"
+                        aria-label="Replaced by"
+                        className="min-w-0 flex-1 rounded-md border border-line px-1"
+                      >
+                        {replacements.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.path}:{o.line} · {o.snippet}
+                          </option>
+                        ))}
+                      </select>
+                      <button name="action" value="supersede" className={buttonClass("primary")}>
+                        Confirm
+                      </button>
+                    </div>
+                  </details>
+                )}
+                {onMain && (
+                  <button name="action" value="retire" className={buttonClass()}>
+                    Retire
+                  </button>
+                )}
+              </form>
+            )
           }
         >
           {onMain ? (
@@ -624,7 +656,7 @@ export default async function DecisionPage({
               )}
               {cause?.commit && <> at commit {shortSha(cause.commit)}</>}
               {cause?.after && <>: {evidence(cause.after)}</>}. Decide whether it stays, then
-              record it here.
+              record it {canWrite ? "here" : "in a PR comment"}.
             </span>
           ) : (
             <>
@@ -635,8 +667,8 @@ export default async function DecisionPage({
               )}
               <Link href={`/${repo}/inbox`}>PR #{first.pr_number}</Link> makes that false. The
               PR doesn&apos;t touch this line, so nobody would have noticed. If it&apos;s still
-              needed, mark it still valid. If not, remove it in that PR, and retire it here once
-              the PR merges.
+              needed, mark it still valid. If not, remove it in that PR, and retire it{" "}
+              {canWrite ? "here" : "with /retire"} once the PR merges.
             </>
           )}
         </StaleBanner>
@@ -655,9 +687,7 @@ export default async function DecisionPage({
                 No reason recorded.{d.origin && ` ${d.origin} wrote this line and probably knows.`}
               </p>
             )}
-            {!d.reason && (
-              <ReasonForm id={id} back={back} />
-            )}
+            {!d.reason && canWrite && <ReasonForm id={id} back={back} />}
             <div className="mt-2.5 text-[14px] text-muted">
               {[
                 d.reason_source && `From ${d.reason_source}`,
@@ -682,9 +712,10 @@ export default async function DecisionPage({
               a={a}
               back={back}
               flag={staleFlags.find((f) => f.assumption?.id === a.id)}
+              canWrite={canWrite}
             />
           ))}
-          <AssumeForm id={id} back={back} />
+          {canWrite && <AssumeForm id={id} back={back} />}
 
           <Edges title="Relies on" testid="relies-on" repo={repo} rows={reliesOn} />
           <Edges title="Relied on by" testid="relied-on-by" repo={repo} rows={reliedOnBy} />

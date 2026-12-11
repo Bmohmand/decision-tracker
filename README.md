@@ -31,7 +31,7 @@ would get. The second run is the interesting one. Nobody touches the `urllib3<2`
 upgrades the package the pin was there for. An excerpt of its comment:
 
 ```
-**1 past decision(s) this PR makes stale**
+**1 past decision this PR makes stale**
 
 - **STALE version pin** at `requirements.txt:3`: `urllib3<2`
     - assumed: botocore is below 1.31

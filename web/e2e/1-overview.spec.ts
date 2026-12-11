@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test("the product page shows the PR and links to the live example", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await expect(page.getByText("1 past decision(s) this PR makes stale")).toBeVisible();
+  await expect(page.getByText("1 past decision this PR makes stale")).toBeVisible();
   await page.getByRole("link", { name: "See the live example" }).click();
   await expect(page).toHaveURL(/\/acme\/payments$/);
 });
