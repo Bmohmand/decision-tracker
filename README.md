@@ -141,8 +141,8 @@ jobs:
           schema: dt
 ```
 
-`@v1` is the first release and does PR checks only. Push sync and comment commands (below) need
-`@main` until the next release tag. If you add `push`, give pushes their own concurrency group
+`@v1` follows the latest 1.x release (v1.0.0: PR checks, push sync, comment commands). If you add
+`push`, give pushes their own concurrency group
 that doesn't cancel, as this repo's [workflow](.github/workflows/decision-tracker.yml) does, so a
 sync is never killed halfway.
 

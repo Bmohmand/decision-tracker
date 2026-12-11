@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "decision-tracker",
-    "version": "0.1.0a1"
+    "version": "1.0.0"
   },
   "paths": {
     "/repos/{owner}/{name}/scan": {
