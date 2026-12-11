@@ -18,7 +18,7 @@ test("a decision page points to the PR comment instead of buttons", async ({ pag
   await page.goto("/acme/payments");
   await page.getByRole("link", { name: "Review it" }).click();
   const banner = page.getByTestId("stale-banner");
-  await expect(banner).toContainText("Answer on the PR: /still-valid");
+  await expect(banner).toContainText(/Answer on PR #2: \/still-valid [0-9a-f]{12}/);
   await expect(page.getByRole("button", { name: "Still valid", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Approve decision" })).toHaveCount(0);
   await expect(page.getByTestId("assume-form")).toHaveCount(0);

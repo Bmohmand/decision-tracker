@@ -345,8 +345,8 @@ def render_comment(report: PRReport, subject: str = "this PR") -> str:
         and not report.to_approve
     ):
         lines.append(
-            f"Checked {len(report.in_scope)} past decisions on the code {subject} touches. "
-            "Nothing undone, nothing stale, nothing new to approve."
+            f"Checked {plural(len(report.in_scope), 'past decision')} on the code {subject} "
+            "touches. Nothing undone, nothing stale, nothing new to approve."
         )
         return "\n".join(lines)
 

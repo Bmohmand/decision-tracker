@@ -183,7 +183,10 @@ function AssumptionCard({ a, flag, back, canWrite }: {
                   </form>
                 )}
                 Approved by {a.approved_by}, but the check is false on main, so it doesn&apos;t
-                count. Withdraw it and add one with a corrected check.
+                count.{" "}
+                {canWrite
+                  ? "Withdraw it and add one with a corrected check."
+                  : "It needs a corrected check."}
               </>
             ) : (
               <>Approved by {a.approved_by}. It starts counting once it&apos;s true on main.</>
@@ -203,7 +206,14 @@ function AssumptionCard({ a, flag, back, canWrite }: {
                   </button>
                 </form>
               )}
-              It starts counting once someone approves it and it&apos;s true on main.
+              It starts counting once someone approves it
+              {!canWrite && (
+                <>
+                  {" "}
+                  (<code>/approve-assumption {a.id}</code> on a PR)
+                </>
+              )}{" "}
+              and it&apos;s true on main.
             </>
           )}
         </div>
@@ -370,19 +380,28 @@ function describe(
 
 function History({ d, name }: { d: DecisionDetail; name: (id: unknown) => string }) {
   const dot = { bad: "bg-stale", good: "bg-ok", none: "bg-[#b6bdc9]" };
-  // each push to a PR records its flags again; show a PR's line once, and again only when
-  // what it flags here changes
+  // each push to a PR records its flags again: show a PR's line when what it flags here
+  // changes (a new kind or assumption, or flagged again after a push that cleared it), and
+  // again after an answer or a dismissal
   const lastByPr = new Map<unknown, string>();
   const items = d.events
-    .map((e) => ({ e, line: describe(e, d.id, name) }))
-    .filter(({ e, line }) => {
-      if (line === null) return false;
+    .filter((e) => {
+      const p = e.payload as { pr_number?: unknown; flags?: unknown };
+      // a dismissal records no PR number: forget every PR's last line
+      if (e.type === "flag.dismissed") lastByPr.clear();
+      if (e.type === "flag.answered") lastByPr.delete(p.pr_number);
       if (e.type !== "pr.flags") return true;
-      const pr = (e.payload as { pr_number?: unknown }).pr_number;
-      if (lastByPr.get(pr) === line.text) return false;
-      lastByPr.set(pr, line.text);
-      return true;
+      const mine = (Array.isArray(p.flags) ? p.flags : [])
+        .filter((f): f is unknown[] => Array.isArray(f) && f[1] === d.id)
+        .map((f) => `${String(f[0])}:${String(f[2] ?? "")}`)
+        .sort()
+        .join(",");
+      const seen = lastByPr.get(p.pr_number) === mine;
+      lastByPr.set(p.pr_number, mine);
+      return !seen;
     })
+    .map((e) => ({ e, line: describe(e, d.id, name) }))
+    .filter((x) => x.line !== null)
     .reverse();
   return (
     <ol className="pl-1.5" data-testid="history">
@@ -575,6 +594,12 @@ export default async function DecisionPage({
           <input type="hidden" name="back" value={back} />
           <span className="flex-1">
             The scan found this and nobody has confirmed it yet. It&apos;s checked either way.
+            {!canWrite && (
+              <>
+                {" "}
+                To confirm it, comment <code>/approve {id}</code> on a PR.
+              </>
+            )}
           </span>
           {canWrite && (
             <>
@@ -596,11 +621,16 @@ export default async function DecisionPage({
           }
           actions={
             !canWrite ? (
-              <span className="flex-none text-[14px] text-muted">
-                Answer on the PR: <code>/still-valid</code>
-                {onMain && (
+              <span className="max-w-72 flex-none text-[14px] text-muted">
+                {onMain ? (
                   <>
-                    , <code>/retire</code> or <code>/supersede</code>
+                    Answer on its <code>decision:stale</code> issue:{" "}
+                    <code>/still-valid {id}</code>, <code>/retire {id}</code> or{" "}
+                    <code>/supersede {id} &lt;other id&gt;</code>
+                  </>
+                ) : (
+                  <>
+                    Answer on PR #{first.pr_number}: <code>/still-valid {id}</code>
                   </>
                 )}
               </span>
@@ -656,7 +686,7 @@ export default async function DecisionPage({
               )}
               {cause?.commit && <> at commit {shortSha(cause.commit)}</>}
               {cause?.after && <>: {evidence(cause.after)}</>}. Decide whether it stays, then
-              record it {canWrite ? "here" : "in a PR comment"}.
+              record it {canWrite ? "here" : "on its decision:stale issue"}.
             </span>
           ) : (
             <>
