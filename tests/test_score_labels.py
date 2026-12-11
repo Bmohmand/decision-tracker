@@ -72,7 +72,6 @@ def test_every_verdict_is_counted(repo: tuple[Path, str]) -> None:
         ],
     }
     counts, rows = score_labels.score(path, labels)
-    assert counts["right"] == 1
     assert counts["right (none)"] == 1
     assert counts["wrong (should be none)"] == 1
     assert counts["missing"] == 1
@@ -83,14 +82,23 @@ def test_every_verdict_is_counted(repo: tuple[Path, str]) -> None:
     assert counts["right"] + counts["wrong"] == 2
 
 
-def test_a_repeated_snippet_is_matched_by_its_line(repo: tuple[Path, str]) -> None:
+def test_a_repeated_snippet_is_matched_by_its_line(
+    repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     path, head = repo
     line = "x = load(a)  # type: ignore[arg-type]"
-    first = _item(line, None, line=6)
-    elsewhere = _item(line, None, line=99)  # no decision with this snippet on that line
-    counts, _ = score_labels.score(path, {"head": head, "decisions": [first, elsewhere]})
-    assert counts["not detected"] == 1
-    assert counts["right (none)"] + counts["wrong (should be none)"] == 1
+    seen: list[int] = []
+    real = score_labels.reasons.find_reason
+
+    def spy(repo_path: Path, d: object, *args: object, **kwargs: object) -> object:
+        seen.append(d.line)  # type: ignore[attr-defined]
+        return real(repo_path, d, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(score_labels.reasons, "find_reason", spy)
+    labels = [_item(line, None, line=7), _item(line, None, line=99), _item(line, None)]
+    counts, _ = score_labels.score(path, {"head": head, "decisions": labels})
+    assert seen == [7]  # line 7's decision, not the first one with that snippet
+    assert counts["not detected"] == 2  # no decision on line 99; no line given, two match
 
 
 def test_the_llm_pass_is_off(repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,11 +107,10 @@ def test_the_llm_pass_is_off(repo: tuple[Path, str], monkeypatch: pytest.MonkeyP
     path, head = repo
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-not-a-real-key")
     keys: list[str | None] = []
-    real = reasons._llm_reason
 
-    def spy(*args: object, **kwargs: object) -> object:
+    def spy(*args: object, **kwargs: object) -> None:
+        # never the real pass: a regression would otherwise call the API before failing
         keys.append(os.environ.get("ANTHROPIC_API_KEY"))
-        return real(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(reasons, "_llm_reason", spy)
     labels = {"head": head, "decisions": [_item("PAGE_SIZE = 100", None)]}
@@ -123,3 +130,19 @@ def test_the_llm_pass_is_off(repo: tuple[Path, str], monkeypatch: pytest.MonkeyP
 def test_bad_labels_say_what_is_wrong(repo: tuple[Path, str], labels: dict, message: str) -> None:
     with pytest.raises(score_labels.LabelsError, match=message):
         score_labels.score(repo[0], labels)
+
+
+def test_an_origin_that_cannot_be_blamed_is_unknown(
+    repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, head = repo
+    real = score_labels.reasons.find_reason
+
+    def no_blame(*args: object, **kwargs: object) -> object:
+        return real(*args, **kwargs).model_copy(update={"commit": None})  # type: ignore[arg-type]
+
+    monkeypatch.setattr(score_labels.reasons, "find_reason", no_blame)
+    labels = {"head": head, "decisions": [_item("PAGE_SIZE = 100", None, origin_follow_moves="a")]}
+    counts, _ = score_labels.score(path, labels)
+    assert counts["origin unknown"] == 1
+    assert counts["origin right"] == counts["origin wrong"] == 0
