@@ -258,6 +258,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/repos/{owner}/{name}/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Rules
+         * @description Team rules: decisions that are not one line of code (demo branch).
+         */
+        get: operations["list_rules_repos__owner___name__rules_get"];
+        put?: never;
+        /** Add Rule */
+        post: operations["add_rule_repos__owner___name__rules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/repos/{owner}/{name}/rules/{rule_id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Rule
+         * @description An agent's verdict on a PR against an agent-enforced rule.
+         */
+        post: operations["review_rule_repos__owner___name__rules__rule_id__reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/repos/{owner}/{name}/rules/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Rules
+         * @description Run check rules on a PR diff; agent rules come back as `to_review`.
+         */
+        post: operations["check_rules_repos__owner___name__rules_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -629,6 +690,115 @@ export interface components {
              * @description still_valid only: answer this PR's STALE flag and leave main as it is
              */
             pr?: number | null;
+        };
+        /** Review */
+        Review: {
+            /** Pr */
+            pr: number;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "holds" | "breaks";
+            /** Note */
+            note: string;
+            /** Reviewer */
+            reviewer: string;
+            /**
+             * By
+             * @enum {string}
+             */
+            by: "check" | "agent";
+            /** At */
+            at: string;
+        };
+        /** Rule */
+        Rule: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Why */
+            why: string;
+            /** Decided By */
+            decided_by: string;
+            /** Decided At */
+            decided_at: string;
+            /**
+             * Enforced By
+             * @enum {string}
+             */
+            enforced_by: "check" | "agent";
+            check?: components["schemas"]["RuleCheck"] | null;
+            /**
+             * Status
+             * @default active
+             * @enum {string}
+             */
+            status: "active" | "superseded";
+            /** Supersedes */
+            supersedes?: string | null;
+            /** Superseded By */
+            superseded_by?: string | null;
+            /** Reviews */
+            reviews?: components["schemas"]["Review"][];
+        };
+        /** RuleCheck */
+        RuleCheck: {
+            /**
+             * Forbid
+             * @description regex that no added line may match
+             */
+            forbid: string;
+            /**
+             * Files
+             * @description glob of files the rule covers
+             * @default *
+             */
+            files: string;
+            /**
+             * Allowed
+             * @description globs exempt from the rule
+             */
+            allowed?: string[];
+        };
+        /** RuleCheckRequest */
+        RuleCheckRequest: {
+            /** Pr */
+            pr: number;
+            /** Diff */
+            diff: string;
+        };
+        /** RuleRequest */
+        RuleRequest: {
+            /** Login */
+            login: string;
+            /** Title */
+            title: string;
+            /** Why */
+            why: string;
+            /**
+             * Enforced By
+             * @enum {string}
+             */
+            enforced_by: "check" | "agent";
+            check?: components["schemas"]["RuleCheck"] | null;
+            /** Supersedes */
+            supersedes?: string | null;
+        };
+        /** RuleReviewRequest */
+        RuleReviewRequest: {
+            /** Login */
+            login: string;
+            /** Pr */
+            pr: number;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "holds" | "breaks";
+            /** Note */
+            note: string;
         };
         /** ScanRequest */
         ScanRequest: {
@@ -1100,6 +1270,149 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FlagRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_rules_repos__owner___name__rules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_rule_repos__owner___name__rules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_rule_repos__owner___name__rules__rule_id__reviews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Review"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_rules_repos__owner___name__rules_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
                 };
             };
             /** @description Validation Error */

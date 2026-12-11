@@ -21,7 +21,7 @@ from typing import Any
 from fastmcp import FastMCP
 
 from decision_tracker import assumption_checks as ac
-from decision_tracker import cli, git, pipeline
+from decision_tracker import cli, git, pipeline, rules
 from decision_tracker.models import Decision
 from decision_tracker.store import Store
 
@@ -196,6 +196,41 @@ def propose_assumption(
         "saved": a.model_dump(mode="json"),
         "note": "pending: it flags nothing until a human approves it and it is true on main",
     }
+
+
+@mcp.tool
+def team_rules() -> list[dict[str, Any]]:
+    """The team's active rules (ADR / CLAUDE.md-style decisions) with why each exists. Read
+    your change against every rule enforced by `agent`, then call `review_rule`."""
+    repo = cli._repo_name(_root())
+    return [
+        r.model_dump(mode="json", exclude={"reviews"})
+        for r in rules.list_rules(store(), repo)
+        if r.status == "active"
+    ]
+
+
+@mcp.tool
+def review_rule(rule_id: str, pr: int, verdict: str, note: str) -> dict[str, Any]:
+    """Record whether PR `pr` holds or breaks a team rule ("holds" / "breaks"), with a one-line
+    note saying why. The reviewer is recorded as this MCP server's agent, not a name you give."""
+    if verdict not in ("holds", "breaks"):
+        return {"error": "verdict must be holds or breaks"}
+    repo = cli._repo_name(_root())
+    reviewer = os.environ.get("DT_AGENT_LOGIN", "coding-agent")
+    try:
+        review = rules.record_review(
+            store(),
+            repo,
+            rule_id,
+            pr=pr,
+            verdict=verdict,  # type: ignore[arg-type]
+            note=note,
+            reviewer=reviewer,
+        )
+    except ValueError as e:
+        return {"error": str(e)}
+    return review.model_dump()
 
 
 @mcp.tool
