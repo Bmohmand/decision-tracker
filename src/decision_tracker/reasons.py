@@ -74,17 +74,17 @@ def _tokens(snippet: str) -> set[str]:
 _PLAIN_WORD = re.compile(r"[a-z]+")
 
 
+_CODE_SPAN = re.compile(r"`([^`\n]*)`|\"([^\"\n]*)\"")
+
+
 def _written_as_code(token: str, message: str) -> bool:
-    """`token` in backticks or double quotes, or as `.token` or `token(`."""
-    t = re.escape(token)
-    return bool(
-        re.search(
-            rf"`[^`\n]*(?<!\w){t}(?!\w)[^`\n]*`"
-            rf"|\"[^\"\n]*(?<!\w){t}(?!\w)[^\"\n]*\""
-            rf"|\.{t}(?!\w)|(?<!\w){t}\(",
-            message,
-        )
-    )
+    """`token` in backticks or double quotes, or as `.token` or `token(`. Spans are taken in
+    pairs from the start, so the prose between two spans is not read as a third one."""
+    word = re.compile(rf"(?<!\w){re.escape(token)}(?!\w)")
+    for m in _CODE_SPAN.finditer(message):
+        if word.search(m.group(1) if m.group(1) is not None else m.group(2)):
+            return True
+    return bool(re.search(rf"\.{re.escape(token)}(?!\w)|(?<!\w){re.escape(token)}\(", message))
 
 
 def _mentions_snippet(snippet: str, message: str) -> bool:

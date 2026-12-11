@@ -25,6 +25,9 @@ SQUASH = """feat: add the store, the parser and the CLI (#2)
         # a comparison isn't a pin: `status` here is a plain word, not a package name
         ("assert x.status == 2  # type: ignore[union-attr]", "Tidy the status page"),
         ("x = items.find(key)  # noqa: E501", "Find the slow path and fix it"),
+        # prose between two code spans isn't a code span (#137 review)
+        (SUPPRESSED, "Use `parse` so we can find the item; see `load`"),
+        (SUPPRESSED, 'Rename "parse"; now we find it faster, see "load"'),
     ],
 )
 def test_a_plain_word_in_prose_does_not_name_the_line(snippet: str, message: str) -> None:
@@ -61,7 +64,10 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def test_a_squash_merge_is_not_the_reason_for_a_suppression(tmp_path: Path) -> None:
+def test_a_squash_merge_is_not_the_reason_for_a_suppression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)  # the reason finder, no LLM pass
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "config", "user.name", "Committer")
     _git(tmp_path, "config", "user.email", "committer@example.com")
