@@ -4,6 +4,9 @@
 // that is the live example on the product page. Every other repo needs GitHub sign-in, and
 // GitHub must say the signed-in person can read it, so a private repo stays private. Without
 // sign-in set up (local development), everything is visible outside a production build.
+import { notFound } from "next/navigation";
+import { cache } from "react";
+
 import { authConfigured } from "@/auth";
 import { githubToken } from "@/lib/auth";
 
@@ -51,3 +54,12 @@ export async function visibleRepos(all: string[]): Promise<{ name: string; publi
     .filter((r) => r !== null)
     .sort((a, b) => Number(b.public) - Number(a.public) || a.name.localeCompare(b.name));
 }
+
+/** Stop here with a 404 unless this person can see `repo`. Every page under a repo calls it
+ *  first, before it fetches anything: the layout's check alone isn't enough, because in this
+ *  Next.js a layout and its page render in parallel and the page's data would still be sent
+ *  in the 404 response (found in review of #133). Cached per request, so the GitHub check runs
+ *  once however many places call it. */
+export const assertView = cache(async (repo: string): Promise<void> => {
+  if (!(await canView(repo))) notFound();
+});

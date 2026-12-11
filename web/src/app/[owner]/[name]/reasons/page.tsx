@@ -1,3 +1,4 @@
+import { assertView } from "@/lib/access";
 import Link from "next/link";
 
 import { writeReason } from "@/app/actions";
@@ -67,6 +68,7 @@ export default async function MissingReasons({
   const { owner, name } = await params;
   const { error } = await searchParams;
   const repo = `${owner}/${name}`;
+  await assertView(repo);
   const all = await listDecisions(repo);
   const live = all.filter((d) => d.status !== "retired" && d.status !== "superseded");
   const missing = live

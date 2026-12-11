@@ -1,3 +1,4 @@
+import { assertView } from "@/lib/access";
 import Link from "next/link";
 
 import { dismissFlag } from "@/app/actions";
@@ -110,6 +111,7 @@ export default async function Inbox({
   const { owner, name } = await params;
   const { show, error } = await searchParams;
   const repo = `${owner}/${name}`;
+  await assertView(repo);
   const back = `/${repo}/inbox`;
   const [flags, onMain] = await Promise.all([getFlags(repo), listDecisions(repo, "stale")]);
   const tab = TABS.find((t) => t[0] === show) ?? TABS[0];

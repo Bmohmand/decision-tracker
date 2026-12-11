@@ -1,3 +1,4 @@
+import { assertView } from "@/lib/access";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
@@ -247,6 +248,7 @@ export default async function Overview({
   const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
   const sp = { q: one(raw.q), kind: one(raw.kind), show: one(raw.show), error: one(raw.error) };
   const repo = `${owner}/${name}`;
+  await assertView(repo);
   const [stats, apiTree, flags, decisions] = await Promise.all([
     getStats(repo),
     getTree(repo),

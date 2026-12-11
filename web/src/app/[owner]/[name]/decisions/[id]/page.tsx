@@ -1,3 +1,4 @@
+import { assertView } from "@/lib/access";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
@@ -475,6 +476,7 @@ export default async function DecisionPage({
   const { owner, name, id } = await params;
   const { error } = await searchParams;
   const repo = `${owner}/${name}`;
+  await assertView(repo);
   const back = `/${repo}/decisions/${id}`;
   const [d, flags, others] = await Promise.all([
     getDecision(id),
