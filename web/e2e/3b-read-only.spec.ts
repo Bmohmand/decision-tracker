@@ -9,8 +9,9 @@ test.use({ baseURL: READ_ONLY });
 test("the inbox shows no Resolve or Dismiss", async ({ page }) => {
   await page.goto("/acme/payments/inbox");
   await expect(page.getByTestId("flag-undo").first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Resolve" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Dismiss", exact: true })).toHaveCount(0);
+  // exact: the "Resolved" tab is a link too
+  await expect(page.getByRole("link", { name: "Resolve", exact: true })).toHaveCount(0);
 });
 
 test("a decision page points to the PR comment instead of buttons", async ({ page }) => {
@@ -26,6 +27,6 @@ test("a decision page points to the PR comment instead of buttons", async ({ pag
 test("missing reasons has no Save form", async ({ page }) => {
   await page.goto("/acme/payments/reasons");
   await expect(page.getByTestId("missing-reason").first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Save" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await expect(page.getByText("Ask whoever", { exact: false })).toBeVisible();
 });
