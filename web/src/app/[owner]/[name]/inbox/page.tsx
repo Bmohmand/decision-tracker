@@ -1,3 +1,4 @@
+import { assertView } from "@/lib/access";
 import Link from "next/link";
 
 import { dismissFlag } from "@/app/actions";
@@ -110,6 +111,7 @@ export default async function Inbox({
   const { owner, name } = await params;
   const { show, error } = await searchParams;
   const repo = `${owner}/${name}`;
+  await assertView(repo);
   const back = `/${repo}/inbox`;
   const [flags, onMain] = await Promise.all([getFlags(repo), listDecisions(repo, "stale")]);
   const tab = TABS.find((t) => t[0] === show) ?? TABS[0];
@@ -138,7 +140,7 @@ export default async function Inbox({
             key={key}
             href={key === "open" ? back : `${back}?show=${key}`}
             className={`rounded-full border px-3 py-0.5 ${
-              key === tab[0] ? "border-ink bg-ink text-white" : "border-line bg-card text-muted"
+              key === tab[0] ? "border-ink bg-ink text-bg" : "border-line bg-card text-muted"
             }`}
           >
             {/* a decision stale on main has no flag, but it is the first thing to answer */}

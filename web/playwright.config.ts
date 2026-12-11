@@ -34,6 +34,8 @@ export default defineConfig({
         DT_DASHBOARD_LOGIN: "e2e",
         // a production build refuses shared-login writes unless this is set (actions.ts)
         DT_DASHBOARD_ALLOW_SHARED_LOGIN: "1",
+        // the live example; any other repo needs sign-in in a production build (lib/access.ts)
+        DT_PUBLIC_REPOS: "acme/payments",
       },
       reuseExistingServer: false,
       timeout: 180_000,

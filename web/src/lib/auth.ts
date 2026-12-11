@@ -28,7 +28,7 @@ export async function viewer(): Promise<Viewer> {
 }
 
 /** The signed-in person's GitHub token, read from the encrypted session cookie. */
-async function githubToken(): Promise<{ login: string; token: string } | null> {
+export async function githubToken(): Promise<{ login: string; token: string } | null> {
   const req = { headers: await headers() };
   for (const secureCookie of [true, false]) {
     const jwt = await getToken({ req, secret: process.env.AUTH_SECRET, secureCookie });

@@ -5,9 +5,10 @@ dependency. Both are under the SIL Open Font License 1.1, which allows bundling 
 
 | File | Family | Source |
 |---|---|---|
-| `schibsted-grotesk-latin-wght.woff2` | Schibsted Grotesk (variable weight, Latin) | [Google Fonts](https://fonts.google.com/specimen/Schibsted+Grotesk), via `@fontsource-variable/schibsted-grotesk` 5.3.1 |
-| `ibm-plex-mono-latin-400.woff2`, `-500.woff2` | IBM Plex Mono (Latin) | [Google Fonts](https://fonts.google.com/specimen/IBM+Plex+Mono), via `@fontsource/ibm-plex-mono` 5.3.2 |
+| `inter-latin-wght.woff2` | Inter (variable weight, Latin) | [rsms/inter](https://github.com/rsms/inter), via `@fontsource-variable/inter` 5.3.1 |
+| `geist-mono-wght.woff2` | Geist Mono (variable weight) | [vercel/geist-font](https://github.com/vercel/geist-font), via the `geist` npm package 1.10.0 |
 
-Loaded with `next/font/local` in `src/app/layout.tsx`, which preloads them and sets the CSS variables the theme uses.
+Loaded with `next/font/local` in `src/app/layout.tsx`, which preloads them and sets the CSS
+variables the theme uses.
 
-Licence texts: `OFL-schibsted-grotesk.txt`, `OFL-ibm-plex-mono.txt`.
+Licence texts: `OFL-Inter.txt`, `OFL-GeistMono.txt`.
